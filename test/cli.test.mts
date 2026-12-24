@@ -31,9 +31,9 @@ test('runCli wires flags and output formats across prompt, lifecycle, extract, h
     const promptStub = await invoke(['prompt', '--dir', 'records', '--placeholder-by-default'], root)
     assert.ok(promptStub.code === 0 && promptStub.out.includes('.deadbeef'))
 
-    const stubText = await invoke(['new', 'alpha', '--title', 'Alpha Work', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default'], root)
+    const stubText = await invoke(['create', 'alpha', '--title', 'Alpha Work', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default'], root)
     assert.ok(stubText.code === 0 && stubText.out.includes('next: keep') && stubText.out.includes('fbcc establish'))
-    const activeJson = await invoke(['new', 'opt-out', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default', '--no-placeholder', '--json'], root)
+    const activeJson = await invoke(['create', 'opt-out', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default', '--no-placeholder', '--json'], root)
     assert.equal(activeJson.code, 0)
     assert.equal((JSON.parse(activeJson.out) as { placeholderPath?: string }).placeholderPath, undefined)
 
@@ -42,12 +42,15 @@ test('runCli wires flags and output formats across prompt, lifecycle, extract, h
     const list = await invoke(['list', '--dir', 'records'], root)
     assert.ok(list.code === 0 && list.out.includes('2026-12-24-alpha') && list.out.includes('Alpha Work'))
 
-    const extract = await invoke(['extract', '--stdin', '--dir', 'records', '--json'], root, '[Dir](records/2026-12-24-alpha/) [Plan](records/2026-12-24-alpha/plan.md) [Out](other/x.md)')
+    const sampleMd = 'Earlier [Old](records/2026-01-01-old/README.md).\n\nMiddle note.\n\n[Dir](records/2026-12-24-alpha/) [Plan](records/2026-12-24-alpha/plan.md) [Out](other/x.md)'
+    const extract = await invoke(['extract', '--stdin', '--dir', 'records', '--json'], root, sampleMd)
     assert.equal(extract.code, 0)
     assert.deepEqual(
       (JSON.parse(extract.out) as { targets: { kind: string; label: string }[] }).targets.map(t => ({ kind: t.kind, label: t.label })),
       [{ kind: 'directory', label: '2026-12-24-alpha/' }, { kind: 'file', label: 'plan.md' }],
     )
+    const extractAll = await invoke(['extract', '--stdin', '--all', '--dir', 'records', '--json'], root, sampleMd)
+    assert.equal((JSON.parse(extractAll.out) as { targets: unknown[] }).targets.length, 3)
     const handoff = await invoke(['handoff', 'alpha', '--dir', 'records', '--locale', 'en'], root)
     assert.equal(handoff.out.trim(), `@${root}/records/2026-12-24-alpha/\n\nRead the referenced context above to pick up the goal, confirmed decisions, and remaining items, then continue.`)
 

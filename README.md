@@ -11,14 +11,14 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 
 ## Exports
 
-- `@miorin/file-based-context-continuation` / `./core`: pure validation, prompt template expansion,
-  8-locale default openings, Markdown file and directory link extraction (`extractContextTargets`,
-  `matchContextTargets`, `formatContextMention`), `composeHandoffPayload`,
-  and pure record lifecycle rules (date/slug validation, template rendering, status promotion,
-  and `.deadbeef` placeholder heuristics).
-- `./node`: `resolveContextPaths`, `isPathWithinRoots`, `createTaskRecord`, `establishTaskRecord`,
-  `listTaskRecords`, `archiveTaskRecord`, `auditTaskRecords`, `findTaskReferences`, `assessPlaceholderTask`,
-  and path-only `resolveHandoffTarget` (no file content reading).
+- `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
+  validation, prompt template expansion naming `context_records` / `fbcc`, 8-locale default openings,
+  Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
+and pure record lifecycle rules.
+- `./node`: `resolveContextPaths`, `isPathWithinRoots`, `createTaskRecord`,
+  `establishTaskRecord`, `listTaskRecords`, `archiveTaskRecord`,
+  `auditTaskRecords` (single-pass `.gitignore`-aware scan), `findTaskReferences`, path-only `resolveHandoffTarget`,
+  and shared `CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs` / `executeContextRecords`.
 - `./mcp`: `createMcpServer`, `attachMcpStreams`, and `runMcpStdioServer` (supports both newline-delimited JSON
   and `Content-Length` framing).
 - `./cli` / `fbcc`: command-line and stdio MCP entrypoint.
@@ -27,10 +27,11 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 
 ```sh
 fbcc prompt --dir tasks
-fbcc new auth-flow --title "Auth flow review" --dir tasks --placeholder
+fbcc create auth-flow --title "Auth flow review" --dir tasks --placeholder
 fbcc establish auth-flow --dir tasks
 fbcc list --dir tasks
 fbcc extract reply.md --dir tasks --json
+fbcc extract reply.md --dir tasks --all --json
 fbcc handoff auth-flow --dir tasks --locale en
 fbcc audit --dir tasks
 fbcc archive 2026-12-24-auth-flow --dir tasks --drop-scratch
@@ -62,8 +63,8 @@ the placeholder rules are appended automatically.
 
 Capabilities:
 
-- **Tools**: `context_extract_links`, `context_prepare_handoff`, `task_create`, `task_establish`, `task_list`,
-  `task_archive`, and `task_audit`.
+- **Tools**: `context_records` (`list`, `create`, `establish`, `archive`, `audit`), `context_extract_links`,
+  and `context_prepare_handoff`.
 - **Prompts**: `context-continuation-instructions`
   and `continue-from-context` (path-only `@path` / `@folder/` mentions).
 

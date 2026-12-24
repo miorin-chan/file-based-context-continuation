@@ -17,6 +17,9 @@ export interface AssistantTextBlock {
 /** Whether a matched context reference points to a file or directory. */
 export type ContextTargetKind = 'file' | 'directory'
 
+/** Whether link extraction scans only the trailing citation cluster or the entire reply. */
+export type ExtractLinksScope = 'trailing' | 'all'
+
 /** A matched context file or directory ready to display and insert as an `@path` reference. */
 export interface MatchedContextTarget {
   readonly kind: ContextTargetKind
@@ -264,13 +267,7 @@ function stripFencesAndCollectRefs(markdown: string): {
   return { prose: proseLines.join('\n'), refs }
 }
 
-/**
- * Extract Markdown link destinations from prose in first-seen order.
- * Skips fenced code blocks, inline code spans, and image embeds (`![alt](src)`).
- */
-export function scanMarkdownLinkDestinations(markdown: string): readonly string[] {
-  if (markdown === '') return []
-  const { prose, refs } = stripFencesAndCollectRefs(markdown)
+function scanProseDestinations(prose: string, refs: ReadonlyMap<string, string>): readonly string[] {
   const destinations: string[] = []
 
   let cursor = 0
@@ -334,6 +331,16 @@ export function scanMarkdownLinkDestinations(markdown: string): readonly string[
   }
 
   return destinations
+}
+
+/**
+ * Extract Markdown link destinations from prose in first-seen order.
+ * Skips fenced code blocks, inline code spans, and image embeds (`![alt](src)`).
+ */
+export function scanMarkdownLinkDestinations(markdown: string): readonly string[] {
+  if (markdown === '') return []
+  const { prose, refs } = stripFencesAndCollectRefs(markdown)
+  return scanProseDestinations(prose, refs)
 }
 
 function parseFileUriPath(raw: string): string | undefined {
@@ -567,22 +574,65 @@ export function matchContextTargets(params: {
 }
 
 /**
- * Match all Markdown file or trailing-slash directory links in `markdown` that
+ * Match Markdown file or trailing-slash directory links in `markdown` that
  * point strictly inside `contextDir`, deduplicated in first-seen order.
+ *
+ * Defaults to `scope: 'trailing'`, which picks the final contiguous run of
+ * prose blocks containing context links (skipping trailing non-linking text)
+ * so incidental historical citations earlier in a reply stay out of handoffs.
  */
 export function extractContextTargets(params: {
   readonly markdown: string
   readonly contextDir: string
   readonly cwd?: string | undefined
+  readonly scope?: ExtractLinksScope | undefined
 }): readonly MatchedContextTarget[] {
   if (params.markdown === '') return []
-  const targetPaths: string[] = []
-  for (const rawDest of scanMarkdownLinkDestinations(params.markdown)) {
-    const target = parseMarkdownPathTarget(rawDest)
-    if (target !== undefined) targetPaths.push(target.path)
+  const { prose, refs } = stripFencesAndCollectRefs(params.markdown)
+  const rawTargetsInProse = (chunk: string): readonly string[] => {
+    const out: string[] = []
+    for (const rawDest of scanProseDestinations(chunk, refs)) {
+      const target = parseMarkdownPathTarget(rawDest)
+      if (target !== undefined) out.push(target.path)
+    }
+    return out
+  }
+
+  if ((params.scope ?? 'trailing') === 'all') {
+    return matchContextTargets({
+      targetPaths: rawTargetsInProse(prose),
+      contextDir: params.contextDir,
+      cwd: params.cwd,
+    })
+  }
+
+  const blocks = prose.split(/\n{2,}/)
+  const blockPaths: (readonly string[])[] = []
+  const blockHasMatch: boolean[] = []
+  let lastMatchIndex = -1
+  for (let i = 0; i < blocks.length; i += 1) {
+    const paths = rawTargetsInProse(blocks[i]!)
+    const hasMatch = paths.length > 0 && matchContextTargets({
+      targetPaths: paths,
+      contextDir: params.contextDir,
+      cwd: params.cwd,
+    }).length > 0
+    blockPaths.push(paths)
+    blockHasMatch.push(hasMatch)
+    if (hasMatch) lastMatchIndex = i
+  }
+  if (lastMatchIndex < 0) return []
+
+  let firstMatchIndex = lastMatchIndex
+  while (firstMatchIndex > 0 && blockHasMatch[firstMatchIndex - 1]) {
+    firstMatchIndex -= 1
+  }
+  const trailingPaths: string[] = []
+  for (let i = firstMatchIndex; i <= lastMatchIndex; i += 1) {
+    trailingPaths.push(...blockPaths[i]!)
   }
   return matchContextTargets({
-    targetPaths,
+    targetPaths: trailingPaths,
     contextDir: params.contextDir,
     cwd: params.cwd,
   })

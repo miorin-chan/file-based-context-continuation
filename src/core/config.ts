@@ -1,6 +1,7 @@
 /**
- * Shared configuration constants, validation, localization defaults, and
- * template expansion helpers for file-based context continuation.
+ * Shared configuration constants, typed template configuration, validation,
+ * localization defaults, and template expansion helpers for file-based context
+ * continuation.
  *
  * Pure module with zero Node, DOM, or framework imports.
  */
@@ -9,11 +10,11 @@
 export const DEFAULT_CONTEXT_DIR = 'tasks'
 
 /** Built-in lifecycle rule for active-record-by-default mode. */
-export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), check active records under `{{dir}}/` first (`list`), reuse an existing record when continuing that task (including paths referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
+export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`), reuse an existing record when continuing that task (including paths referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
 
 /** Built-in lifecycle rules for `.deadbeef` placeholder-by-default mode. */
 export const PLACEHOLDER_LIFECYCLE_RULE = [
-  '- Check active records under `{{dir}}/` first (`list`) and reuse an existing record when continuing that task (including paths referenced with `@` at session start). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
+  '- Manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`) and reuse an existing record when continuing that task (including paths referenced with `@` at session start). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
   '- Keep `.deadbeef` intact while an idea remains exploratory (brief notes only: <= 8 substantive lines / 400 chars, no checked items or extra files): call `establish` only once active work is confirmed (removing `.deadbeef` and promoting status), or call `archive` directly with `.deadbeef` intact to route unestablished ideas into `deadbeef/` (pass `forcePlaceholder: true` if an abandoned draft outgrew the heuristic limits; pass `dropScratch: true` when `scratch/` is non-empty).',
 ].join('\n')
 
@@ -79,25 +80,54 @@ export function defaultOpeningForLocale(locale?: string): string {
   return DEFAULT_OPENINGS.en
 }
 
+/** Three-state template configuration distinguishing built-in, disabled, and custom text. */
+export type TemplateConfig =
+  | { readonly mode: 'builtin' }
+  | { readonly mode: 'disabled' }
+  | { readonly mode: 'custom'; readonly template: string }
+
+/** Normalize an untrusted runtime value into a valid {@link TemplateConfig}. */
+export function normalizeTemplateConfig(raw: unknown): TemplateConfig {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { mode: 'builtin' }
+  }
+  const mode = (raw as { readonly mode?: unknown }).mode
+  if (mode === 'disabled') return { mode: 'disabled' }
+  if (mode === 'custom') {
+    const template = (raw as { readonly template?: unknown }).template
+    if (typeof template === 'string' && template.trim() !== '') {
+      return { mode: 'custom', template }
+    }
+    return { mode: 'disabled' }
+  }
+  return { mode: 'builtin' }
+}
+
+/** Convert an optional string flag (e.g. CLI `--opening` or MCP `openingTemplate`) into {@link TemplateConfig}. */
+export function templateConfigFromOptionalString(raw: string | undefined): TemplateConfig {
+  if (raw === undefined) return { mode: 'builtin' }
+  if (raw.trim() === '') return { mode: 'disabled' }
+  return { mode: 'custom', template: raw }
+}
+
 /** Live persisted plugin/tool configuration. */
 export interface ContextContinuationConfig {
   readonly contextDir: string
   readonly placeholderByDefault: boolean
-  readonly promptTemplate: string
-  readonly openingTemplate: string
+  readonly prompt: TemplateConfig
+  readonly opening: TemplateConfig
 }
 
 /**
  * Default configuration values. `placeholderByDefault` stays `false` so
- * general installs create active records without `.deadbeef`, and
- * `openingTemplate` stays empty so uncustomized installs resolve
- * {@link defaultOpeningForLocale} for the active language.
+ * general installs create active records without `.deadbeef`, while `prompt`
+ * and `opening` track the built-in templates cleanly as `{ mode: 'builtin' }`.
  */
 export const DEFAULT_CONFIG: ContextContinuationConfig = {
   contextDir: DEFAULT_CONTEXT_DIR,
   placeholderByDefault: false,
-  promptTemplate: DEFAULT_PROMPT_TEMPLATE,
-  openingTemplate: '',
+  prompt: { mode: 'builtin' },
+  opening: { mode: 'builtin' },
 }
 
 /** Failure reasons returned when validating a configured context directory. */
@@ -157,10 +187,7 @@ export function normalizeContextDir(raw: unknown): string {
   return checked.ok ? checked.normalized : DEFAULT_CONTEXT_DIR
 }
 
-/**
- * Check whether a user override layer explicitly sets `field`.
- * Presence distinguishes an intentionally empty override from an uncustomized default.
- */
+/** Check whether a user override layer explicitly sets `field`. */
 export function hasUserOverride(userLayer: unknown, field: keyof ContextContinuationConfig): boolean {
   return typeof userLayer === 'object'
     && userLayer !== null
@@ -173,49 +200,48 @@ export function expandDirPlaceholder(template: string, contextDir: string): stri
   return template.replaceAll('{{dir}}', () => contextDir)
 }
 
-/**
- * Resolve the effective system-prompt text for the current config.
- * An explicitly blank `promptTemplate` pauses injection by returning `''`.
- */
+/** Resolve the effective system-prompt text for the current config. */
 export function resolvePromptText(config: {
   readonly contextDir?: unknown
   readonly placeholderByDefault?: unknown
-  readonly promptTemplate?: unknown
-  readonly hasPromptOverride?: boolean
+  readonly prompt?: unknown
 }): string {
   const dir = normalizeContextDir(config.contextDir)
   const placeholder = config.placeholderByDefault === true
-  const builtin = builtinPromptTemplate(placeholder)
-  const useCustom = typeof config.promptTemplate === 'string'
-    && (config.hasPromptOverride ?? (
-      config.promptTemplate !== DEFAULT_PROMPT_TEMPLATE
-      && config.promptTemplate !== DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE
-    ))
-  if (!useCustom) {
-    return expandDirPlaceholder(builtin, dir).trim()
+  const promptCfg = normalizeTemplateConfig(config.prompt)
+  switch (promptCfg.mode) {
+    case 'disabled':
+      return ''
+    case 'builtin':
+      return expandDirPlaceholder(builtinPromptTemplate(placeholder), dir).trim()
+    case 'custom': {
+      const lifecycleRule = placeholder ? PLACEHOLDER_LIFECYCLE_RULE : ACTIVE_LIFECYCLE_RULE
+      let assembled = promptCfg.template.replaceAll('{{lifecycle}}', () => lifecycleRule)
+      if (placeholder && !promptCfg.template.includes('{{lifecycle}}') && !promptCfg.template.includes('.deadbeef')) {
+        assembled = `${assembled.trimEnd()}\n\n${PLACEHOLDER_LIFECYCLE_RULE}`
+      }
+      return expandDirPlaceholder(assembled, dir).trim()
+    }
   }
-  const customTemplate = config.promptTemplate as string
-  if (customTemplate.trim() === '') return ''
-  const lifecycleRule = placeholder ? PLACEHOLDER_LIFECYCLE_RULE : ACTIVE_LIFECYCLE_RULE
-  let assembled = customTemplate.replaceAll('{{lifecycle}}', () => lifecycleRule)
-  if (placeholder && !customTemplate.includes('{{lifecycle}}') && !customTemplate.includes('.deadbeef')) {
-    assembled = `${assembled.trimEnd()}\n\n${PLACEHOLDER_LIFECYCLE_RULE}`
-  }
-  return expandDirPlaceholder(assembled, dir).trim()
 }
 
-/**
- * Resolve the opening text inserted after prefilled `@path` references.
- * Uncustomized installs use the active locale's built-in opening prompt; an
- * explicit empty user override prefills context references only.
- */
+/** Resolve the opening text inserted after prefilled `@path` references. */
 export function resolveOpeningText(params: {
   readonly contextDir: string
-  readonly configuredOpening: string
-  readonly hasOpeningOverride: boolean
-  readonly localizedDefaultOpening: string
+  readonly opening?: unknown
+  readonly locale?: string
+  readonly localizedDefaultOpening?: string
 }): string {
-  const raw = params.hasOpeningOverride ? params.configuredOpening : params.localizedDefaultOpening
-  if (raw.trim() === '') return ''
-  return expandDirPlaceholder(raw, normalizeContextDir(params.contextDir)).trim()
+  const dir = normalizeContextDir(params.contextDir)
+  const openingCfg = normalizeTemplateConfig(params.opening)
+  switch (openingCfg.mode) {
+    case 'disabled':
+      return ''
+    case 'builtin': {
+      const raw = params.localizedDefaultOpening ?? defaultOpeningForLocale(params.locale)
+      return raw.trim() === '' ? '' : expandDirPlaceholder(raw, dir).trim()
+    }
+    case 'custom':
+      return openingCfg.template.trim() === '' ? '' : expandDirPlaceholder(openingCfg.template, dir).trim()
+  }
 }

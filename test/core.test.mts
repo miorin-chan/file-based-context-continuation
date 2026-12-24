@@ -23,6 +23,7 @@ import {
   resolveOpeningText,
   resolvePromptText,
   scanMarkdownLinkDestinations,
+  templateConfigFromOptionalString,
   validateContextDir,
   validateRecordDate,
   validateRecordSlug,
@@ -59,37 +60,49 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'Store in records/ and keep {{other}} literal (records).',
   )
   const active = resolvePromptText({})
-  assert.ok(active.includes('tasks/') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
+  assert.ok(active.includes('tasks/') && active.includes('context_records') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
 
-  const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, promptTemplate: DEFAULT_PROMPT_TEMPLATE })
+  const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = placeholder.split('\n').slice(2, 4).join('\n')
-  assert.ok(placeholder.includes('.deadbeef'))
+  assert.ok(placeholder.includes('.deadbeef') && placeholder.includes('context_records'))
+  // Custom template identical to built-in text stays custom (appends lifecycle rather than swapping templates).
   assert.equal(
-    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, promptTemplate: 'Custom {{dir}}', hasPromptOverride: true }),
+    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: DEFAULT_PROMPT_TEMPLATE } }),
+    `${expandDirPlaceholder(DEFAULT_PROMPT_TEMPLATE, 'notes')}\n\n${lifecycle}`,
+  )
+  assert.equal(
+    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: 'Custom {{dir}}' } }),
     `Custom notes\n\n${lifecycle}`,
   )
   assert.equal(
-    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, promptTemplate: 'H {{dir}}\n{{lifecycle}}\nF', hasPromptOverride: true }),
+    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: 'H {{dir}}\n{{lifecycle}}\nF' } }),
     `H notes\n${lifecycle}\nF`,
   )
   assert.equal(
-    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, promptTemplate: 'Already .deadbeef in {{dir}}', hasPromptOverride: true }),
+    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: 'Already .deadbeef in {{dir}}' } }),
     'Already .deadbeef in notes',
   )
-  assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, promptTemplate: '  \n ', hasPromptOverride: true }), '')
+  assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'disabled' } }), '')
 
   assert.equal(defaultOpeningForLocale('zh-CN'), DEFAULT_OPENINGS.zh)
   assert.equal(defaultOpeningForLocale('fr_FR'), DEFAULT_OPENINGS.fr)
   assert.equal(defaultOpeningForLocale('unknown-xx'), DEFAULT_OPENINGS.en)
-  assert.equal(hasUserOverride(undefined, 'openingTemplate'), false)
-  assert.equal(hasUserOverride({ openingTemplate: '' }, 'openingTemplate'), true)
+  assert.equal(hasUserOverride(undefined, 'contextDir'), false)
+  assert.equal(hasUserOverride({ contextDir: 'notes' }, 'contextDir'), true)
+  assert.deepEqual(templateConfigFromOptionalString(undefined), { mode: 'builtin' })
+  assert.deepEqual(templateConfigFromOptionalString('  '), { mode: 'disabled' })
+  assert.deepEqual(templateConfigFromOptionalString('Hi {{dir}}'), { mode: 'custom', template: 'Hi {{dir}}' })
   assert.equal(
-    resolveOpeningText({ contextDir: 'notes', configuredOpening: '', hasOpeningOverride: false, localizedDefaultOpening: 'Read {{dir}}/.' }),
+    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'builtin' }, localizedDefaultOpening: 'Read {{dir}}/.' }),
     'Read notes/.',
   )
   assert.equal(
-    resolveOpeningText({ contextDir: 'notes', configuredOpening: '', hasOpeningOverride: true, localizedDefaultOpening: 'Read {{dir}}/.' }),
+    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'disabled' }, localizedDefaultOpening: 'Read {{dir}}/.' }),
     '',
+  )
+  assert.equal(
+    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'custom', template: 'Go {{dir}}/' }, locale: 'zh' }),
+    'Go notes/',
   )
 })
 
@@ -141,10 +154,26 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     `@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md @/repo/tasks/2026-12-24-beta/README.md @"/repo/tasks/my folder/"\n\n${DEFAULT_OPENINGS.zh}`,
   )
   assert.equal(
-    composeHandoffPayload({ targets: targets.slice(0, 2), contextDir: 'tasks', openingTemplate: '' }).promptText,
+    composeHandoffPayload({ targets: targets.slice(0, 2), contextDir: 'tasks', opening: { mode: 'disabled' } }).promptText,
     '@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md',
   )
   assert.equal(composeHandoffPayload({ targets: [] }).promptText, '')
+
+  // Trailing cluster skips earlier incidental links and trailing sign-off prose.
+  const narrative = [
+    'Checked [old](tasks/2026-01-01-old/README.md) earlier; unrelated.',
+    'Applied fix and ran tests.',
+    'Updated [now/](tasks/2026-12-24-now/)\n\nAnd [plan](tasks/2026-12-24-now/plan.md).',
+    'Let me know if you want to continue.',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: narrative, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['2026-12-24-now/', 'plan.md'],
+  )
+  assert.deepEqual(
+    extractContextTargets({ markdown: narrative, contextDir: 'tasks', cwd: '/repo', scope: 'all' }).map(t => t.label),
+    ['README.md', '2026-12-24-now/', 'plan.md'],
+  )
 })
 
 test('pure lifecycle rules: naming, template rendering, promotion, and placeholder thresholds', () => {

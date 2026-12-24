@@ -40,7 +40,7 @@ test('MCP server supports Content-Length framing, path-only prompts, and omits r
     for (const msg of [
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'task_create', arguments: { slug: 'demo', date: '2026-12-24' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'demo', date: '2026-12-24' } } },
       { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { task: 'demo' } } },
       { jsonrpc: '2.0', id: 4, method: 'resources/list' },
       { jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'file:///tmp/secret.txt' } },
@@ -54,7 +54,7 @@ test('MCP server supports Content-Length framing, path-only prompts, and omits r
       (frames[0]!.result as { protocolVersion: string; capabilities: Record<string, unknown> }).capabilities,
       { tools: {}, prompts: {} },
     )
-    assert.ok((frames[1]!.result as { structuredContent: { nextStep?: string } }).structuredContent.nextStep?.includes('task_establish'))
+    assert.ok((frames[1]!.result as { structuredContent: { nextStep?: string } }).structuredContent.nextStep?.includes('context_records'))
     const promptMessages = (frames[2]!.result as { messages: { content: { type: string; text?: string } }[] }).messages
     assert.equal(promptMessages.length, 1)
     assert.equal(promptMessages[0]!.content.type, 'text')
@@ -67,7 +67,7 @@ test('MCP server supports Content-Length framing, path-only prompts, and omits r
   }
 })
 
-test('spawned `fbcc mcp` handles newline-delimited JSON round-trip over stdio', async () => {
+test('spawned `fbcc mcp` exposes unified tools over newline-delimited stdio', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-stdio-'))
   try {
     const child = spawn(process.execPath, [CLI_BIN, 'mcp', '--cwd', root, '--dir', 'notes'], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -81,13 +81,16 @@ test('spawned `fbcc mcp` handles newline-delimited JSON round-trip over stdio', 
     for (const msg of [
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
       { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_extract_links', arguments: { markdown: '[Task](notes/2026-12-24-x/) [Plan](notes/2026-12-24-x/plan.md)' } } },
-      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'task_create', arguments: { slug: 'Bad Slug' } } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'Bad Slug' } } },
     ]) child.stdin.write(`${JSON.stringify(msg)}\n`)
     child.stdin.end()
 
     assert.equal(await new Promise<number | null>(resolveExit => child.once('exit', resolveExit)), 0, stderr)
     const lines = stdout.trim().split('\n').map(line => JSON.parse(line) as { id: number; result: Record<string, unknown> })
-    assert.equal((lines[0]!.result.tools as unknown[]).length, 7)
+    assert.deepEqual(
+      (lines[0]!.result.tools as { name: string }[]).map(tool => tool.name),
+      ['context_records', 'context_extract_links', 'context_prepare_handoff'],
+    )
     assert.deepEqual(
       (lines[1]!.result.structuredContent as { targets: { kind: string; label: string }[] }).targets.map(t => ({ kind: t.kind, label: t.label })),
       [{ kind: 'directory', label: '2026-12-24-x/' }, { kind: 'file', label: 'plan.md' }],

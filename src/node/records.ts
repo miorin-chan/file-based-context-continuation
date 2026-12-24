@@ -25,6 +25,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import {
   DEFAULT_CONTEXT_DIR,
   validateContextDir,
+  type TemplateConfig,
 } from '../core/config.js'
 import { composeHandoffPayload, type HandoffPayload } from '../core/handoff.js'
 import {
@@ -55,6 +56,7 @@ import {
   matchContextTargets,
   parseMarkdownPathTarget,
   scanMarkdownLinkDestinations,
+  type ExtractLinksScope,
 } from '../core/links.js'
 
 export {
@@ -211,9 +213,242 @@ export interface HandoffTargetOptions {
   readonly markdown?: string
   readonly task?: string
   readonly paths?: readonly string[]
-  readonly openingTemplate?: string
-  readonly hasOpeningOverride?: boolean
+  readonly opening?: TemplateConfig
   readonly locale?: string
+  readonly scope?: ExtractLinksScope
+}
+
+/** Supported lifecycle actions exposed by the unified `context_records` tool. */
+export const CONTEXT_RECORDS_ACTIONS = ['list', 'create', 'establish', 'archive', 'audit'] as const
+
+/** One lifecycle action identifier for `context_records`. */
+export type ContextRecordsAction = (typeof CONTEXT_RECORDS_ACTIONS)[number]
+
+/** Validated input union shared by DSH and MCP `context_records` adapters. */
+export type ParsedContextRecordsArgs =
+  | { readonly action: 'list' | 'audit' }
+  | {
+    readonly action: 'create'
+    readonly slug: string
+    readonly title?: string
+    readonly date?: string
+    readonly placeholder?: boolean
+    readonly requireTemplate?: boolean
+    readonly dryRun?: boolean
+  }
+  | { readonly action: 'establish'; readonly task: string; readonly dryRun?: boolean }
+  | {
+    readonly action: 'archive'
+    readonly task: string
+    readonly dropScratch?: boolean
+    readonly forcePlaceholder?: boolean
+    readonly dryRun?: boolean
+  }
+
+/** Successful execution output returned by {@link executeContextRecords}. */
+export type ContextRecordsExecutionResult =
+  | { readonly ok: true; readonly action: 'list'; readonly contextDir: string; readonly records: readonly TaskRecordSummary[] }
+  | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string; readonly nextStep?: string } & CreateTaskResult)
+  | ({ readonly ok: true; readonly action: 'establish'; readonly contextDir: string } & EstablishTaskResult)
+  | ({ readonly ok: true; readonly action: 'archive'; readonly contextDir: string } & ArchiveTaskResult)
+  | ({ readonly ok: true; readonly action: 'audit'; readonly contextDir: string } & AuditReport)
+
+/** Shared JSON Schema for the `context_records` lifecycle tool parameters. */
+export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['action'],
+  properties: {
+    action: {
+      type: 'string',
+      enum: CONTEXT_RECORDS_ACTIONS,
+      description: 'Lifecycle action: list active records, create a dated record, establish a confirmed .deadbeef placeholder, archive a completed or unestablished record, or audit duplicates/scratch/placeholders.',
+    },
+    slug: {
+      type: 'string',
+      description: 'ASCII kebab-case slug without a YYYY-MM-DD prefix. Required for create.',
+    },
+    title: {
+      type: 'string',
+      description: 'Optional display title for create.',
+    },
+    date: {
+      type: 'string',
+      description: 'Optional YYYY-MM-DD calendar date for create (defaults to local today).',
+    },
+    placeholder: {
+      type: 'boolean',
+      description: 'Write an empty .deadbeef placeholder marker on create. When omitted, follows the configured placeholderByDefault setting.',
+    },
+    requireTemplate: {
+      type: 'boolean',
+      description: 'Fail instead of falling back to the built-in template when _template/README.md is missing.',
+    },
+    task: {
+      type: 'string',
+      description: 'Dated record name, active slug, or path under the context folder. Required for establish and archive.',
+    },
+    dropScratch: {
+      type: 'boolean',
+      description: 'Allow archive to remove non-empty scratch/ contents.',
+    },
+    forcePlaceholder: {
+      type: 'boolean',
+      description: 'Allow archive to route a heavy .deadbeef directory into deadbeef/.',
+    },
+    dryRun: {
+      type: 'boolean',
+      description: 'Preview create, establish, or archive without modifying disk.',
+    },
+  },
+} as const
+
+/** Format the follow-up hint printed after creating a `.deadbeef` placeholder record. */
+export function nextStepForPlaceholderCreate(
+  target: string,
+  surface: 'tool' | 'cli',
+  placeholderPath = '.deadbeef',
+): string {
+  if (surface === 'cli') {
+    return `keep ${placeholderPath} while exploring; run \`fbcc establish ${target}\` once confirmed, or \`fbcc archive ${target}\` to route into deadbeef/`
+  }
+  return `Keep .deadbeef while exploring; call context_records {"action":"establish","task":${JSON.stringify(target)}} once active work is confirmed, or {"action":"archive","task":${JSON.stringify(target)}} to route an unestablished placeholder into deadbeef/.`
+}
+
+function readOptionalStringArg(obj: Record<string, unknown>, key: string): string | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw new Error(`"${key}" must be a string.`)
+  return value
+}
+
+function readOptionalBooleanArg(obj: Record<string, unknown>, key: string): boolean | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') throw new Error(`"${key}" must be a boolean.`)
+  return value
+}
+
+/** Validate and narrow untrusted `context_records` arguments into {@link ParsedContextRecordsArgs}. */
+export function parseContextRecordsArgs(
+  raw: unknown,
+): { readonly ok: true; readonly value: ParsedContextRecordsArgs } | { readonly ok: false; readonly message: string } {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'Arguments must be an object.' }
+  }
+  const obj = raw as Record<string, unknown>
+  try {
+    switch (obj.action) {
+      case 'list':
+      case 'audit':
+        return { ok: true, value: { action: obj.action } }
+      case 'create': {
+        const slug = readOptionalStringArg(obj, 'slug')?.trim()
+        if (!slug) return { ok: false, message: 'create requires a non-empty "slug".' }
+        return {
+          ok: true,
+          value: {
+            action: 'create',
+            slug,
+            title: readOptionalStringArg(obj, 'title'),
+            date: readOptionalStringArg(obj, 'date'),
+            placeholder: readOptionalBooleanArg(obj, 'placeholder'),
+            requireTemplate: readOptionalBooleanArg(obj, 'requireTemplate'),
+            dryRun: readOptionalBooleanArg(obj, 'dryRun'),
+          },
+        }
+      }
+      case 'establish': {
+        const task = readOptionalStringArg(obj, 'task')?.trim()
+        if (!task) return { ok: false, message: 'establish requires a non-empty "task".' }
+        return {
+          ok: true,
+          value: { action: 'establish', task, dryRun: readOptionalBooleanArg(obj, 'dryRun') },
+        }
+      }
+      case 'archive': {
+        const task = readOptionalStringArg(obj, 'task')?.trim()
+        if (!task) return { ok: false, message: 'archive requires a non-empty "task".' }
+        return {
+          ok: true,
+          value: {
+            action: 'archive',
+            task,
+            dropScratch: readOptionalBooleanArg(obj, 'dropScratch'),
+            forcePlaceholder: readOptionalBooleanArg(obj, 'forcePlaceholder'),
+            dryRun: readOptionalBooleanArg(obj, 'dryRun'),
+          },
+        }
+      }
+      default:
+        return { ok: false, message: 'action must be "list", "create", "establish", "archive", or "audit".' }
+    }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Execute one parsed `context_records` lifecycle action against `options.rootDir` and `options.contextDir`. */
+export function executeContextRecords(
+  args: ParsedContextRecordsArgs,
+  options: {
+    readonly rootDir: string
+    readonly contextDir: string
+    readonly archiveRootDir?: string
+    readonly placeholderByDefault?: boolean
+  },
+): ContextRecordsExecutionResult {
+  const { rootDir, contextDir, archiveRootDir } = options
+  switch (args.action) {
+    case 'list':
+      return { ok: true, action: 'list', contextDir, records: listTaskRecords({ rootDir, contextDir }) }
+    case 'audit':
+      return { ok: true, action: 'audit', contextDir, ...auditTaskRecords({ rootDir, contextDir, archiveRootDir }) }
+    case 'create': {
+      const created = createTaskRecord({
+        rootDir,
+        contextDir,
+        archiveRootDir,
+        slug: args.slug,
+        title: args.title,
+        date: args.date,
+        placeholder: args.placeholder ?? (options.placeholderByDefault === true),
+        requireTemplate: args.requireTemplate,
+        dryRun: args.dryRun,
+      })
+      return {
+        ok: true,
+        action: 'create',
+        contextDir,
+        ...created,
+        ...(created.placeholderPath !== undefined
+          ? { nextStep: nextStepForPlaceholderCreate(created.name, 'tool', created.placeholderPath) }
+          : {}),
+      }
+    }
+    case 'establish':
+      return {
+        ok: true,
+        action: 'establish',
+        contextDir,
+        ...establishTaskRecord({ rootDir, contextDir, task: args.task, dryRun: args.dryRun }),
+      }
+    case 'archive':
+      return {
+        ok: true,
+        action: 'archive',
+        contextDir,
+        ...archiveTaskRecord({
+          rootDir,
+          contextDir,
+          archiveRootDir,
+          task: args.task,
+          dropScratch: args.dropScratch,
+          forcePlaceholder: args.forcePlaceholder,
+          dryRun: args.dryRun,
+        }),
+      }
+  }
 }
 
 function toPosix(path: string): string {
@@ -602,16 +837,47 @@ export function establishTaskRecord(options: EstablishTaskOptions): EstablishTas
   }
 }
 
-function collectMarkdownFiles(dir: string, skipDirs: ReadonlySet<string>, out: string[]): void {
+interface GitignoreDirs {
+  readonly rooted: ReadonlySet<string>
+  readonly anyDepth: ReadonlySet<string>
+}
+
+function readGitignoreIgnoredDirs(rootDir: string): GitignoreDirs {
+  const rooted = new Set<string>()
+  const anyDepth = new Set<string>()
+  const gitignorePath = join(rootDir, '.gitignore')
+  if (!existsSync(gitignorePath) || !statSync(gitignorePath).isFile()) {
+    return { rooted, anyDepth }
+  }
+  const content = readFileSync(gitignorePath, 'utf8')
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('!')) continue
+    if (!trimmed.endsWith('/') || /[*?[]/.test(trimmed)) continue
+    const isRooted = trimmed.startsWith('/')
+    const body = trimmed.replace(/^\/+|\/+$/g, '')
+    if (body === '' || body.includes('/')) continue
+    if (isRooted) rooted.add(resolve(rootDir, body))
+    else anyDepth.add(body)
+  }
+  return { rooted, anyDepth }
+}
+
+function collectMarkdownFiles(
+  dir: string,
+  skipDirs: ReadonlySet<string>,
+  gitignore: GitignoreDirs,
+  out: string[],
+): void {
   for (const entry of readSortedDir(dir)) {
     if (entry.isSymbolicLink()) continue
     const full = join(dir, entry.name)
     const resolvedFull = resolve(full)
     const canonicalFull = canonicalizeNearest(resolvedFull)
     if (entry.isDirectory()) {
-      if (skipDirs.has(resolvedFull) || skipDirs.has(canonicalFull)) continue
-      if (!SKIP_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-        collectMarkdownFiles(full, skipDirs, out)
+      if (skipDirs.has(resolvedFull) || skipDirs.has(canonicalFull) || gitignore.rooted.has(resolvedFull)) continue
+      if (!SKIP_SCAN_DIRS.has(entry.name) && !gitignore.anyDepth.has(entry.name) && !entry.name.startsWith('.')) {
+        collectMarkdownFiles(full, skipDirs, gitignore, out)
       }
     } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name)) {
       out.push(full)
@@ -648,18 +914,13 @@ function matchesTargetTaskDir(
   return canonical === canonicalTargetAbs || isInsidePath(canonicalTargetAbs, canonical)
 }
 
-/**
- * Find incoming Markdown references to `<contextDir>/<taskName>` across `rootDir`,
- * detecting both direct path occurrences and relative/`file://` Markdown links.
- */
-export function findTaskReferences(
-  options: FindReferencesOptions,
-): readonly ExternalTaskReference[] {
-  const opts = options
-  const paths = resolveContextPaths(opts)
-  const taskName = opts.taskName
-  const targetAbs = resolve(paths.contextDirAbs, taskName)
-  const canonicalTargetAbs = canonicalizeNearest(targetAbs)
+function findTaskReferencesBatch(
+  paths: ResolvedContextPaths,
+  taskNames: readonly string[],
+): ReadonlyMap<string, readonly ExternalTaskReference[]> {
+  const results = new Map<string, ExternalTaskReference[]>()
+  if (taskNames.length === 0) return results
+  for (const taskName of taskNames) results.set(taskName, [])
 
   const skipDirs = new Set<string>([
     paths.contextDirAbs,
@@ -669,57 +930,81 @@ export function findTaskReferences(
     resolve(paths.rootDir, DEFAULT_ARCHIVE_DIR),
     canonicalizeNearest(resolve(paths.rootDir, DEFAULT_ARCHIVE_DIR)),
   ])
-
+  const gitignore = readGitignoreIgnoredDirs(paths.rootDir)
   const files: string[] = []
-  collectMarkdownFiles(paths.rootDir, skipDirs, files)
+  collectMarkdownFiles(paths.rootDir, skipDirs, gitignore, files)
+  if (files.length === 0) return results
 
   const archivePrefixes = computeArchiveExclusionPrefixes(paths)
-  const directPatterns: RegExp[] = []
-  if (paths.insideRoot) {
-    const excludeAlt = archivePrefixes.map(escapeRegExp).join('|')
-    const relNeedle = `${paths.contextRef}/${taskName}`
-    directPatterns.push(
-      new RegExp(`(?<![a-zA-Z0-9_-]|${excludeAlt})${escapeRegExp(relNeedle)}(?![a-zA-Z0-9_-])`),
-    )
-  }
-  const absNeedles = new Set<string>([
-    `${toPosix(paths.contextDirAbs)}/${taskName}`,
-    `${toPosix(paths.canonicalContextDirAbs)}/${taskName}`,
+  const excludeAlt = archivePrefixes.map(escapeRegExp).join('|')
+  const absPrefixes = new Set<string>([
+    toPosix(paths.contextDirAbs),
+    toPosix(paths.canonicalContextDirAbs),
   ])
-  for (const needle of absNeedles) {
-    directPatterns.push(new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegExp(needle)}(?![a-zA-Z0-9_-])`))
-  }
+  const targets = taskNames.map((taskName) => {
+    const targetAbs = resolve(paths.contextDirAbs, taskName)
+    const directPatterns: RegExp[] = []
+    if (paths.insideRoot) {
+      directPatterns.push(
+        new RegExp(`(?<![a-zA-Z0-9_-]|${excludeAlt})${escapeRegExp(`${paths.contextRef}/${taskName}`)}(?![a-zA-Z0-9_-])`),
+      )
+    }
+    for (const prefix of absPrefixes) {
+      directPatterns.push(new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegExp(`${prefix}/${taskName}`)}(?![a-zA-Z0-9_-])`))
+    }
+    return {
+      taskName,
+      targetAbs,
+      canonicalTargetAbs: canonicalizeNearest(targetAbs),
+      directPatterns,
+      hits: results.get(taskName)!,
+    }
+  })
 
-  const references: ExternalTaskReference[] = []
   for (const file of files) {
     const text = readFileSync(file, 'utf8')
-    if (!text.includes(taskName)) continue
+    const present = targets.filter(target => text.includes(target.taskName))
+    if (present.length === 0) continue
     const fileDir = dirname(file)
     const relFile = displayPath(paths, file)
     const lines = text.split(/\r?\n/)
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i]!
-      if (!line.includes(taskName)) continue
-      let matched = directPatterns.some(pattern => pattern.test(line))
-      if (!matched) {
-        for (const rawDest of lineDestinations(line)) {
-          const target = parseMarkdownPathTarget(rawDest)
-          if (target === undefined) continue
-          const resolvedDest = isAbsoluteAny(target.path)
-            ? resolve(target.path)
-            : resolve(fileDir, target.path)
-          if (matchesTargetTaskDir(resolvedDest, targetAbs, canonicalTargetAbs)) {
-            matched = true
-            break
+      const lineTargets = present.filter(target => line.includes(target.taskName))
+      if (lineTargets.length === 0) continue
+      let destinations: readonly string[] | undefined
+      for (const target of lineTargets) {
+        let matched = target.directPatterns.some(pattern => pattern.test(line))
+        if (!matched) {
+          destinations ??= lineDestinations(line)
+          for (const rawDest of destinations) {
+            const parsedTarget = parseMarkdownPathTarget(rawDest)
+            if (parsedTarget === undefined) continue
+            const resolvedDest = isAbsoluteAny(parsedTarget.path)
+              ? resolve(parsedTarget.path)
+              : resolve(fileDir, parsedTarget.path)
+            if (matchesTargetTaskDir(resolvedDest, target.targetAbs, target.canonicalTargetAbs)) {
+              matched = true
+              break
+            }
           }
         }
-      }
-      if (matched) {
-        references.push({ file: relFile, line: i + 1 })
+        if (matched) target.hits.push({ file: relFile, line: i + 1 })
       }
     }
   }
-  return references
+  return results
+}
+
+/**
+ * Find incoming Markdown references to `<contextDir>/<taskName>` across `rootDir`,
+ * detecting both direct path occurrences and relative/`file://` Markdown links.
+ */
+export function findTaskReferences(
+  options: FindReferencesOptions,
+): readonly ExternalTaskReference[] {
+  const paths = resolveContextPaths(options)
+  return findTaskReferencesBatch(paths, [options.taskName]).get(options.taskName) ?? []
 }
 
 function collectExtraFiles(
@@ -864,7 +1149,7 @@ export function auditTaskRecords(options: {
 
   const duplicates: { name: string; taskDir: string; archiveDir: string }[] = []
   const nonEmptyScratch: { name: string; scratchDir: string; entries: string[] }[] = []
-  const placeholders: PlaceholderEntry[] = []
+  const placeholderDirs: { name: string; taskAbs: string; taskRel: string }[] = []
 
   for (const entry of readSortedDir(paths.contextDirAbs)) {
     if (!entry.isDirectory() || entry.isSymbolicLink() || RESERVED_RECORD_DIRS.has(entry.name) || entry.name.startsWith('.')) {
@@ -884,16 +1169,19 @@ export function auditTaskRecords(options: {
       }
     }
     if (existsSync(join(taskAbs, PLACEHOLDER_MARKER))) {
-      const refs = findTaskReferences({
-        rootDir: paths.rootDir,
-        contextDir: paths.contextDir,
-        archiveRootDir: options.archiveRootDir,
-        taskName: entry.name,
-      })
-      const assessment = assessPlaceholderTask(paths.contextDirAbs, taskAbs, refs)
-      placeholders.push({ name: entry.name, taskDir: taskRel, assessment })
+      placeholderDirs.push({ name: entry.name, taskAbs, taskRel })
     }
   }
+
+  const refsByTask = findTaskReferencesBatch(
+    paths,
+    placeholderDirs.map(item => item.name),
+  )
+  const placeholders: PlaceholderEntry[] = placeholderDirs.map(item => ({
+    name: item.name,
+    taskDir: item.taskRel,
+    assessment: assessPlaceholderTask(paths.contextDirAbs, item.taskAbs, refsByTask.get(item.name) ?? []),
+  }))
 
   return { duplicates, nonEmptyScratch, placeholders }
 }
@@ -953,10 +1241,10 @@ export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffPayl
         markdown: options.markdown,
         contextDir: paths.contextDir,
         cwd: paths.rootDir,
+        scope: options.scope,
       }),
       contextDir: paths.contextDir,
-      openingTemplate: options.openingTemplate,
-      hasOpeningOverride: options.hasOpeningOverride,
+      opening: options.opening,
       locale: options.locale,
     })
   }
@@ -974,8 +1262,7 @@ export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffPayl
       cwd: paths.rootDir,
     }),
     contextDir: paths.contextDir,
-    openingTemplate: options.openingTemplate,
-    hasOpeningOverride: options.hasOpeningOverride,
+    opening: options.opening,
     locale: options.locale,
   })
 }

@@ -8,7 +8,11 @@ import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { DEFAULT_CONTEXT_DIR, resolvePromptText } from './core/config.js'
+import {
+  DEFAULT_CONTEXT_DIR,
+  resolvePromptText,
+  templateConfigFromOptionalString,
+} from './core/config.js'
 import { extractContextTargets } from './core/links.js'
 import { attachMcpStreams } from './mcp/index.js'
 import {
@@ -17,6 +21,7 @@ import {
   createTaskRecord,
   establishTaskRecord,
   listTaskRecords,
+  nextStepForPlaceholderCreate,
   resolveHandoffTarget,
 } from './node/records.js'
 
@@ -33,9 +38,9 @@ const USAGE = [
   '',
   'Commands:',
   '  prompt                                    Print the resolved system-prompt section',
-  '  extract [<markdown-file>] [--stdin]       Extract links inside the context directory',
-  '  handoff [<task-or-md-file>] [--stdin]     Build @path mentions and opening prompt',
-  '  new <slug> [--title <t>] [--placeholder]  Create a dated task record directory',
+  '  extract [<markdown-file>] [--stdin] [--all] Extract links inside the context directory',
+  '  handoff [<task-or-md-file>] [--stdin]       Build @path mentions and opening prompt',
+  '  create <slug> [--title <t>] [--placeholder] Create a dated task record directory',
   '  establish <task> [--dry-run]              Promote a .deadbeef placeholder to active',
   '  list                                      List active dated task records',
   '  archive <task> [--drop-scratch]           Archive an active task directory',
@@ -132,6 +137,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         opening: { type: 'string' },
         locale: { type: 'string' },
         stdin: { type: 'boolean', default: false },
+        all: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         placeholder: { type: 'boolean', default: false },
         'no-placeholder': { type: 'boolean', default: false },
@@ -177,7 +183,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         const markdown = values.stdin || positionals.length === 0
           ? await readStreamText(stdin)
           : readFileSync(resolve(rootDir, positionals[0]!), 'utf8')
-        const targets = extractContextTargets({ markdown, contextDir, cwd: rootDir })
+        const targets = extractContextTargets({
+          markdown,
+          contextDir,
+          cwd: rootDir,
+          scope: values.all ? 'all' : 'trailing',
+        })
         if (asJson) {
           writeLine(stdout, JSON.stringify({ contextDir, targets }, null, 2))
         } else {
@@ -187,13 +198,13 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'handoff': {
-        const opening = asString(values.opening)
+        const opening = templateConfigFromOptionalString(asString(values.opening))
         const baseHandoff = {
           rootDir,
           contextDir,
-          openingTemplate: opening,
-          hasOpeningOverride: opening !== undefined,
+          opening,
           locale: asString(values.locale),
+          scope: values.all ? 'all' as const : 'trailing' as const,
         }
         const arg = positionals[0]
         const source = values.stdin || arg === undefined
@@ -206,9 +217,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         return 0
       }
 
-      case 'new': {
+      case 'create': {
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcc new <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
+          throw new Error('Usage: fbcc create <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
         }
         const result = createTaskRecord({
           rootDir,
@@ -233,7 +244,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           if (result.placeholderPath !== undefined) {
             writeLine(
               stdout,
-              `${prefix}next: keep ${result.placeholderPath} while exploring; run \`fbcc establish ${result.taskDir}\` once confirmed, or \`fbcc archive ${result.taskDir}\` to route into deadbeef/`,
+              `${prefix}next: ${nextStepForPlaceholderCreate(result.taskDir, 'cli', result.placeholderPath)}`,
             )
           }
         }

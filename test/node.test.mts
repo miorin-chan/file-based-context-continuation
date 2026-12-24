@@ -9,9 +9,11 @@ import {
   auditTaskRecords,
   createTaskRecord,
   establishTaskRecord,
+  executeContextRecords,
   findTaskReferences,
   isPathWithinRoots,
   listTaskRecords,
+  parseContextRecordsArgs,
   resolveContextPaths,
   resolveHandoffTarget,
 } from '../dist/node/index.js'
@@ -112,6 +114,27 @@ test('archiveTaskRecord and auditTaskRecords enforce deadbeef, scratch, reserved
     assert.throws(() => archiveTaskRecord({ rootDir: root, task: 'tasks/not-dated' }), /YYYY-MM-DD/)
     assert.throws(() => archiveTaskRecord({ rootDir: root, task: active.taskDir }), /already archived at archive\/tasks\/2026\/2026-12-24-feature/)
     assert.throws(() => archiveTaskRecord({ rootDir: root, task: 'feature' }), /already archived at archive\/tasks\/2026\/2026-12-24-feature/)
+
+    // .gitignore excludes ignored directories from reference scans; batched audit handles multiple placeholders.
+    writeFileSync(join(root, '.gitignore'), 'ignored-out/\n/root-only/\n', 'utf8')
+    mkdirSync(join(root, 'ignored-out'), { recursive: true })
+    mkdirSync(join(root, 'root-only'), { recursive: true })
+    mkdirSync(join(root, 'sub', 'root-only'), { recursive: true })
+    const stubTwo = createTaskRecord({ rootDir: root, slug: 'second-stub', date: '2026-12-24', placeholder: true })
+    writeFileSync(join(root, 'ignored-out', 'noise.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    writeFileSync(join(root, 'root-only', 'noise.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    writeFileSync(join(root, 'sub', 'root-only', 'hit.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    assert.deepEqual(findTaskReferences({ rootDir: root, taskName: stubTwo.name }), [{ file: 'sub/root-only/hit.md', line: 1 }])
+    const multiAudit = auditTaskRecords({ rootDir: root })
+    assert.equal(multiAudit.placeholders.length, 2)
+    assert.equal(multiAudit.placeholders.find(p => p.name === stubTwo.name)?.assessment.looksLikePlaceholder, false)
+
+    // Shared context_records parser/executor contract.
+    assert.equal(parseContextRecordsArgs({ action: 'create' }).ok, false)
+    const parsedCreate = parseContextRecordsArgs({ action: 'create', slug: 'via-exec', date: '2026-12-24' })
+    assert.ok(parsedCreate.ok)
+    const execRes = executeContextRecords(parsedCreate.value, { rootDir: root, contextDir: 'tasks', placeholderByDefault: true })
+    assert.ok(execRes.action === 'create' && execRes.nextStep?.includes('context_records'))
   })
 })
 

@@ -8,14 +8,16 @@
 
 import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { DEFAULT_CONTEXT_DIR, resolvePromptText } from '../core/config.js'
-import { extractContextTargets } from '../core/links.js'
 import {
-  archiveTaskRecord,
-  auditTaskRecords,
-  createTaskRecord,
-  establishTaskRecord,
-  listTaskRecords,
+  DEFAULT_CONTEXT_DIR,
+  resolvePromptText,
+  templateConfigFromOptionalString,
+} from '../core/config.js'
+import { extractContextTargets, type ExtractLinksScope } from '../core/links.js'
+import {
+  CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+  executeContextRecords,
+  parseContextRecordsArgs,
   resolveHandoffTarget,
 } from '../node/records.js'
 
@@ -76,11 +78,6 @@ function requiredString(obj: Record<string, unknown>, key: string): string {
   return value
 }
 
-function optionalBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
-  const value = obj[key]
-  return typeof value === 'boolean' ? value : undefined
-}
-
 function optionalStringArray(obj: Record<string, unknown>, key: string): readonly string[] | undefined {
   const value = obj[key]
   if (value === undefined) return undefined
@@ -88,6 +85,13 @@ function optionalStringArray(obj: Record<string, unknown>, key: string): readonl
     throw new RpcError(-32602, `Argument "${key}" must be an array of strings.`)
   }
   return value
+}
+
+function optionalScope(obj: Record<string, unknown>): ExtractLinksScope | undefined {
+  const value = obj.scope
+  if (value === undefined) return undefined
+  if (value === 'trailing' || value === 'all') return value
+  throw new RpcError(-32602, 'Argument "scope" must be "trailing" or "all".')
 }
 
 function toolJson(payload: unknown) {
@@ -99,6 +103,17 @@ function toolJson(payload: unknown) {
 
 const TOOL_DEFINITIONS = [
   {
+    name: 'context_records',
+    description: 'Manage dated working-record directories in the configured context folder (list, create, establish, archive, or audit).',
+    inputSchema: {
+      ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+      properties: {
+        ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
+        contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
+      },
+    },
+  },
+  {
     name: 'context_extract_links',
     description: 'Extract Markdown file or trailing-slash directory links pointing strictly inside the configured context directory.',
     inputSchema: {
@@ -106,6 +121,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         markdown: { type: 'string', description: 'Assistant reply or Markdown text to scan.' },
         contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
+        scope: { type: 'string', enum: ['trailing', 'all'], description: 'Scan only the trailing citation cluster (default) or the full document.' },
       },
       required: ['markdown'],
     },
@@ -122,71 +138,7 @@ const TOOL_DEFINITIONS = [
         contextDir: { type: 'string' },
         openingTemplate: { type: 'string' },
         locale: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'task_create',
-    description: 'Create a dated task record directory under the configured context folder.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        slug: { type: 'string', description: 'ASCII kebab-case slug without YYYY-MM-DD prefix.' },
-        title: { type: 'string' },
-        date: { type: 'string', description: 'Optional YYYY-MM-DD date.' },
-        placeholder: { type: 'boolean', description: 'Write an empty .deadbeef placeholder marker (defaults to server placeholderByDefault setting).' },
-        requireTemplate: { type: 'boolean', description: 'Fail instead of using the built-in template when _template/README.md is missing.' },
-        dryRun: { type: 'boolean' },
-        contextDir: { type: 'string' },
-      },
-      required: ['slug'],
-    },
-  },
-  {
-    name: 'task_establish',
-    description: 'Promote a .deadbeef placeholder record to an active record.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        task: { type: 'string', description: 'Task directory name, active slug, or path.' },
-        dryRun: { type: 'boolean' },
-        contextDir: { type: 'string' },
-      },
-      required: ['task'],
-    },
-  },
-  {
-    name: 'task_list',
-    description: 'List active dated task records and their durable files.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        contextDir: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'task_archive',
-    description: 'Atomically archive an active task directory into archive/<contextDir>/<year|deadbeef>/<name>.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        task: { type: 'string', description: 'Task directory name or path.' },
-        dropScratch: { type: 'boolean' },
-        forcePlaceholder: { type: 'boolean' },
-        dryRun: { type: 'boolean' },
-        contextDir: { type: 'string' },
-      },
-      required: ['task'],
-    },
-  },
-  {
-    name: 'task_audit',
-    description: 'Report duplicate task directories, non-empty scratch folders, and leftover .deadbeef markers.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        contextDir: { type: 'string' },
+        scope: { type: 'string', enum: ['trailing', 'all'] },
       },
     },
   },
@@ -195,7 +147,7 @@ const TOOL_DEFINITIONS = [
 const PROMPT_DEFINITIONS = [
   {
     name: 'context-continuation-instructions',
-    description: 'System prompt instructing an agent to record high-signal state in the context folder and cite files at the end.',
+    description: 'System prompt instructing an agent to record high-signal state in the context folder and cite paths at the end.',
     arguments: [
       { name: 'contextDir', description: 'Override context directory.', required: false },
     ],
@@ -209,6 +161,7 @@ const PROMPT_DEFINITIONS = [
       { name: 'contextDir', description: 'Override context directory.', required: false },
       { name: 'openingTemplate', description: 'Custom opening prompt template.', required: false },
       { name: 'locale', description: 'Locale code for default opening text.', required: false },
+      { name: 'scope', description: 'Link extraction scope: trailing (default) or all.', required: false },
     ],
   },
 ] as const
@@ -223,72 +176,36 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   function callTool(name: string, args: Record<string, unknown>) {
     const contextDir = optionalString(args, 'contextDir') ?? defaultDir
     switch (name) {
+      case 'context_records': {
+        const parsed = parseContextRecordsArgs(args)
+        if (!parsed.ok) throw new RpcError(-32602, parsed.message)
+        return toolJson(executeContextRecords(parsed.value, {
+          rootDir,
+          contextDir,
+          placeholderByDefault: defaultPlaceholder,
+        }))
+      }
       case 'context_extract_links': {
         const markdown = requiredString(args, 'markdown')
         return toolJson({
           contextDir,
-          targets: extractContextTargets({ markdown, contextDir, cwd: rootDir }),
+          targets: extractContextTargets({ markdown, contextDir, cwd: rootDir, scope: optionalScope(args) }),
         })
       }
       case 'context_prepare_handoff': {
-        const openingTemplate = optionalString(args, 'openingTemplate')
+        const opening = Object.hasOwn(args, 'openingTemplate')
+          ? templateConfigFromOptionalString(optionalString(args, 'openingTemplate'))
+          : { mode: 'builtin' as const }
         return toolJson(resolveHandoffTarget({
           rootDir,
           contextDir,
           markdown: optionalString(args, 'markdown'),
           task: optionalString(args, 'task'),
           paths: optionalStringArray(args, 'paths'),
-          openingTemplate,
-          hasOpeningOverride: Object.hasOwn(args, 'openingTemplate'),
+          opening,
           locale: optionalString(args, 'locale') ?? defaultLocale,
+          scope: optionalScope(args),
         }))
-      }
-      case 'task_create': {
-        const created = createTaskRecord({
-          rootDir,
-          contextDir,
-          slug: requiredString(args, 'slug'),
-          title: optionalString(args, 'title'),
-          date: optionalString(args, 'date'),
-          placeholder: optionalBoolean(args, 'placeholder') ?? defaultPlaceholder,
-          requireTemplate: optionalBoolean(args, 'requireTemplate'),
-          dryRun: optionalBoolean(args, 'dryRun'),
-        })
-        return toolJson(
-          created.placeholderPath !== undefined
-            ? {
-              ...created,
-              nextStep: 'Keep .deadbeef while exploring; call task_establish once active work is confirmed, or task_archive directly to route an unestablished placeholder into deadbeef/.',
-            }
-            : created,
-        )
-      }
-      case 'task_establish': {
-        return toolJson(establishTaskRecord({
-          rootDir,
-          contextDir,
-          task: requiredString(args, 'task'),
-          dryRun: optionalBoolean(args, 'dryRun'),
-        }))
-      }
-      case 'task_list': {
-        return toolJson({
-          contextDir,
-          records: listTaskRecords({ rootDir, contextDir }),
-        })
-      }
-      case 'task_archive': {
-        return toolJson(archiveTaskRecord({
-          rootDir,
-          contextDir,
-          task: requiredString(args, 'task'),
-          dropScratch: optionalBoolean(args, 'dropScratch'),
-          forcePlaceholder: optionalBoolean(args, 'forcePlaceholder'),
-          dryRun: optionalBoolean(args, 'dryRun'),
-        }))
-      }
-      case 'task_audit': {
-        return toolJson(auditTaskRecords({ rootDir, contextDir }))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)
@@ -305,14 +222,17 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       }
     }
     if (name === 'continue-from-context') {
+      const opening = Object.hasOwn(args, 'openingTemplate')
+        ? templateConfigFromOptionalString(optionalString(args, 'openingTemplate'))
+        : { mode: 'builtin' as const }
       const result = resolveHandoffTarget({
         rootDir,
         contextDir,
         markdown: optionalString(args, 'markdown'),
         task: optionalString(args, 'task'),
-        openingTemplate: optionalString(args, 'openingTemplate'),
-        hasOpeningOverride: Object.hasOwn(args, 'openingTemplate'),
+        opening,
         locale: optionalString(args, 'locale') ?? defaultLocale,
+        scope: optionalScope(args),
       })
       return {
         description: 'Context path mentions and opening prompt for a fresh session',

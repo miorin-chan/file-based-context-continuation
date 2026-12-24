@@ -29,10 +29,10 @@
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
-| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供目录校验、提示词展开、8 语默认开场白、Markdown 文件/目录链接提取（`extractContextTargets`、`matchContextTargets`、`formatContextMention`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则（命名与日期校验、模板渲染、状态晋升、`8 lines / 400 chars` `.deadbeef` 启发式）。 |
-| `./node` | Node.js `>=22.18.0` | 提供 `resolveContextPaths`、`createTaskRecord`、`establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`、`findTaskReferences`、`assessPlaceholderTask`、`resolveHandoffTarget`（只返回路径芯片目标，不读取或内联文件内容）。 |
-| `./mcp` | Node.js `>=22.18.0` | 零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 Tools（7 个）与 Prompts（2 个），不暴露 `resources/*` 或正文读取。 |
-| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 面向人类、脚本与终端 Agent 的 CLI：`prompt`、`extract`、`handoff`、`new`、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
+| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
+| `./node` | Node.js `>=22.18.0` | 提供 `resolveContextPaths`、`createTaskRecord`、`establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`（单次批扫描并识别 `.gitignore` 目录）、`findTaskReferences`、`resolveHandoffTarget`（路径芯片目标，按磁盘 `statSync` 补全目录尾斜杠）以及三端复用的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs` / `executeContextRecords`。 |
+| `./mcp` | Node.js `>=22.18.0` | 零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`）与 Prompts（2 个），不暴露 `resources/*`。 |
+| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 面向人类、脚本与终端 Agent 的 CLI：`prompt`、`extract`（默认尾簇，`--all` 全文）、`handoff`、`create`、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
 
 ### 核心不变量
 
@@ -52,13 +52,14 @@
   缺省时使用内置精简英文模板，传 `--require-template` / `requireTemplate: true` 时严格报错。
   通用默认值 `placeholderByDefault: false`（直接建正式记录，内置提示词不提 `.deadbeef`）；
   启用 `placeholderByDefault: true`（或 `--placeholder-by-default` / `FBCC_PLACEHOLDER_BY_DEFAULT=1` / 单
-  次 `--placeholder`）时默认写入 `.deadbeef` 并切换到包含 `list` → 保留占位 → `establish`
-  / `archive` 状态机的内置规则（自定义非空提示词也可用 `{{lifecycle}}` 定位，未包含时自动追加；
-  留空仍整体暂停注入）；`create` / `new` / `archive` 输出与报错均附带下一步指引，
-  `establish` 与 `archive` 使用 `lstatSync` 拒绝符号链接记录目录。
-- **通用外部引用扫描**：`findTaskReferences` 递归扫描 `rootDir` 下的 `*.md` / `*.markdown`（跳过符号链接、
-  点目录、常见构建/缓存目录、活跃 `contextDir` 与归档目录），
-  同时识别直写路径与按引用文件所在目录解析的相对/`file://` Markdown 链接。
+  次 `--placeholder`）时默认写入 `.deadbeef` 并切换到包含 `list` → 保留占位 → `establish` / `archive` 状
+  态机的内置规则（自定义非空提示词也可用 `{{lifecycle}}` 定位，未包含时自动追加；
+  `prompt`/`opening` 通过 `{ mode: 'builtin' | 'disabled' | 'custom', template? }` 明确区分三态，不再靠字符串比对）；
+`create` / `archive` 输出与报错均附带下一步指引，`establish` 与 `archive` 使用 `lstatSync` 拒绝符号链接记录目录。
+- **通用外部引用扫描**：
+  `findTaskReferences` 与 `auditTaskRecords` 共享单次批扫描 `findTaskReferencesBatch`（无占位目录时零扫描），
+  递归读取 `rootDir` 下的 `*.md` / `*.markdown` 并跳过符号链接、点目录、常见构建/缓存目录、
+  `<rootDir>/.gitignore` 声明的无通配符目录、活跃 `contextDir` 与归档目录。
 - **MCP 边界**：仅声明 `tools` 与 `prompts` 能力（不提供 `resources/list` 或 `resources/read`）；
   `tools/call` 的业务错误以 `isError: true` 返回，不破坏传输层连接。
 
@@ -73,13 +74,14 @@
    支持 `--dir`、`--archive-dir`、`--require-template`、`--template`、`--longer-than-usual-deadbeef`、
    `--json` 与 `--dry-run`。
 3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、Antigravity 等），
-   通过 7 个 Tools 操作记录生命周期，通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。
+   通过 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`）管理记录生命周期，
+   通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。
 
 ## 后续前端规划（暂未实现）
 
 | 规划前端 | 定位 | 复用路径 | 为什么本轮只做规划 |
 | --- | --- | --- | --- |
-| 便携 `.agents/skills/` Skill 包 | 面向不挂载 MCP 或 DSH 插件的 Agent，提供极短 `SKILL.md` 指引模型调用 `fbcc` CLI | 调用 `fbcc prompt` / `new` / `establish` / `archive` / `handoff` | 属于工作区规范层变动，待确认退役 `tools/task-*.mts` 时一并收拢 |
+| 便携 `.agents/skills/` Skill 包 | 面向不挂载 MCP 或 DSH 插件的 Agent，提供极短 `SKILL.md` 指引模型调用 `fbcc` CLI | 调用 `fbcc prompt` / `create` / `establish` / `archive` / `handoff` | 属于工作区规范层变动，待确认退役 `tools/task-*.mts` 时一并收拢 |
 | 编辑器 / 终端斜杠命令包装（如 VS Code、Neovim、Claude Code `/handoff`） | 把当前选中回复或活跃任务一键复制/填入新会话草稿 | 调 `fbcc handoff --stdin --json` 或 MCP `prompts/get` | 依赖各宿主命令面板与剪贴板/窗口管理 API，维护面分散 |
 | 轻量 Web / TUI 任务看板 | 浏览活跃记录、查看 `scratch/` 与外部引用、触发归档与交接 | 直接调用 `./node` | UI 体积大于核心本身，当前阶段 DSH 插件与 `fbcc list`/`audit` 已够用 |
 
@@ -87,7 +89,7 @@
 
 | 原工作区脚本 | 本包替代入口 | 差异说明 |
 | --- | --- | --- |
-| `tools/task-new.mts` | `fbcc new <slug>` / `createTaskRecord` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
+| `tools/task-new.mts` | `fbcc create <slug>` / `createTaskRecord` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
 | `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--longer-than-usual-deadbeef`（`forcePlaceholder` 别名）、`--audit`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描。 |
 | `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与 `assessPlaceholderTask`（`./node`） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
 

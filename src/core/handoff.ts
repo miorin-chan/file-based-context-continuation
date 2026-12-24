@@ -3,7 +3,7 @@
  * opening prompt into a portable new-session prompt string.
  */
 
-import { defaultOpeningForLocale, normalizeContextDir, resolveOpeningText } from './config.js'
+import { normalizeContextDir, resolveOpeningText, type TemplateConfig } from './config.js'
 import type { MatchedContextTarget } from './links.js'
 
 /** Structured handoff payload shared across CLI, MCP, and GUI adapters. */
@@ -18,18 +18,14 @@ export interface HandoffPayload {
 export function composeHandoffPayload(params: {
   readonly targets: readonly MatchedContextTarget[]
   readonly contextDir?: string
-  readonly openingTemplate?: string
-  readonly hasOpeningOverride?: boolean
+  readonly opening?: TemplateConfig
   readonly locale?: string
 }): HandoffPayload {
   const contextDir = normalizeContextDir(params.contextDir)
-  const localizedDefaultOpening = defaultOpeningForLocale(params.locale)
-  const hasOpeningOverride = params.hasOpeningOverride ?? (params.openingTemplate !== undefined)
   const openingText = resolveOpeningText({
     contextDir,
-    configuredOpening: params.openingTemplate ?? '',
-    hasOpeningOverride,
-    localizedDefaultOpening,
+    opening: params.opening,
+    locale: params.locale,
   })
   if (params.targets.length === 0) {
     return { contextDir, targets: [], openingText, promptText: '' }
