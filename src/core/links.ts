@@ -1,0 +1,555 @@
+/**
+ * Mechanical Markdown file-link extraction and context-folder boundary matcher.
+ *
+ * Scans finalized assistant replies for links targeting files strictly inside
+ * the configured context directory, skipping code fences, inline code spans,
+ * image embeds, directories, URLs, and path traversals.
+ */
+
+import { validateContextDir } from './config.js'
+
+/** Minimal assistant content block shape accepted by {@link extractAssistantMarkdown}. */
+export interface AssistantTextBlock {
+  readonly kind: string
+  readonly text?: string
+}
+
+/** A matched context file ready to display and insert as an `@file` reference. */
+export interface MatchedContextFile {
+  /** Canonical path used as the `@file` reference target (absolute when `cwd` is known). */
+  readonly path: string
+  /** Path strictly relative to the configured context directory (`/`-separated). */
+  readonly subpath: string
+  /** Chip label: basename when unique among matched files, else `subpath`. */
+  readonly label: string
+  /** Canonical `@file` mention string (`@path` or `@"path with spaces"`). */
+  readonly mention: string
+}
+
+type ParsedPath =
+  | { readonly kind: 'posix'; readonly segments: readonly string[] }
+  | { readonly kind: 'win'; readonly drive: string; readonly segments: readonly string[] }
+  | { readonly kind: 'rel'; readonly segments: readonly string[] }
+
+const CONTROL_OR_QUOTE_RE = /[\u0000-\u001f\u007f-\u009f"]/u
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/u
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/
+const REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:[ \t]*(?:<([^>\n]+)>|([^\s\n]+))(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/
+const EXPLICIT_FILE_PATH_RE = /^(?:[\\/]|\.{1,2}[\\/]|[a-zA-Z]:[\\/])/
+const FILE_URI_PARSE_RE = /^file:\/\/([^/?#]*)(\/.*)?$/i
+const SCHEME_HIERARCHICAL_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//
+const NON_FILE_SCHEME_RE = /^(?:mailto|tel|data|javascript|vbscript|about|blob|urn|dsh-[a-z0-9-]+):/i
+const ANY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+const LINE_SUFFIX_RE = /:(\d+)(?::\d+|-(\d+))?$/
+const WINDOWS_DRIVE_PREFIX_RE = /^([a-zA-Z]):(?:\/(.*))?$/
+const WINDOWS_URI_DRIVE_RE = /^\/([a-zA-Z]:\/)/
+
+/** Join text blocks of an assistant message into one Markdown document. */
+export function extractAssistantMarkdown(blocks: readonly AssistantTextBlock[]): string {
+  const parts: string[] = []
+  for (const block of blocks) {
+    if (block.kind === 'text' && typeof block.text === 'string' && block.text !== '') {
+      parts.push(block.text)
+    }
+  }
+  return parts.join('\n\n')
+}
+
+function normalizeRefLabel(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) {
+    backslashes += 1
+  }
+  return backslashes % 2 === 1
+}
+
+function skipCodeSpan(text: string, start: number): number {
+  let openLen = 0
+  while (text[start + openLen] === '`') openLen += 1
+  let cursor = start + openLen
+  while (cursor < text.length) {
+    if (text[cursor] !== '`') {
+      cursor += 1
+      continue
+    }
+    let closeLen = 0
+    while (text[cursor + closeLen] === '`') closeLen += 1
+    if (closeLen === openLen) return cursor + closeLen
+    cursor += closeLen
+  }
+  return start + openLen
+}
+
+/** Find matching `]` for a `[` at `start`, respecting escapes, code spans, and nested brackets. */
+function findClosingBracket(text: string, start: number): number {
+  let depth = 0
+  let cursor = start
+  while (cursor < text.length) {
+    const ch = text[cursor]!
+    if (ch === '\\') {
+      cursor += 2
+      continue
+    }
+    if (ch === '`') {
+      cursor = skipCodeSpan(text, cursor)
+      continue
+    }
+    if (ch === '\n' && text[cursor + 1] === '\n') return -1
+    if (ch === '[') {
+      depth += 1
+      cursor += 1
+      continue
+    }
+    if (ch === ']') {
+      depth -= 1
+      if (depth === 0) return cursor
+      cursor += 1
+      continue
+    }
+    cursor += 1
+  }
+  return -1
+}
+
+function skipOptionalTitle(text: string, start: number): number {
+  let cursor = start
+  while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) cursor += 1
+  if (cursor < text.length && text[cursor] === '\n') {
+    cursor += 1
+    while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) cursor += 1
+  }
+  if (cursor >= text.length || text[cursor] === ')') return cursor
+
+  const opener = text[cursor]!
+  if (opener !== '"' && opener !== "'" && opener !== '(') return -1
+  const closer = opener === '(' ? ')' : opener
+  cursor += 1
+  while (cursor < text.length) {
+    const ch = text[cursor]!
+    if (ch === '\\') {
+      cursor += 2
+      continue
+    }
+    if (ch === closer) {
+      cursor += 1
+      while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t' || text[cursor] === '\n')) {
+        cursor += 1
+      }
+      return cursor
+    }
+    cursor += 1
+  }
+  return -1
+}
+
+function parseInlineDestination(text: string, openParen: number): { readonly destination: string; readonly end: number } | undefined {
+  let cursor = openParen + 1
+  while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) cursor += 1
+  if (cursor < text.length && text[cursor] === '\n') {
+    cursor += 1
+    while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) cursor += 1
+  }
+  if (cursor >= text.length || text[cursor] === ')') return undefined
+
+  let destination = ''
+  if (text[cursor] === '<') {
+    cursor += 1
+    const destStart = cursor
+    while (cursor < text.length) {
+      const ch = text[cursor]!
+      if (ch === '\\') {
+        cursor += 2
+        continue
+      }
+      if (ch === '\n') return undefined
+      if (ch === '>') {
+        destination = text.slice(destStart, cursor)
+        cursor += 1
+        break
+      }
+      cursor += 1
+    }
+    if (destination === '' && text[cursor - 1] !== '>') return undefined
+  } else {
+    const destStart = cursor
+    let parenDepth = 0
+    while (cursor < text.length) {
+      const ch = text[cursor]!
+      if (ch === '\\') {
+        cursor += 2
+        continue
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\n') break
+      if (ch === '(') {
+        parenDepth += 1
+        cursor += 1
+        continue
+      }
+      if (ch === ')') {
+        if (parenDepth === 0) break
+        parenDepth -= 1
+        cursor += 1
+        continue
+      }
+      cursor += 1
+    }
+    destination = text.slice(destStart, cursor)
+  }
+
+  const afterTitle = skipOptionalTitle(text, cursor)
+  if (afterTitle < 0 || text[afterTitle] !== ')') return undefined
+  if (destination === '') return undefined
+  return { destination, end: afterTitle + 1 }
+}
+
+function unescapeDestination(raw: string): string {
+  return raw.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1')
+}
+
+function stripFencesAndCollectRefs(markdown: string): {
+  readonly prose: string
+  readonly refs: ReadonlyMap<string, string>
+} {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const proseLines: string[] = []
+  const refs = new Map<string, string>()
+
+  let fenceChar = ''
+  let fenceLen = 0
+
+  for (const line of lines) {
+    if (fenceLen > 0) {
+      const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`)
+      if (closeRe.test(line)) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+
+    const openMatch = FENCE_OPEN_RE.exec(line)
+    if (openMatch !== null) {
+      const marker = openMatch[1]!
+      const info = openMatch[2] ?? ''
+      if (!(marker[0] === '`' && info.includes('`'))) {
+        fenceChar = marker[0]!
+        fenceLen = marker.length
+        proseLines.push('')
+        continue
+      }
+    }
+
+    const refMatch = REF_DEF_RE.exec(line)
+    if (refMatch !== null) {
+      const key = normalizeRefLabel(refMatch[1]!)
+      const dest = refMatch[2] ?? refMatch[3]
+      if (key !== '' && dest !== undefined && !refs.has(key)) {
+        refs.set(key, unescapeDestination(dest))
+      }
+      proseLines.push('')
+      continue
+    }
+
+    proseLines.push(line)
+  }
+
+  return { prose: proseLines.join('\n'), refs }
+}
+
+/**
+ * Extract Markdown link destinations from prose in first-seen order.
+ * Skips fenced code blocks, inline code spans, and image embeds (`![alt](src)`).
+ */
+export function scanMarkdownLinkDestinations(markdown: string): readonly string[] {
+  if (markdown === '') return []
+  const { prose, refs } = stripFencesAndCollectRefs(markdown)
+  const destinations: string[] = []
+
+  let cursor = 0
+  while (cursor < prose.length) {
+    const ch = prose[cursor]!
+    if (ch === '\\') {
+      cursor += 2
+      continue
+    }
+    if (ch === '`') {
+      cursor = skipCodeSpan(prose, cursor)
+      continue
+    }
+    if (ch !== '[') {
+      cursor += 1
+      continue
+    }
+
+    const isImage = cursor > 0 && prose[cursor - 1] === '!' && !isEscaped(prose, cursor - 1)
+    const closeBracket = findClosingBracket(prose, cursor)
+    if (closeBracket < 0) {
+      cursor += 1
+      continue
+    }
+
+    const label = prose.slice(cursor + 1, closeBracket)
+    const after = closeBracket + 1
+
+    if (prose[after] === '(') {
+      const parsed = parseInlineDestination(prose, after)
+      if (parsed !== undefined) {
+        if (!isImage) destinations.push(unescapeDestination(parsed.destination))
+        cursor = parsed.end
+        continue
+      }
+      cursor += 1
+      continue
+    }
+
+    if (prose[after] === '[') {
+      const refClose = findClosingBracket(prose, after)
+      if (refClose >= 0) {
+        const refLabel = prose.slice(after + 1, refClose)
+        const target = refs.get(normalizeRefLabel(refLabel === '' ? label : refLabel))
+        if (target !== undefined) {
+          if (!isImage) destinations.push(target)
+          cursor = refClose + 1
+          continue
+        }
+      }
+    }
+
+    const shortcut = refs.get(normalizeRefLabel(label))
+    if (shortcut !== undefined && !isImage) {
+      destinations.push(shortcut)
+      cursor = after
+      continue
+    }
+
+    cursor += 1
+  }
+
+  return destinations
+}
+
+function parseFileUriPath(raw: string): string | undefined {
+  const match = FILE_URI_PARSE_RE.exec(raw)
+  if (match === null) return undefined
+  const hostname = match[1]!
+  if (hostname !== '' && hostname.toLowerCase() !== 'localhost') return undefined
+  const rawPathname = match[2] ?? ''
+  if (rawPathname === '') return undefined
+  let path: string
+  try {
+    path = decodeURIComponent(rawPathname)
+  } catch {
+    return undefined
+  }
+  return WINDOWS_URI_DRIVE_RE.test(path) ? path.slice(1) : path
+}
+
+/**
+ * Decode one Markdown link destination into a local file path, or return
+ * `undefined` for URLs, fragments, queries, malformed escapes, control chars,
+ * or trailing-slash directory links.
+ */
+export function parseMarkdownFileDestination(rawDestination: string): string | undefined {
+  const trimmed = rawDestination.trim()
+  if (trimmed === '') return undefined
+
+  const hashIndex = trimmed.indexOf('#')
+  const beforeHash = hashIndex < 0 ? trimmed : trimmed.slice(0, hashIndex)
+  if (beforeHash === '' || beforeHash.includes('?')) return undefined
+
+  let path: string
+  if (/^file:\/\//i.test(beforeHash)) {
+    const uriPath = parseFileUriPath(beforeHash)
+    if (uriPath === undefined) return undefined
+    path = uriPath
+  } else {
+    if (SCHEME_HIERARCHICAL_RE.test(beforeHash) || NON_FILE_SCHEME_RE.test(beforeHash)) {
+      return undefined
+    }
+    let destination = beforeHash
+    if (hashIndex < 0) {
+      const suffix = LINE_SUFFIX_RE.exec(destination)
+      if (suffix !== null) {
+        const stripped = destination.slice(0, -suffix[0].length)
+        if (stripped !== '' && !/^[a-zA-Z]$/.test(stripped)) {
+          destination = stripped
+        }
+      }
+    }
+    try {
+      path = decodeURIComponent(destination)
+    } catch {
+      return undefined
+    }
+    if (!EXPLICIT_FILE_PATH_RE.test(path) && ANY_SCHEME_RE.test(path)) return undefined
+  }
+
+  if (path === '' || CONTROL_CHAR_RE.test(path)) return undefined
+  if (path.endsWith('/') || path.endsWith('\\')) return undefined
+  return path
+}
+
+function normalizeSegments(raw: string, allowLeadingParent: boolean): readonly string[] | undefined {
+  const segments: string[] = []
+  for (const part of raw.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (segments.length > 0 && segments.at(-1) !== '..') {
+        segments.pop()
+      } else if (allowLeadingParent) {
+        segments.push('..')
+      } else {
+        return undefined
+      }
+      continue
+    }
+    segments.push(part)
+  }
+  return segments
+}
+
+function parseFilesystemPath(raw: string): ParsedPath | undefined {
+  const slashed = raw.replaceAll('\\', '/')
+  if (slashed === '' || slashed.startsWith('//')) return undefined
+  const driveMatch = WINDOWS_DRIVE_PREFIX_RE.exec(slashed)
+  if (driveMatch !== null) {
+    const segments = normalizeSegments(driveMatch[2] ?? '', false)
+    if (segments === undefined) return undefined
+    return { kind: 'win', drive: driveMatch[1]!, segments }
+  }
+  if (slashed.startsWith('/')) {
+    const segments = normalizeSegments(slashed.slice(1), false)
+    if (segments === undefined) return undefined
+    return { kind: 'posix', segments }
+  }
+  const segments = normalizeSegments(slashed, true)
+  if (segments === undefined) return undefined
+  return { kind: 'rel', segments }
+}
+
+function resolveAgainstBase(base: ParsedPath, target: ParsedPath): ParsedPath | undefined {
+  if (target.kind !== 'rel') return target
+  if (base.kind === 'rel') return undefined
+  const combined = normalizeSegments([...base.segments, ...target.segments].join('/'), false)
+  if (combined === undefined) return undefined
+  return base.kind === 'win'
+    ? { kind: 'win', drive: base.drive, segments: combined }
+    : { kind: 'posix', segments: combined }
+}
+
+function sameRoot(a: ParsedPath, b: ParsedPath): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'win' && b.kind === 'win') {
+    return a.drive.toLowerCase() === b.drive.toLowerCase()
+  }
+  return true
+}
+
+function relativeSegmentsUnder(root: ParsedPath, candidate: ParsedPath): readonly string[] | undefined {
+  if (!sameRoot(root, candidate)) return undefined
+  if (candidate.segments.length <= root.segments.length) return undefined
+  for (let i = 0; i < root.segments.length; i += 1) {
+    if (candidate.segments[i] !== root.segments[i]) return undefined
+  }
+  return candidate.segments.slice(root.segments.length)
+}
+
+function formatParsedPath(parsed: ParsedPath): string {
+  if (parsed.kind === 'win') return `${parsed.drive}:/${parsed.segments.join('/')}`
+  if (parsed.kind === 'posix') return `/${parsed.segments.join('/')}`
+  return parsed.segments.join('/')
+}
+
+function dedupeKeyOf(parsed: ParsedPath): string {
+  if (parsed.kind === 'win') return `${parsed.drive.toLowerCase()}:/${parsed.segments.join('/')}`
+  return formatParsedPath(parsed)
+}
+
+/**
+ * Format a file path as a canonical `@file` mention string.
+ * Rejects control characters and embedded quotes that the `@` grammar cannot carry.
+ */
+export function formatFileMentionPath(filePath: string): string | undefined {
+  if (filePath === '' || CONTROL_OR_QUOTE_RE.test(filePath)) return undefined
+  return /\s/u.test(filePath) ? `@"${filePath}"` : `@${filePath}`
+}
+
+/**
+ * Match all Markdown file links in `markdown` that point strictly inside
+ * `contextDir`, deduplicated by canonical path in first-seen order.
+ */
+export function extractContextFiles(params: {
+  readonly markdown: string
+  readonly contextDir: string
+  readonly cwd?: string | undefined
+}): readonly MatchedContextFile[] {
+  if (params.markdown === '') return []
+  const validDir = validateContextDir(params.contextDir)
+  if (!validDir.ok) return []
+
+  const parsedDir = parseFilesystemPath(validDir.normalized)
+  if (parsedDir === undefined) return []
+
+  const parsedCwd = typeof params.cwd === 'string' && params.cwd.trim() !== ''
+    ? parseFilesystemPath(params.cwd.trim())
+    : undefined
+  const absoluteCwd = parsedCwd !== undefined && parsedCwd.kind !== 'rel' ? parsedCwd : undefined
+
+  const effectiveDir = parsedDir.kind === 'rel' && absoluteCwd !== undefined
+    ? resolveAgainstBase(absoluteCwd, parsedDir)
+    : parsedDir
+  if (effectiveDir === undefined) return []
+
+  const seen = new Set<string>()
+  const collected: {
+    readonly path: string
+    readonly subpath: string
+    readonly basename: string
+    readonly mention: string
+  }[] = []
+
+  for (const rawDest of scanMarkdownLinkDestinations(params.markdown)) {
+    const filePath = parseMarkdownFileDestination(rawDest)
+    if (filePath === undefined) continue
+    const parsedFile = parseFilesystemPath(filePath)
+    if (parsedFile === undefined) continue
+
+    const effectiveFile = parsedFile.kind === 'rel' && absoluteCwd !== undefined
+      ? resolveAgainstBase(absoluteCwd, parsedFile)
+      : parsedFile
+    if (effectiveFile === undefined) continue
+    if (effectiveFile.kind === 'rel' && effectiveFile.segments[0] === '..') continue
+
+    const underDir = relativeSegmentsUnder(effectiveDir, effectiveFile)
+    if (underDir === undefined || underDir.length === 0) continue
+
+    const key = dedupeKeyOf(effectiveFile)
+    if (seen.has(key)) continue
+
+    const canonicalPath = formatParsedPath(effectiveFile)
+    const mention = formatFileMentionPath(canonicalPath)
+    if (mention === undefined) continue
+
+    const subpath = underDir.join('/')
+    const basename = underDir.at(-1)!
+
+    seen.add(key)
+    collected.push({ path: canonicalPath, subpath, basename, mention })
+  }
+
+  const basenameCounts = new Map<string, number>()
+  for (const item of collected) {
+    basenameCounts.set(item.basename, (basenameCounts.get(item.basename) ?? 0) + 1)
+  }
+
+  return collected.map(item => ({
+    path: item.path,
+    subpath: item.subpath,
+    label: (basenameCounts.get(item.basename) ?? 0) > 1 ? item.subpath : item.basename,
+    mention: item.mention,
+  }))
+}
