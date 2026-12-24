@@ -84,7 +84,19 @@ test('normalizeContextDir, expandDirPlaceholder, and resolvePromptText', () => {
     placeholderByDefault: true,
     promptTemplate: 'Custom {{dir}}',
     hasPromptOverride: true,
-  }), 'Custom notes')
+  }), `Custom notes\n\n${resolvePromptText({ contextDir: 'notes', placeholderByDefault: true }).split('\n').slice(2, 4).join('\n')}`)
+  assert.equal(resolvePromptText({
+    contextDir: 'notes',
+    placeholderByDefault: true,
+    promptTemplate: 'Header {{dir}}\n{{lifecycle}}\nFooter',
+    hasPromptOverride: true,
+  }), `Header notes\n${resolvePromptText({ contextDir: 'notes', placeholderByDefault: true }).split('\n').slice(2, 4).join('\n')}\nFooter`)
+  assert.equal(resolvePromptText({
+    contextDir: 'notes',
+    placeholderByDefault: true,
+    promptTemplate: 'Custom {{dir}} already mentions .deadbeef',
+    hasPromptOverride: true,
+  }), 'Custom notes already mentions .deadbeef')
   assert.equal(resolvePromptText({
     contextDir: 'notes',
     placeholderByDefault: true,

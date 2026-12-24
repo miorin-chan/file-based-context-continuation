@@ -600,7 +600,7 @@ export function establishTaskRecord(options: EstablishTaskOptions): EstablishTas
   const paths = resolveContextPaths(options)
   const { name, absDir } = resolveTaskDirInput(paths, options.task)
   const sourceRel = displayPath(paths, absDir)
-  if (!existsSync(absDir) || !statSync(absDir).isDirectory()) {
+  if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
     throw new Error(`Task directory does not exist: ${sourceRel}`)
   }
   const markerAbs = join(absDir, PLACEHOLDER_MARKER)
@@ -804,7 +804,7 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
   const { name, year, absDir } = resolveTaskDirInput(paths, options.task)
   const sourceRel = displayPath(paths, absDir)
 
-  if (!existsSync(absDir) || !statSync(absDir).isDirectory()) {
+  if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
     const already = findExistingArchive(paths, year, name)
     throw new Error(`Task directory does not exist: ${sourceRel}${already ? ` (already archived at ${already})` : ''}`)
   }
@@ -815,7 +815,7 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
   const scratchDir = join(absDir, SCRATCH_DIR_NAME)
   let scratchEntries: string[] = []
   if (existsSync(scratchDir)) {
-    if (!statSync(scratchDir).isDirectory()) {
+    if (!lstatSync(scratchDir).isDirectory()) {
       throw new Error(`Expected ${SCRATCH_DIR_NAME} to be a directory: ${displayPath(paths, scratchDir)}`)
     }
     scratchEntries = readdirSync(scratchDir).sort()
@@ -851,7 +851,7 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
           [
             `Refusing to route ${sourceRel} to ${paths.archiveBaseRef}/${DEADBEEF_ARCHIVE_DIR}/ because it looks established:`,
             details,
-            `Remove ${sourceRel}/${PLACEHOLDER_MARKER} to archive normally, or pass forcePlaceholder / --longer-than-usual-deadbeef.`,
+            `Promote ${sourceRel} with establish first to archive as a formal record, or pass forcePlaceholder: true (--force-placeholder / --longer-than-usual-deadbeef) to force routing into ${DEADBEEF_ARCHIVE_DIR}/.`,
           ].join('\n'),
         )
       }

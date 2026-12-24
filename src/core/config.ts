@@ -8,6 +8,15 @@
 /** Default workspace-relative directory for durable task records. */
 export const DEFAULT_CONTEXT_DIR = 'tasks'
 
+/** Built-in lifecycle rule for active-record-by-default mode. */
+export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), check active records under `{{dir}}/` first (`list`), reuse an existing record when continuing that task (including files referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
+
+/** Built-in lifecycle rules for `.deadbeef` placeholder-by-default mode. */
+export const PLACEHOLDER_LIFECYCLE_RULE = [
+  '- Check active records under `{{dir}}/` first (`list`) and reuse an existing record when continuing that task (including files referenced with `@` at session start). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
+  '- Keep `.deadbeef` intact while an idea remains exploratory (brief notes only: <= 8 substantive lines / 400 chars, no checked items or extra files): call `establish` only once active work is confirmed (removing `.deadbeef` and promoting status), or call `archive` directly with `.deadbeef` intact to route unestablished ideas into `deadbeef/` (pass `forcePlaceholder: true` if an abandoned draft outgrew the heuristic limits; pass `dropScratch: true` when `scratch/` is non-empty).',
+].join('\n')
+
 /**
  * Default system-prompt template injected into root conversations.
  * `{{dir}}` is expanded by {@link expandDirPlaceholder} so hosts can keep
@@ -15,8 +24,8 @@ export const DEFAULT_CONTEXT_DIR = 'tasks'
  */
 export const DEFAULT_PROMPT_TEMPLATE = [
   'File-based context continuation (`{{dir}}/`):',
-  '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
-  '- Reuse an existing record under `{{dir}}/` when continuing that task (including files referenced with `@` at session start); otherwise scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (preferring registered context-record lifecycle tools when available, or any workspace templates/scripts for `{{dir}}/`), and archive completed or discarded records when the task wraps up with no open items.',
+  '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
+  ACTIVE_LIFECYCLE_RULE,
   '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
   '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
 ].join('\n')
@@ -29,7 +38,7 @@ export const DEFAULT_PROMPT_TEMPLATE = [
 export const DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE = [
   'File-based context continuation (`{{dir}}/`):',
   '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
-  '- Reuse an existing record under `{{dir}}/` when continuing that task (including files referenced with `@` at session start); otherwise start every new session (including exploratory discussions) by scaffolding a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (preferring registered context-record lifecycle tools when available), promote it (`establish`) once confirmed for active work, and archive completed or unestablished placeholder records when wrapping up with no open items.',
+  PLACEHOLDER_LIFECYCLE_RULE,
   '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
   '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
 ].join('\n')
@@ -175,15 +184,24 @@ export function resolvePromptText(config: {
   readonly hasPromptOverride?: boolean
 }): string {
   const dir = normalizeContextDir(config.contextDir)
-  const builtin = builtinPromptTemplate(config.placeholderByDefault === true)
+  const placeholder = config.placeholderByDefault === true
+  const builtin = builtinPromptTemplate(placeholder)
   const useCustom = typeof config.promptTemplate === 'string'
     && (config.hasPromptOverride ?? (
       config.promptTemplate !== DEFAULT_PROMPT_TEMPLATE
       && config.promptTemplate !== DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE
     ))
-  const template = useCustom ? (config.promptTemplate as string) : builtin
-  if (template.trim() === '') return ''
-  return expandDirPlaceholder(template, dir).trim()
+  if (!useCustom) {
+    return expandDirPlaceholder(builtin, dir).trim()
+  }
+  const customTemplate = config.promptTemplate as string
+  if (customTemplate.trim() === '') return ''
+  const lifecycleRule = placeholder ? PLACEHOLDER_LIFECYCLE_RULE : ACTIVE_LIFECYCLE_RULE
+  let assembled = customTemplate.replaceAll('{{lifecycle}}', () => lifecycleRule)
+  if (placeholder && !customTemplate.includes('{{lifecycle}}') && !customTemplate.includes('.deadbeef')) {
+    assembled = `${assembled.trimEnd()}\n\n${PLACEHOLDER_LIFECYCLE_RULE}`
+  }
+  return expandDirPlaceholder(assembled, dir).trim()
 }
 
 /**

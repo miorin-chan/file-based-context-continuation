@@ -41,6 +41,11 @@ test('runCli covers prompt, new, list, extract, handoff, archive, and audit', as
     assert.equal(defaultPlaceholderCreate.code, 0)
     assert.ok((JSON.parse(defaultPlaceholderCreate.out) as { placeholderPath?: string }).placeholderPath?.endsWith('.deadbeef'))
 
+    const textPlaceholderCreate = await invoke(['new', 'opt-in-text', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default'], root)
+    assert.equal(textPlaceholderCreate.code, 0)
+    assert.ok(textPlaceholderCreate.out.includes('next: keep'))
+    assert.ok(textPlaceholderCreate.out.includes('fbcc establish'))
+
     const overriddenActiveCreate = await invoke(['new', 'opt-out', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default', '--no-placeholder', '--json'], root)
     assert.equal(overriddenActiveCreate.code, 0)
     assert.equal((JSON.parse(overriddenActiveCreate.out) as { placeholderPath?: string }).placeholderPath, undefined)

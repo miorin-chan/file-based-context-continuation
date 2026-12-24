@@ -76,6 +76,7 @@ test('MCP server supports Content-Length framing, tools, prompts, and rejects es
     assert.equal(frames.length, 6)
     assert.equal((frames[0]!.result as { protocolVersion: string }).protocolVersion, '2025-03-26')
     assert.equal(frames[1]!.id, 2)
+    assert.ok((frames[1]!.result as { structuredContent: { nextStep?: string } }).structuredContent.nextStep?.includes('task_establish'))
     assert.equal((frames[2]!.result as { structuredContent: { hadPlaceholder: boolean } }).structuredContent.hadPlaceholder, true)
     const resources = (frames[3]!.result as { resources: { uri: string; name: string }[] }).resources
     assert.equal(resources.length, 1)

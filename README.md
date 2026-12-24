@@ -42,6 +42,9 @@ Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 Archive flags: `--drop-scratch`, `--force-placeholder` / `--longer-than-usual-deadbeef`, `--audit`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
+Custom prompt templates support `{{dir}}` and `{{lifecycle}}`; when `placeholderByDefault` is enabled
+and a non-empty custom template mentions neither `{{lifecycle}}` nor `.deadbeef`,
+the placeholder rules are appended automatically.
 
 ## MCP Server Configuration
 

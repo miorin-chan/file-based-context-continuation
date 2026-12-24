@@ -230,6 +230,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           const prefix = result.dryRun ? '[dry-run] ' : ''
           const marker = result.placeholderPath ? ` (placeholder: ${result.placeholderPath})` : ''
           writeLine(stdout, `${prefix}created ${result.readmePath}${marker}`)
+          if (result.placeholderPath !== undefined) {
+            writeLine(
+              stdout,
+              `${prefix}next: keep ${result.placeholderPath} while exploring; run \`fbcc establish ${result.taskDir}\` once confirmed, or \`fbcc archive ${result.taskDir}\` to route into deadbeef/`,
+            )
+          }
         }
         return 0
       }

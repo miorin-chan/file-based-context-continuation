@@ -143,7 +143,7 @@ test('archiveTaskRecord, assessPlaceholderTask, and auditTaskRecords preserve fu
     writeFileSync(join(root, heavy.taskDir, 'evidence', 'note.txt'), 'ok\n', 'utf8')
     assert.throws(
       () => archiveTaskRecord({ rootDir: root, task: heavy.taskDir }),
-      /extra files present[\s\S]*--longer-than-usual-deadbeef/,
+      /extra files present[\s\S]*establish[\s\S]*--longer-than-usual-deadbeef/,
     )
     const forced = archiveTaskRecord({ rootDir: root, task: heavy.taskDir, longerThanUsualDeadbeef: true })
     assert.equal(forced.bucket, 'deadbeef')
@@ -316,6 +316,20 @@ test('resolveHandoffTarget and readContextFile enforce contextDir containment in
     assert.throws(
       () => readContextFile({ rootDir: root, uriOrPath: join(root, rec.taskDir, 'escape.txt') }),
       /outside context directory/,
+    )
+
+    // Symlinked task directories must be rejected by establish and archive.
+    const linkedTaskDir = join(root, 'tasks', '2026-12-24-symlinked')
+    mkdirSync(join(outside, 'external-task'), { recursive: true })
+    writeFileSync(join(outside, 'external-task', 'README.md'), '# External\n', 'utf8')
+    symlinkSync(join(outside, 'external-task'), linkedTaskDir)
+    assert.throws(
+      () => establishTaskRecord({ rootDir: root, task: '2026-12-24-symlinked' }),
+      /does not exist/,
+    )
+    assert.throws(
+      () => archiveTaskRecord({ rootDir: root, task: '2026-12-24-symlinked' }),
+      /does not exist/,
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

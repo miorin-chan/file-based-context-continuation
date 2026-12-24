@@ -37,6 +37,8 @@ fbcc mcp --dir tasks --locale zh
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
 归档参数：`--drop-scratch`、`--force-placeholder` / `--longer-than-usual-deadbeef`、`--audit`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
+自定义提示词模板支持 `{{dir}}` 与 `{{lifecycle}}`；
+开启 `placeholderByDefault` 且非空自定义模板未出现 `{{lifecycle}}` 或 `.deadbeef` 时会自动追加占位状态机规则。
 
 ## MCP 配置示例
 

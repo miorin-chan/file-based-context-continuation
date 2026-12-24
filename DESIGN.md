@@ -48,9 +48,11 @@
   支持 `{{title}}` / `{{date}}` / `{{slug}}` / `{{name}}` / `{{dir}}` / `{{status}}` 与中英文状态/日期行；
   缺省时使用内置精简英文模板，传 `--require-template` / `requireTemplate: true` 时严格报错。
   通用默认值 `placeholderByDefault: false`（直接建正式记录，内置提示词不提 `.deadbeef`）；
-  启用 `placeholderByDefault: true`（或 `--placeholder-by-default` / `FBCC_PLACEHOLDER_BY_DEFAULT=1`
-  / 单次 `--placeholder`）时默认写入 `.deadbeef` 并切换到占位引导提示词，
-  通过 `establishTaskRecord` 晋升（CLI 可用 `--no-placeholder` 单次覆盖）。
+  启用 `placeholderByDefault: true`（或 `--placeholder-by-default` / `FBCC_PLACEHOLDER_BY_DEFAULT=1` / 单
+  次 `--placeholder`）时默认写入 `.deadbeef` 并切换到包含 `list` → 保留占位 → `establish`
+  / `archive` 状态机的内置规则（自定义非空提示词也可用 `{{lifecycle}}` 定位，未包含时自动追加；
+  留空仍整体暂停注入）；`create` / `new` / `archive` 输出与报错均附带下一步指引，
+  `establish` 与 `archive` 使用 `lstatSync` 拒绝符号链接记录目录。
 - **通用外部引用扫描**：`findTaskReferences` 递归扫描 `rootDir` 下的 `*.md` / `*.markdown`（跳过符号链接、
   点目录、常见构建/缓存目录、活跃 `contextDir` 与归档目录），
   同时识别直写路径与按引用文件所在目录解析的相对/`file://` Markdown 链接。

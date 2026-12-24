@@ -138,7 +138,7 @@ const TOOL_DEFINITIONS = [
         slug: { type: 'string', description: 'ASCII kebab-case slug without YYYY-MM-DD prefix.' },
         title: { type: 'string' },
         date: { type: 'string', description: 'Optional YYYY-MM-DD date.' },
-        placeholder: { type: 'boolean', description: 'Write an empty .deadbeef placeholder marker.' },
+        placeholder: { type: 'boolean', description: 'Write an empty .deadbeef placeholder marker (defaults to server placeholderByDefault setting).' },
         requireTemplate: { type: 'boolean', description: 'Fail instead of using the built-in template when _template/README.md is missing.' },
         dryRun: { type: 'boolean' },
         contextDir: { type: 'string' },
@@ -249,7 +249,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         }))
       }
       case 'task_create': {
-        return toolJson(createTaskRecord({
+        const created = createTaskRecord({
           rootDir,
           contextDir,
           slug: requiredString(args, 'slug'),
@@ -258,7 +258,15 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           placeholder: optionalBoolean(args, 'placeholder') ?? defaultPlaceholder,
           requireTemplate: optionalBoolean(args, 'requireTemplate'),
           dryRun: optionalBoolean(args, 'dryRun'),
-        }))
+        })
+        return toolJson(
+          created.placeholderPath !== undefined
+            ? {
+              ...created,
+              nextStep: 'Keep .deadbeef while exploring; call task_establish once active work is confirmed, or task_archive directly to route an unestablished placeholder into deadbeef/.',
+            }
+            : created,
+        )
       }
       case 'task_establish': {
         return toolJson(establishTaskRecord({
