@@ -1,12 +1,14 @@
 /**
- * Node.js filesystem lifecycle for dated task records under a configured
- * context directory (`tasks/` by default), plus safe handoff target reading.
+ * Node.js filesystem lifecycle for dated record directories under any
+ * configured context directory (`tasks/` by default), plus safe handoff reading.
  *
- * Backward-compatible with `tasks/_template/README.md`, `archive/tasks/<year>/`,
- * and optional `.deadbeef` placeholder routing.
+ * Pure naming, template rendering, metadata extraction, and placeholder
+ * heuristics live in `../core/lifecycle.ts`; this module performs filesystem I/O
+ * and symlink-safe containment checks.
  */
 
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,66 +20,92 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEFAULT_CONTEXT_DIR,
   validateContextDir,
 } from '../core/config.js'
 import { composeHandoffPayload, type HandoffPayload } from '../core/handoff.js'
-import { extractContextFiles, type MatchedContextFile } from '../core/links.js'
+import {
+  DEADBEEF_ARCHIVE_DIR,
+  DEFAULT_ARCHIVE_DIR,
+  EXTERNAL_ROOT_ARCHIVE_DIR,
+  PLACEHOLDER_LIMITS,
+  PLACEHOLDER_MARKER,
+  RESERVED_RECORD_DIRS,
+  SCRATCH_DIR_NAME,
+  TEMPLATE_DIR_NAME,
+  TEMPLATE_FILE_NAME,
+  evaluatePlaceholderContent,
+  extractRecordReadmeMeta,
+  formatLocalDate,
+  parseRecordName,
+  promoteRecordReadmeStatus,
+  renderDefaultRecordTemplate,
+  renderRecordTemplate,
+  validateRecordDate,
+  validateRecordSlug,
+  type ArchiveBucket,
+  type ExternalTaskReference,
+  type PlaceholderAssessment,
+} from '../core/lifecycle.js'
+import {
+  extractContextFiles,
+  matchContextFilePaths,
+  parseMarkdownPathTarget,
+  scanMarkdownLinkDestinations,
+  type MatchedContextFile,
+} from '../core/links.js'
 
-/** Empty marker file flagging an unestablished placeholder task directory. */
-export const PLACEHOLDER_MARKER = '.deadbeef'
-
-/** Subdirectory inside the archive bucket holding discarded placeholders. */
-export const DEADBEEF_ARCHIVE_DIR = 'deadbeef'
-
-/** Default workspace-relative archive root. */
-export const DEFAULT_ARCHIVE_DIR = 'archive'
+export {
+  DEADBEEF_ARCHIVE_DIR,
+  DEFAULT_ARCHIVE_DIR,
+  EXTERNAL_ROOT_ARCHIVE_DIR,
+  PLACEHOLDER_LIMITS,
+  PLACEHOLDER_MARKER,
+  RESERVED_RECORD_DIRS,
+  SCRATCH_DIR_NAME,
+  TEMPLATE_DIR_NAME,
+  TEMPLATE_FILE_NAME,
+  formatLocalDate,
+  type ArchiveBucket,
+  type ExternalTaskReference,
+  type PlaceholderAssessment,
+}
 
 /** Maximum UTF-8 file size returned when embedding context file contents. */
 export const MAX_CONTEXT_FILE_BYTES = 256 * 1024
 
-/** Tolerate brief initial notes before blocking automatic `deadbeef/` routing. */
-export const PLACEHOLDER_LIMITS = {
-  maxSubstantiveLines: 6,
-  maxSubstantiveChars: 240,
-} as const
-
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/
-const DATED_PREFIX_PATTERN = /^(\d{4}-\d{2}-\d{2})-(.*)$/
-const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
-const TASK_NAME_PATTERN = /^(\d{4})-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$/
 const YEAR_PATTERN = /^\d{4}$/
+const SLUG_TOKEN_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 const MD_FILE_PATTERN = /\.(?:md|markdown)$/i
-const METADATA_LINE_PATTERN = /^-\s*(?:状态|Status|开始日期|Started|相关会话(?:\/负责人)?|项目设计入口(?:（[^）]*）)?)[：:]/
-const CHECKED_BOX_PATTERN = /^-\s*\[[xX]\]/
-const SKIP_SCAN_DIRS = new Set(['.git', 'node_modules', 'dist', '.pnpm-store', 'raw', 'snapshots'])
+const REF_DEF_DEST_RE = /^ {0,3}\[[^\]]+\]:[ \t]*(?:<([^>\n]+)>|([^\s\n]+))/
+const SKIP_SCAN_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '.pnpm-store',
+  'raw',
+  'snapshots',
+  'vendor',
+  'target',
+])
 
-interface ResolvedContextPaths {
+/** Resolved filesystem and display paths for one context directory configuration. */
+export interface ResolvedContextPaths {
   readonly rootDir: string
+  readonly canonicalRootDir: string
   readonly contextDir: string
   readonly contextDirAbs: string
+  readonly canonicalContextDirAbs: string
+  readonly insideRoot: boolean
   readonly contextRef: string
   readonly archiveBaseAbs: string
+  readonly canonicalArchiveBaseAbs: string
   readonly archiveBaseRef: string
-}
-
-/** One incoming reference from another Markdown document to a task directory. */
-export interface ExternalTaskReference {
-  readonly file: string
-  readonly line: number
-}
-
-/** Placeholder classification outcome for a directory holding `.deadbeef`. */
-export interface PlaceholderAssessment {
-  readonly looksLikePlaceholder: boolean
-  readonly substantiveLines: number
-  readonly substantiveChars: number
-  readonly completedCheckboxes: number
-  readonly extraFiles: readonly string[]
-  readonly reasons: readonly string[]
 }
 
 /** Options for {@link createTaskRecord}. */
@@ -89,6 +117,8 @@ export interface CreateTaskOptions {
   readonly title?: string
   readonly date?: string
   readonly placeholder?: boolean
+  readonly requireTemplate?: boolean
+  readonly templatePath?: string
   readonly dryRun?: boolean
 }
 
@@ -101,7 +131,26 @@ export interface CreateTaskResult {
   readonly dryRun: boolean
 }
 
-/** Active task record summary returned by {@link listTaskRecords}. */
+/** Options for {@link establishTaskRecord}. */
+export interface EstablishTaskOptions {
+  readonly rootDir?: string
+  readonly contextDir?: string
+  readonly task: string
+  readonly dryRun?: boolean
+}
+
+/** Output returned by {@link establishTaskRecord}. */
+export interface EstablishTaskResult {
+  readonly name: string
+  readonly taskDir: string
+  readonly readmePath?: string
+  readonly placeholderPath: string
+  readonly hadPlaceholder: boolean
+  readonly updatedStatus: boolean
+  readonly dryRun: boolean
+}
+
+/** Active record summary returned by {@link listTaskRecords}. */
 export interface TaskRecordSummary {
   readonly name: string
   readonly title: string
@@ -121,6 +170,7 @@ export interface ArchiveTaskOptions {
   readonly task: string
   readonly dropScratch?: boolean
   readonly forcePlaceholder?: boolean
+  readonly longerThanUsualDeadbeef?: boolean
   readonly dryRun?: boolean
 }
 
@@ -129,7 +179,7 @@ export interface ArchiveTaskResult {
   readonly name: string
   readonly source: string
   readonly destination: string
-  readonly bucket: 'formal' | 'deadbeef'
+  readonly bucket: ArchiveBucket
   readonly forcedPlaceholder: boolean
   readonly droppedScratchEntries: readonly string[]
   readonly externalReferences: readonly ExternalTaskReference[]
@@ -148,6 +198,14 @@ export interface AuditReport {
   readonly duplicates: readonly { readonly name: string; readonly taskDir: string; readonly archiveDir: string }[]
   readonly nonEmptyScratch: readonly { readonly name: string; readonly scratchDir: string; readonly entries: readonly string[] }[]
   readonly placeholders: readonly PlaceholderEntry[]
+}
+
+/** Options for {@link findTaskReferences}. */
+export interface FindReferencesOptions {
+  readonly rootDir?: string
+  readonly contextDir?: string
+  readonly archiveRootDir?: string
+  readonly taskName: string
 }
 
 /** Options for {@link resolveHandoffTarget}. */
@@ -188,6 +246,10 @@ function toPosix(path: string): string {
   return path.split(sep).join('/')
 }
 
+function isAbsoluteAny(raw: string): boolean {
+  return isAbsolute(raw) || /^[a-zA-Z]:\//.test(raw)
+}
+
 function isInsidePath(parent: string, child: string): boolean {
   const rel = relative(parent, child)
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
@@ -197,39 +259,87 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function displayPath(rootDir: string, absPath: string): string {
-  const rel = relative(rootDir, absPath)
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel) ? toPosix(rel) : toPosix(absPath)
+function canonicalizeNearest(absPath: string): string {
+  let cursor = resolve(absPath)
+  const tail: string[] = []
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor)
+    if (parent === cursor) return resolve(absPath)
+    tail.push(basename(cursor))
+    cursor = parent
+  }
+  const realBase = realpathSync(cursor)
+  return tail.length === 0 ? realBase : join(realBase, ...tail.reverse())
 }
 
-function resolveContextPaths(options: {
+function displayPath(paths: Pick<ResolvedContextPaths, 'rootDir' | 'canonicalRootDir'>, absPath: string): string {
+  const rel = relative(paths.rootDir, absPath)
+  if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) return toPosix(rel)
+  const canonicalRel = relative(paths.canonicalRootDir, absPath)
+  if (canonicalRel !== '' && !canonicalRel.startsWith('..') && !isAbsolute(canonicalRel)) {
+    return toPosix(canonicalRel)
+  }
+  return toPosix(absPath)
+}
+
+/** Resolve active context and archive paths for any relative, nested, symlinked, or external directory. */
+export function resolveContextPaths(options: {
   readonly rootDir?: string
   readonly contextDir?: string
   readonly archiveRootDir?: string
 }): ResolvedContextPaths {
   const rootDir = resolve(options.rootDir ?? process.cwd())
+  const canonicalRootDir = canonicalizeNearest(rootDir)
   const rawDir = options.contextDir ?? DEFAULT_CONTEXT_DIR
   const checked = validateContextDir(rawDir)
   if (!checked.ok) {
     throw new Error(`Invalid context directory "${rawDir}": ${checked.reason}`)
   }
   const normalized = checked.normalized
-  const archiveRoot = options.archiveRootDir ?? DEFAULT_ARCHIVE_DIR
-  const isAbs = isAbsolute(normalized) || /^[a-zA-Z]:\//.test(normalized)
-  const contextDirAbs = isAbs ? resolve(normalized) : resolve(rootDir, normalized)
-  const relFromRoot = relative(rootDir, contextDirAbs)
-  const insideRoot = relFromRoot !== '' && !relFromRoot.startsWith('..') && !isAbsolute(relFromRoot)
-  const contextRef = insideRoot ? toPosix(relFromRoot) : normalized
-  const archiveBaseAbs = insideRoot
-    ? resolve(rootDir, archiveRoot, contextRef)
-    : resolve(dirname(contextDirAbs), DEFAULT_ARCHIVE_DIR, basename(contextDirAbs))
+  const contextDirAbs = isAbsoluteAny(normalized) ? resolve(normalized) : resolve(rootDir, normalized)
+  const canonicalContextDirAbs = canonicalizeNearest(contextDirAbs)
+
+  const lexicalInside = isInsidePath(rootDir, contextDirAbs)
+  const canonicalInside = !lexicalInside && isInsidePath(canonicalRootDir, canonicalContextDirAbs)
+  const insideRoot = lexicalInside || canonicalInside
+  const contextRef = lexicalInside
+    ? toPosix(relative(rootDir, contextDirAbs))
+    : canonicalInside
+      ? toPosix(relative(canonicalRootDir, canonicalContextDirAbs))
+      : toPosix(contextDirAbs)
+
+  let archiveBaseAbs: string
+  if (options.archiveRootDir !== undefined) {
+    const checkedArchive = validateContextDir(options.archiveRootDir)
+    if (!checkedArchive.ok) {
+      throw new Error(`Invalid archive directory "${options.archiveRootDir}": ${checkedArchive.reason}`)
+    }
+    const archiveRootAbs = isAbsoluteAny(checkedArchive.normalized)
+      ? resolve(checkedArchive.normalized)
+      : resolve(rootDir, checkedArchive.normalized)
+    archiveBaseAbs = insideRoot
+      ? resolve(archiveRootAbs, contextRef)
+      : resolve(archiveRootAbs, basename(contextDirAbs))
+  } else if (insideRoot) {
+    archiveBaseAbs = resolve(rootDir, DEFAULT_ARCHIVE_DIR, contextRef)
+  } else if (dirname(contextDirAbs) === parse(contextDirAbs).root) {
+    archiveBaseAbs = resolve(contextDirAbs, EXTERNAL_ROOT_ARCHIVE_DIR)
+  } else {
+    archiveBaseAbs = resolve(dirname(contextDirAbs), DEFAULT_ARCHIVE_DIR, basename(contextDirAbs))
+  }
+
+  const canonicalArchiveBaseAbs = canonicalizeNearest(archiveBaseAbs)
   return {
     rootDir,
+    canonicalRootDir,
     contextDir: normalized,
     contextDirAbs,
+    canonicalContextDirAbs,
+    insideRoot,
     contextRef,
     archiveBaseAbs,
-    archiveBaseRef: displayPath(rootDir, archiveBaseAbs),
+    canonicalArchiveBaseAbs,
+    archiveBaseRef: displayPath({ rootDir, canonicalRootDir }, archiveBaseAbs),
   }
 }
 
@@ -248,65 +358,37 @@ function mimeTypeForPath(filePath: string): string {
   return MD_FILE_PATTERN.test(filePath) ? 'text/markdown' : 'text/plain'
 }
 
-/** Return the local calendar date formatted as `YYYY-MM-DD`. */
-export function formatLocalDate(now: Date = new Date()): string {
-  const pad = (value: number, len = 2) => String(value).padStart(len, '0')
-  return `${pad(now.getFullYear(), 4)}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
-
-function validateDate(date: string): { readonly date: string; readonly year: string } {
-  const match = DATE_PATTERN.exec(date)
-  if (!match) throw new Error(`Date must match YYYY-MM-DD (e.g. 2026-12-24): ${date}`)
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
-  const parsed = new Date(Date.UTC(year, month - 1, day))
-  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
-    throw new Error(`Invalid calendar date: ${date}`)
+function moveDirectoryAtomic(sourceAbs: string, destAbs: string): void {
+  try {
+    renameSync(sourceAbs, destAbs)
+  } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+    if (code !== 'EXDEV') throw error
+    cpSync(sourceAbs, destAbs, { recursive: true, verbatimSymlinks: true })
+    rmSync(sourceAbs, { recursive: true, force: true })
   }
-  return { date, year: match[1]! }
 }
 
-function validateSlug(slug: string): string {
-  const dated = DATED_PREFIX_PATTERN.exec(slug)
-  if (dated) {
-    const rest = dated[2] || '<slug>'
-    throw new Error(`Pass the slug without a YYYY-MM-DD prefix: "${slug}". Use "${rest}" with --date ${dated[1]}.`)
-  }
-  if (!SLUG_PATTERN.test(slug)) {
-    throw new Error(`Invalid task slug "${slug}": expected ASCII kebab-case matching ^[a-z0-9][a-z0-9-]*$.`)
-  }
-  return slug
-}
-
-function renderDefaultTemplate(title: string, date: string, placeholder: boolean): string {
-  const status = placeholder ? 'placeholder' : 'in-progress'
-  return [
-    `# ${title}`,
-    '',
-    `- Status: ${status}`,
-    `- Started: ${date}`,
-    '',
-    '## Goal & Scope',
-    '',
-    '## Confirmed Decisions',
-    '',
-    '## Progress & Verification',
-    '',
-    '## Next Steps',
-    '',
-  ].join('\n')
-}
-
-/** Create a dated task record directory under `contextDir`, reusing `_template/README.md` when present. */
+/** Create a dated record directory under `contextDir`, reusing `_template/README.md` (or `templatePath`) when present. */
 export function createTaskRecord(options: CreateTaskOptions): CreateTaskResult {
   const paths = resolveContextPaths(options)
-  const slug = validateSlug(options.slug)
-  const { date, year } = validateDate(options.date ?? formatLocalDate())
+  const slug = validateRecordSlug(options.slug)
+  const { date, year } = validateRecordDate(options.date ?? formatLocalDate())
   const name = `${date}-${slug}`
   const placeholder = options.placeholder === true
 
+  const explicitTemplate = options.templatePath !== undefined
+    ? (isAbsoluteAny(options.templatePath) ? resolve(options.templatePath) : resolve(paths.rootDir, options.templatePath))
+    : undefined
+  const templateAbs = explicitTemplate ?? resolve(paths.contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
+  const hasTemplate = existsSync(templateAbs) && statSync(templateAbs).isFile()
+  if ((options.requireTemplate || explicitTemplate !== undefined) && !hasTemplate) {
+    throw new Error(`Task template is missing: ${displayPath(paths, templateAbs)}`)
+  }
+
   const absTaskDir = resolve(paths.contextDirAbs, name)
   if (existsSync(absTaskDir)) {
-    throw new Error(`Task directory already exists: ${displayPath(paths.rootDir, absTaskDir)}. Reuse it or choose another slug.`)
+    throw new Error(`Task directory already exists: ${displayPath(paths, absTaskDir)}. Reuse it or choose another slug.`)
   }
 
   for (const absArchiveDir of [
@@ -315,21 +397,25 @@ export function createTaskRecord(options: CreateTaskOptions): CreateTaskResult {
   ]) {
     if (existsSync(absArchiveDir)) {
       throw new Error(
-        `Archived task already exists at ${displayPath(paths.rootDir, absArchiveDir)}. Choose another slug or date.`,
+        `Archived task already exists at ${displayPath(paths, absArchiveDir)}. Choose another slug or date.`,
       )
     }
   }
 
   const title = options.title?.trim() || slug
-  const templatePath = resolve(paths.contextDirAbs, '_template', 'README.md')
-  const rendered = existsSync(templatePath) && statSync(templatePath).isFile()
-    ? readFileSync(templatePath, 'utf8')
-      .replace(/^# <任务名>$/m, `# ${title}`)
-      .replace(/^- 状态：.+$/m, `- 状态：${placeholder ? '占位' : '进行中'}`)
-      .replace(/^- 开始日期：YYYY-MM-DD$/m, `- 开始日期：${date}`)
-    : renderDefaultTemplate(title, date, placeholder)
+  const rendered = hasTemplate
+    ? renderRecordTemplate({
+      template: readFileSync(templateAbs, 'utf8'),
+      title,
+      date,
+      slug,
+      name,
+      contextDir: paths.contextRef,
+      placeholder,
+    })
+    : renderDefaultRecordTemplate({ title, date, placeholder })
 
-  const absReadme = join(absTaskDir, 'README.md')
+  const absReadme = join(absTaskDir, TEMPLATE_FILE_NAME)
   const absMarker = join(absTaskDir, PLACEHOLDER_MARKER)
 
   if (!options.dryRun) {
@@ -340,9 +426,9 @@ export function createTaskRecord(options: CreateTaskOptions): CreateTaskResult {
 
   return {
     name,
-    taskDir: displayPath(paths.rootDir, absTaskDir),
-    readmePath: displayPath(paths.rootDir, absReadme),
-    ...(placeholder ? { placeholderPath: displayPath(paths.rootDir, absMarker) } : {}),
+    taskDir: displayPath(paths, absTaskDir),
+    readmePath: displayPath(paths, absReadme),
+    ...(placeholder ? { placeholderPath: displayPath(paths, absMarker) } : {}),
     dryRun: Boolean(options.dryRun),
   }
 }
@@ -350,7 +436,7 @@ export function createTaskRecord(options: CreateTaskOptions): CreateTaskResult {
 function collectDurableFiles(taskDir: string, currentDir: string, out: string[]): void {
   for (const entry of readSortedDir(currentDir)) {
     if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
-    if (currentDir === taskDir && entry.name === 'scratch') continue
+    if (currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
     const full = join(currentDir, entry.name)
     if (entry.isDirectory()) {
       collectDurableFiles(taskDir, full, out)
@@ -360,27 +446,7 @@ function collectDurableFiles(taskDir: string, currentDir: string, out: string[])
   }
 }
 
-function parseRecordMeta(readmePath: string, fallbackTitle: string): { readonly title: string; readonly status?: string } {
-  if (!existsSync(readmePath) || !statSync(readmePath).isFile()) return { title: fallbackTitle }
-  const text = readFileSync(readmePath, 'utf8')
-  let title = fallbackTitle
-  let status: string | undefined
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (title === fallbackTitle && line.startsWith('# ')) {
-      title = line.slice(2).trim() || fallbackTitle
-      continue
-    }
-    const statusMatch = /^-\s*(?:状态|Status)[：:]\s*(.+)$/u.exec(line)
-    if (status === undefined && statusMatch !== null) {
-      status = statusMatch[1]!.trim()
-    }
-    if (title !== fallbackTitle && status !== undefined) break
-  }
-  return status === undefined ? { title } : { title, status }
-}
-
-/** List active dated task records inside `contextDir`. */
+/** List active dated records inside `contextDir`. */
 export function listTaskRecords(options: {
   readonly rootDir?: string
   readonly contextDir?: string
@@ -388,19 +454,21 @@ export function listTaskRecords(options: {
   const paths = resolveContextPaths(options)
   const records: TaskRecordSummary[] = []
   for (const entry of readSortedDir(paths.contextDirAbs)) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || !TASK_NAME_PATTERN.test(entry.name)) continue
+    if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
     const taskAbs = join(paths.contextDirAbs, entry.name)
     const files: string[] = []
     collectDurableFiles(taskAbs, taskAbs, files)
     files.sort((a, b) => {
-      if (a === 'README.md') return -1
-      if (b === 'README.md') return 1
+      if (a === TEMPLATE_FILE_NAME) return -1
+      if (b === TEMPLATE_FILE_NAME) return 1
       return a.localeCompare(b)
     })
-    const readmeAbs = join(taskAbs, 'README.md')
+    const readmeAbs = join(taskAbs, TEMPLATE_FILE_NAME)
     const hasReadme = existsSync(readmeAbs) && statSync(readmeAbs).isFile()
-    const meta = parseRecordMeta(readmeAbs, entry.name)
-    const scratchAbs = join(taskAbs, 'scratch')
+    const meta = hasReadme
+      ? extractRecordReadmeMeta(readFileSync(readmeAbs, 'utf8'), entry.name)
+      : { title: entry.name }
+    const scratchAbs = join(taskAbs, SCRATCH_DIR_NAME)
     const scratchEntries = existsSync(scratchAbs) && statSync(scratchAbs).isDirectory()
       ? readdirSync(scratchAbs).length
       : 0
@@ -408,8 +476,8 @@ export function listTaskRecords(options: {
       name: entry.name,
       title: meta.title,
       ...(meta.status === undefined ? {} : { status: meta.status }),
-      taskDir: displayPath(paths.rootDir, taskAbs),
-      ...(hasReadme ? { readmePath: displayPath(paths.rootDir, readmeAbs) } : {}),
+      taskDir: displayPath(paths, taskAbs),
+      ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
       files,
       hasPlaceholder: existsSync(join(taskAbs, PLACEHOLDER_MARKER)),
       scratchEntries,
@@ -418,14 +486,144 @@ export function listTaskRecords(options: {
   return records
 }
 
-function collectMarkdownFiles(dir: string, skipDirAbs: string, out: string[]): void {
+function listArchivedBySlug(paths: ResolvedContextPaths, slug: string): string[] {
+  const hits: string[] = []
+  for (const bucketEntry of readSortedDir(paths.archiveBaseAbs)) {
+    if (!bucketEntry.isDirectory()) continue
+    if (!YEAR_PATTERN.test(bucketEntry.name) && bucketEntry.name !== DEADBEEF_ARCHIVE_DIR) continue
+    for (const taskEntry of readSortedDir(join(paths.archiveBaseAbs, bucketEntry.name))) {
+      if (!taskEntry.isDirectory()) continue
+      if (parseRecordName(taskEntry.name)?.slug === slug) {
+        hits.push(displayPath(paths, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)))
+      }
+    }
+  }
+  return hits
+}
+
+function findExistingArchive(paths: ResolvedContextPaths, year: string, name: string): string | undefined {
+  for (const bucket of [year, DEADBEEF_ARCHIVE_DIR]) {
+    const abs = resolve(paths.archiveBaseAbs, bucket, name)
+    if (existsSync(abs)) return displayPath(paths, abs)
+  }
+  return undefined
+}
+
+function resolveTaskDirInput(
+  paths: ResolvedContextPaths,
+  taskInput: string,
+): { readonly name: string; readonly year: string; readonly absDir: string } {
+  const trimmed = taskInput.trim()
+  if (trimmed === '') throw new Error('Task identifier cannot be empty.')
+
+  const isExplicitPath = isAbsoluteAny(trimmed)
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || trimmed === '.'
+    || trimmed === '..'
+
+  if (!isExplicitPath) {
+    if (RESERVED_RECORD_DIRS.has(trimmed)) {
+      throw new Error(`Cannot archive reserved directory: ${paths.contextRef}/${trimmed}`)
+    }
+    const parsed = parseRecordName(trimmed)
+    if (parsed !== undefined) {
+      return { name: parsed.name, year: parsed.year, absDir: resolve(paths.contextDirAbs, parsed.name) }
+    }
+    if (/^\d{4}-\d{2}-\d{2}-/.test(trimmed)) {
+      throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case>: ${trimmed}`)
+    }
+    if (SLUG_TOKEN_PATTERN.test(trimmed)) {
+      const activeMatches = readSortedDir(paths.contextDirAbs)
+        .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
+        .map(entry => parseRecordName(entry.name))
+        .filter((item): item is NonNullable<typeof item> => item !== undefined && item.slug === trimmed)
+      if (activeMatches.length === 1) {
+        const hit = activeMatches[0]!
+        return { name: hit.name, year: hit.year, absDir: resolve(paths.contextDirAbs, hit.name) }
+      }
+      if (activeMatches.length > 1) {
+        throw new Error(`Ambiguous task slug "${trimmed}": matches ${activeMatches.map(item => item.name).join(', ')}`)
+      }
+      const archivedMatches = listArchivedBySlug(paths, trimmed)
+      if (archivedMatches.length === 1) {
+        throw new Error(`Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (already archived at ${archivedMatches[0]})`)
+      }
+    }
+    throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case> or an active slug: ${trimmed}`)
+  }
+
+  const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
+  const lexicalRel = relative(paths.contextDirAbs, candidate)
+  const canonicalCandidate = canonicalizeNearest(candidate)
+  const canonicalRel = relative(paths.canonicalContextDirAbs, canonicalCandidate)
+
+  const useLexical = lexicalRel !== '' && !lexicalRel.startsWith('..') && !isAbsolute(lexicalRel)
+  const rel = useLexical ? lexicalRel : canonicalRel
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep) || rel.includes('/')) {
+    throw new Error(`Task path must be a direct subdirectory of ${paths.contextRef}/: ${taskInput}`)
+  }
+  if (RESERVED_RECORD_DIRS.has(rel)) {
+    throw new Error(`Cannot archive reserved directory: ${paths.contextRef}/${rel}`)
+  }
+  const parsed = parseRecordName(rel)
+  if (parsed === undefined) {
+    throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case>: ${rel}`)
+  }
+  return {
+    name: parsed.name,
+    year: parsed.year,
+    absDir: useLexical ? candidate : resolve(paths.contextDirAbs, parsed.name),
+  }
+}
+
+/** Promote an active `.deadbeef` placeholder record to an established record. */
+export function establishTaskRecord(options: EstablishTaskOptions): EstablishTaskResult {
+  const paths = resolveContextPaths(options)
+  const { name, absDir } = resolveTaskDirInput(paths, options.task)
+  const sourceRel = displayPath(paths, absDir)
+  if (!existsSync(absDir) || !statSync(absDir).isDirectory()) {
+    throw new Error(`Task directory does not exist: ${sourceRel}`)
+  }
+  const markerAbs = join(absDir, PLACEHOLDER_MARKER)
+  const hadPlaceholder = existsSync(markerAbs)
+  const readmeAbs = join(absDir, TEMPLATE_FILE_NAME)
+  const hasReadme = existsSync(readmeAbs) && statSync(readmeAbs).isFile()
+
+  let updatedStatus = false
+  let nextReadme = ''
+  if (hasReadme) {
+    const promoted = promoteRecordReadmeStatus(readFileSync(readmeAbs, 'utf8'))
+    updatedStatus = promoted.updated
+    nextReadme = promoted.text
+  }
+
+  if (!options.dryRun) {
+    if (hadPlaceholder) rmSync(markerAbs, { force: true })
+    if (updatedStatus) writeFileSync(readmeAbs, nextReadme, 'utf8')
+  }
+
+  return {
+    name,
+    taskDir: sourceRel,
+    ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
+    placeholderPath: displayPath(paths, markerAbs),
+    hadPlaceholder,
+    updatedStatus,
+    dryRun: Boolean(options.dryRun),
+  }
+}
+
+function collectMarkdownFiles(dir: string, skipDirs: ReadonlySet<string>, out: string[]): void {
   for (const entry of readSortedDir(dir)) {
     if (entry.isSymbolicLink()) continue
     const full = join(dir, entry.name)
-    if (resolve(full) === skipDirAbs) continue
+    const resolvedFull = resolve(full)
+    const canonicalFull = canonicalizeNearest(resolvedFull)
     if (entry.isDirectory()) {
+      if (skipDirs.has(resolvedFull) || skipDirs.has(canonicalFull)) continue
       if (!SKIP_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-        collectMarkdownFiles(full, skipDirAbs, out)
+        collectMarkdownFiles(full, skipDirs, out)
       }
     } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name)) {
       out.push(full)
@@ -433,78 +631,138 @@ function collectMarkdownFiles(dir: string, skipDirAbs: string, out: string[]): v
   }
 }
 
-/** Find incoming Markdown references to `<contextRef>/<taskName>` across `rootDir`. */
+function lineDestinations(line: string): readonly string[] {
+  const refMatch = REF_DEF_DEST_RE.exec(line)
+  if (refMatch !== null) {
+    const dest = refMatch[1] ?? refMatch[2]
+    return dest === undefined ? [] : [dest]
+  }
+  return scanMarkdownLinkDestinations(line)
+}
+
+function computeArchiveExclusionPrefixes(paths: ResolvedContextPaths): readonly string[] {
+  const prefixes = new Set<string>(['archive/'])
+  if (paths.insideRoot && paths.archiveBaseRef.endsWith(`/${paths.contextRef}`)) {
+    const parent = paths.archiveBaseRef.slice(0, -paths.contextRef.length)
+    if (parent !== '') prefixes.add(parent)
+  }
+  return [...prefixes]
+}
+
+function matchesTargetTaskDir(
+  candidateAbs: string,
+  targetAbs: string,
+  canonicalTargetAbs: string,
+): boolean {
+  const resolved = resolve(candidateAbs)
+  if (resolved === targetAbs || isInsidePath(targetAbs, resolved)) return true
+  const canonical = canonicalizeNearest(resolved)
+  return canonical === canonicalTargetAbs || isInsidePath(canonicalTargetAbs, canonical)
+}
+
+/**
+ * Find incoming Markdown references to `<contextDir>/<taskName>` across `rootDir`,
+ * detecting both direct path occurrences and relative/`file://` Markdown links.
+ */
 export function findTaskReferences(
   rootDir: string,
-  contextRef: string,
+  contextDir: string,
   taskName: string,
+): readonly ExternalTaskReference[]
+export function findTaskReferences(
+  options: FindReferencesOptions,
+): readonly ExternalTaskReference[]
+export function findTaskReferences(
+  rootOrOptions: string | FindReferencesOptions,
+  contextDirArg?: string,
+  taskNameArg?: string,
 ): readonly ExternalTaskReference[] {
-  const root = resolve(rootDir)
-  const skipDirAbs = resolve(root, contextRef)
+  const opts: FindReferencesOptions = typeof rootOrOptions === 'string'
+    ? { rootDir: rootOrOptions, contextDir: contextDirArg, taskName: taskNameArg! }
+    : rootOrOptions
+  const paths = resolveContextPaths(opts)
+  const taskName = opts.taskName
+  const targetAbs = resolve(paths.contextDirAbs, taskName)
+  const canonicalTargetAbs = canonicalizeNearest(targetAbs)
+
+  const skipDirs = new Set<string>([
+    paths.contextDirAbs,
+    paths.canonicalContextDirAbs,
+    paths.archiveBaseAbs,
+    paths.canonicalArchiveBaseAbs,
+    resolve(paths.rootDir, DEFAULT_ARCHIVE_DIR),
+    canonicalizeNearest(resolve(paths.rootDir, DEFAULT_ARCHIVE_DIR)),
+  ])
+
   const files: string[] = []
-  for (const entry of readSortedDir(root)) {
-    if (entry.isSymbolicLink()) continue
-    const full = join(root, entry.name)
-    if (entry.isFile() && /^(?:README|AGENTS)(?:\.[a-z-]+)?\.md$/i.test(entry.name)) {
-      files.push(full)
-    }
+  collectMarkdownFiles(paths.rootDir, skipDirs, files)
+
+  const archivePrefixes = computeArchiveExclusionPrefixes(paths)
+  const directPatterns: RegExp[] = []
+  if (paths.insideRoot) {
+    const excludeAlt = archivePrefixes.map(escapeRegExp).join('|')
+    const relNeedle = `${paths.contextRef}/${taskName}`
+    directPatterns.push(
+      new RegExp(`(?<![a-zA-Z0-9_-]|${excludeAlt})${escapeRegExp(relNeedle)}(?![a-zA-Z0-9_-])`),
+    )
   }
-  for (const dirName of ['research', 'tools']) {
-    collectMarkdownFiles(join(root, dirName), skipDirAbs, files)
-  }
-  for (const container of ['plugins', 'packages']) {
-    for (const sub of readSortedDir(join(root, container))) {
-      if (!sub.isDirectory() || sub.isSymbolicLink() || sub.name.startsWith('.')) continue
-      const subDir = join(root, container, sub.name)
-      for (const entry of readSortedDir(subDir)) {
-        if (entry.isSymbolicLink()) continue
-        const full = join(subDir, entry.name)
-        if (entry.isFile() && MD_FILE_PATTERN.test(entry.name)) files.push(full)
-        else if (entry.isDirectory() && entry.name === 'docs') {
-          collectMarkdownFiles(full, skipDirAbs, files)
-        }
-      }
-    }
+  const absNeedles = new Set<string>([
+    `${toPosix(paths.contextDirAbs)}/${taskName}`,
+    `${toPosix(paths.canonicalContextDirAbs)}/${taskName}`,
+  ])
+  for (const needle of absNeedles) {
+    directPatterns.push(new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegExp(needle)}(?![a-zA-Z0-9_-])`))
   }
 
-  const needle = `${contextRef}/${taskName}`
-  const pattern = new RegExp(`(?<![a-zA-Z0-9_-]|archive/)${escapeRegExp(needle)}(?![a-zA-Z0-9_-])`)
   const references: ExternalTaskReference[] = []
   for (const file of files) {
     const text = readFileSync(file, 'utf8')
-    if (!text.includes(needle)) continue
+    if (!text.includes(taskName)) continue
+    const fileDir = dirname(file)
+    const relFile = displayPath(paths, file)
     const lines = text.split(/\r?\n/)
     for (let i = 0; i < lines.length; i += 1) {
-      if (pattern.test(lines[i]!)) {
-        references.push({ file: toPosix(relative(root, file)), line: i + 1 })
+      const line = lines[i]!
+      if (!line.includes(taskName)) continue
+      let matched = directPatterns.some(pattern => pattern.test(line))
+      if (!matched) {
+        for (const rawDest of lineDestinations(line)) {
+          const target = parseMarkdownPathTarget(rawDest)
+          if (target === undefined) continue
+          const resolvedDest = isAbsoluteAny(target.path)
+            ? resolve(target.path)
+            : resolve(fileDir, target.path)
+          if (matchesTargetTaskDir(resolvedDest, targetAbs, canonicalTargetAbs)) {
+            matched = true
+            break
+          }
+        }
+      }
+      if (matched) {
+        references.push({ file: relFile, line: i + 1 })
       }
     }
   }
   return references
 }
 
-function collectExtraFiles(taskDir: string, currentDir: string, out: string[]): void {
+function collectExtraFiles(
+  taskDir: string,
+  currentDir: string,
+  ignoreScratch: boolean,
+  out: string[],
+): void {
   for (const entry of readSortedDir(currentDir)) {
     if (entry.name === '.DS_Store') continue
+    if (ignoreScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
     const full = join(currentDir, entry.name)
     const rel = toPosix(relative(taskDir, full))
     if (entry.isDirectory()) {
-      if (!entry.isSymbolicLink()) collectExtraFiles(taskDir, full, out)
-    } else if (rel !== 'README.md' && rel !== PLACEHOLDER_MARKER) {
+      if (!entry.isSymbolicLink()) collectExtraFiles(taskDir, full, ignoreScratch, out)
+    } else if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER) {
       out.push(rel)
     }
   }
-}
-
-function loadTemplateLines(contextDirAbs: string): ReadonlySet<string> {
-  const templatePath = resolve(contextDirAbs, '_template', 'README.md')
-  if (!existsSync(templatePath) || !statSync(templatePath).isFile()) return new Set()
-  return new Set(
-    readFileSync(templatePath, 'utf8')
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(line => line.length > 0),
-  )
 }
 
 /** Classify whether a `.deadbeef` directory still looks like an unestablished placeholder. */
@@ -512,141 +770,82 @@ export function assessPlaceholderTask(
   contextDirAbs: string,
   absTaskDir: string,
   externalReferences: readonly ExternalTaskReference[] = [],
+  options: { readonly ignoreScratch?: boolean } = {},
 ): PlaceholderAssessment {
   const extraFiles: string[] = []
-  collectExtraFiles(absTaskDir, absTaskDir, extraFiles)
+  collectExtraFiles(absTaskDir, absTaskDir, options.ignoreScratch === true, extraFiles)
 
-  const templateLines = loadTemplateLines(contextDirAbs)
-  const readmePath = join(absTaskDir, 'README.md')
+  const templatePath = resolve(contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
+  const templateText = existsSync(templatePath) && statSync(templatePath).isFile()
+    ? readFileSync(templatePath, 'utf8')
+    : ''
+  const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   const readmeText = existsSync(readmePath) && statSync(readmePath).isFile()
     ? readFileSync(readmePath, 'utf8')
     : ''
 
-  let seenHeading = false
-  let substantiveLines = 0
-  let substantiveChars = 0
-  let completedCheckboxes = 0
-
-  for (const rawLine of readmeText.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (line.length === 0) continue
-    if (!seenHeading && line.startsWith('# ')) {
-      seenHeading = true
-      continue
-    }
-    if (CHECKED_BOX_PATTERN.test(line)) {
-      completedCheckboxes += 1
-      substantiveLines += 1
-      substantiveChars += line.length
-      continue
-    }
-    if (METADATA_LINE_PATTERN.test(line) || templateLines.has(line)) continue
-    substantiveLines += 1
-    substantiveChars += line.length
-  }
-
-  const reasons: string[] = []
-  if (extraFiles.length > 0) {
-    reasons.push(`extra files present (${extraFiles.length}: ${previewList(extraFiles)})`)
-  }
-  if (completedCheckboxes > 0) {
-    reasons.push(`README.md has ${completedCheckboxes} checked item(s)`)
-  }
-  if (
-    substantiveLines > PLACEHOLDER_LIMITS.maxSubstantiveLines
-    || substantiveChars > PLACEHOLDER_LIMITS.maxSubstantiveChars
-  ) {
-    reasons.push(
-      `README.md has ${substantiveLines} substantive line(s) / ${substantiveChars} char(s) beyond template (limit: ${PLACEHOLDER_LIMITS.maxSubstantiveLines} lines, ${PLACEHOLDER_LIMITS.maxSubstantiveChars} chars)`,
-    )
-  }
-  if (externalReferences.length > 0) {
-    const preview = externalReferences.slice(0, 3).map(ref => `${ref.file}:${ref.line}`).join(', ')
-    const suffix = externalReferences.length > 3 ? `, +${externalReferences.length - 3} more` : ''
-    reasons.push(`external references exist (${preview}${suffix})`)
-  }
-
-  return {
-    looksLikePlaceholder: reasons.length === 0,
-    substantiveLines,
-    substantiveChars,
-    completedCheckboxes,
+  return evaluatePlaceholderContent({
+    readmeText,
+    templateText,
     extraFiles,
-    reasons,
-  }
+    externalReferences,
+  })
 }
 
-function resolveTaskDirInput(paths: ResolvedContextPaths, taskInput: string): { readonly name: string; readonly absDir: string } {
-  const trimmed = taskInput.trim()
-  if (trimmed === '') throw new Error('Task identifier cannot be empty.')
-  const candidate = isAbsolute(trimmed)
-    ? resolve(trimmed)
-    : TASK_NAME_PATTERN.test(trimmed)
-      ? resolve(paths.contextDirAbs, trimmed)
-      : resolve(paths.rootDir, trimmed)
-  const rel = relative(paths.contextDirAbs, candidate)
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep) || rel.includes('/')) {
-    throw new Error(`Task path must be a direct subdirectory of ${paths.contextRef}/: ${taskInput}`)
-  }
-  const match = TASK_NAME_PATTERN.exec(rel)
-  if (!match) {
-    throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case>: ${rel}`)
-  }
-  return { name: rel, absDir: candidate }
-}
-
-function findExistingArchive(paths: ResolvedContextPaths, year: string, name: string): string | undefined {
-  for (const bucket of [year, DEADBEEF_ARCHIVE_DIR]) {
-    const abs = resolve(paths.archiveBaseAbs, bucket, name)
-    if (existsSync(abs)) return displayPath(paths.rootDir, abs)
-  }
-  return undefined
-}
-
-/** Atomically archive an active task directory into `<archiveBase>/<year|deadbeef>/<name>`. */
+/** Atomically archive an active record directory into `<archiveBase>/<year|deadbeef>/<name>`. */
 export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResult {
   const paths = resolveContextPaths(options)
-  const { name, absDir } = resolveTaskDirInput(paths, options.task)
-  const year = TASK_NAME_PATTERN.exec(name)![1]!
-  const sourceRel = displayPath(paths.rootDir, absDir)
+  const { name, year, absDir } = resolveTaskDirInput(paths, options.task)
+  const sourceRel = displayPath(paths, absDir)
 
   if (!existsSync(absDir) || !statSync(absDir).isDirectory()) {
     const already = findExistingArchive(paths, year, name)
     throw new Error(`Task directory does not exist: ${sourceRel}${already ? ` (already archived at ${already})` : ''}`)
   }
-  if (!existsSync(join(absDir, 'README.md'))) {
-    throw new Error(`Task directory is missing README.md: ${sourceRel}`)
+  if (!existsSync(join(absDir, TEMPLATE_FILE_NAME))) {
+    throw new Error(`Task directory is missing ${TEMPLATE_FILE_NAME}: ${sourceRel}`)
   }
 
-  const scratchDir = join(absDir, 'scratch')
+  const scratchDir = join(absDir, SCRATCH_DIR_NAME)
   let scratchEntries: string[] = []
   if (existsSync(scratchDir)) {
     if (!statSync(scratchDir).isDirectory()) {
-      throw new Error(`Expected scratch to be a directory: ${displayPath(paths.rootDir, scratchDir)}`)
+      throw new Error(`Expected ${SCRATCH_DIR_NAME} to be a directory: ${displayPath(paths, scratchDir)}`)
     }
     scratchEntries = readdirSync(scratchDir).sort()
     if (scratchEntries.length > 0 && !options.dropScratch) {
       throw new Error(
-        `Non-empty scratch/ in ${sourceRel} (${scratchEntries.length} entries: ${previewList(scratchEntries)}). Re-run with dropScratch / --drop-scratch.`,
+        `Non-empty ${SCRATCH_DIR_NAME}/ in ${sourceRel} (${scratchEntries.length} entries: ${previewList(scratchEntries)}). Re-run with dropScratch / --drop-scratch.`,
       )
     }
   }
 
-  const externalReferences = findTaskReferences(paths.rootDir, paths.contextRef, name)
+  const externalReferences = findTaskReferences({
+    rootDir: paths.rootDir,
+    contextDir: paths.contextDir,
+    archiveRootDir: options.archiveRootDir,
+    taskName: name,
+  })
   const hasPlaceholder = existsSync(join(absDir, PLACEHOLDER_MARKER))
-  const bucket: 'formal' | 'deadbeef' = hasPlaceholder ? 'deadbeef' : 'formal'
+  const bucket: ArchiveBucket = hasPlaceholder ? 'deadbeef' : 'formal'
+  const force = Boolean(options.forcePlaceholder || options.longerThanUsualDeadbeef)
   let forcedPlaceholder = false
 
   if (hasPlaceholder) {
-    const assessment = assessPlaceholderTask(paths.contextDirAbs, absDir, externalReferences)
+    const assessment = assessPlaceholderTask(
+      paths.contextDirAbs,
+      absDir,
+      externalReferences,
+      { ignoreScratch: Boolean(options.dropScratch) },
+    )
     if (!assessment.looksLikePlaceholder) {
-      if (!options.forcePlaceholder) {
+      if (!force) {
         const details = assessment.reasons.map(reason => `  - ${reason}`).join('\n')
         throw new Error(
           [
             `Refusing to route ${sourceRel} to ${paths.archiveBaseRef}/${DEADBEEF_ARCHIVE_DIR}/ because it looks established:`,
             details,
-            `Remove ${sourceRel}/${PLACEHOLDER_MARKER} to archive normally, or pass forcePlaceholder / --force-placeholder.`,
+            `Remove ${sourceRel}/${PLACEHOLDER_MARKER} to archive normally, or pass forcePlaceholder / --longer-than-usual-deadbeef.`,
           ].join('\n'),
         )
       }
@@ -657,19 +856,19 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
   const destBucket = bucket === 'deadbeef' ? DEADBEEF_ARCHIVE_DIR : year
   const absDest = resolve(paths.archiveBaseAbs, destBucket, name)
   if (existsSync(absDest)) {
-    throw new Error(`Archive destination already exists: ${displayPath(paths.rootDir, absDest)}`)
+    throw new Error(`Archive destination already exists: ${displayPath(paths, absDest)}`)
   }
 
   if (!options.dryRun) {
     if (existsSync(scratchDir)) rmSync(scratchDir, { recursive: true, force: true })
     mkdirSync(dirname(absDest), { recursive: true })
-    renameSync(absDir, absDest)
+    moveDirectoryAtomic(absDir, absDest)
   }
 
   return {
     name,
     source: sourceRel,
-    destination: displayPath(paths.rootDir, absDest),
+    destination: displayPath(paths, absDest),
     bucket,
     forcedPlaceholder,
     droppedScratchEntries: scratchEntries,
@@ -678,7 +877,7 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
   }
 }
 
-/** Audit active and archived task directories for duplicates, leftover scratch files, and placeholders. */
+/** Audit active and archived record directories for duplicates, leftover scratch files, and placeholders. */
 export function auditTaskRecords(options: {
   readonly rootDir?: string
   readonly contextDir?: string
@@ -693,7 +892,7 @@ export function auditTaskRecords(options: {
       if (taskEntry.isDirectory()) {
         archivedByName.set(
           taskEntry.name,
-          displayPath(paths.rootDir, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)),
+          displayPath(paths, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)),
         )
       }
     }
@@ -704,22 +903,29 @@ export function auditTaskRecords(options: {
   const placeholders: PlaceholderEntry[] = []
 
   for (const entry of readSortedDir(paths.contextDirAbs)) {
-    if (!entry.isDirectory() || entry.name === '_template' || entry.name.startsWith('.')) continue
+    if (!entry.isDirectory() || entry.isSymbolicLink() || RESERVED_RECORD_DIRS.has(entry.name) || entry.name.startsWith('.')) {
+      continue
+    }
     const taskAbs = join(paths.contextDirAbs, entry.name)
-    const taskRel = displayPath(paths.rootDir, taskAbs)
+    const taskRel = displayPath(paths, taskAbs)
     const archiveRel = archivedByName.get(entry.name)
     if (archiveRel !== undefined) {
       duplicates.push({ name: entry.name, taskDir: taskRel, archiveDir: archiveRel })
     }
-    const scratchAbs = join(taskAbs, 'scratch')
+    const scratchAbs = join(taskAbs, SCRATCH_DIR_NAME)
     if (existsSync(scratchAbs) && statSync(scratchAbs).isDirectory()) {
       const entries = readdirSync(scratchAbs).sort()
       if (entries.length > 0) {
-        nonEmptyScratch.push({ name: entry.name, scratchDir: displayPath(paths.rootDir, scratchAbs), entries })
+        nonEmptyScratch.push({ name: entry.name, scratchDir: displayPath(paths, scratchAbs), entries })
       }
     }
     if (existsSync(join(taskAbs, PLACEHOLDER_MARKER))) {
-      const refs = findTaskReferences(paths.rootDir, paths.contextRef, entry.name)
+      const refs = findTaskReferences({
+        rootDir: paths.rootDir,
+        contextDir: paths.contextDir,
+        archiveRootDir: options.archiveRootDir,
+        taskName: entry.name,
+      })
       const assessment = assessPlaceholderTask(paths.contextDirAbs, taskAbs, refs)
       placeholders.push({ name: entry.name, taskDir: taskRel, assessment })
     }
@@ -766,7 +972,7 @@ export function readContextFile(options: {
   const trimmed = options.uriOrPath.trim()
   if (trimmed === '') throw new Error('Context file path or URI cannot be empty.')
   const rawPath = /^file:\/\//i.test(trimmed) ? fileURLToPath(trimmed) : trimmed
-  const targetAbs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(paths.rootDir, rawPath)
+  const targetAbs = isAbsoluteAny(rawPath) ? resolve(rawPath) : resolve(paths.rootDir, rawPath)
   const realFile = realPathInsideContextDir(paths.contextDirAbs, targetAbs)
   const text = readBoundedUtf8(realFile, options.maxBytes ?? MAX_CONTEXT_FILE_BYTES)
   return {
@@ -782,11 +988,14 @@ function locateTaskSummary(paths: ResolvedContextPaths, taskQuery: string): Task
   const trimmed = taskQuery.trim()
   const exact = records.find(record => record.name === trimmed || record.taskDir === toPosix(trimmed))
   if (exact !== undefined) return exact
-  const byAbs = isAbsolute(trimmed)
-    ? records.find(record => resolve(paths.rootDir, record.taskDir) === resolve(trimmed))
+  const byAbs = isAbsoluteAny(trimmed)
+    ? records.find(record => {
+      const recAbs = isAbsoluteAny(record.taskDir) ? resolve(record.taskDir) : resolve(paths.rootDir, record.taskDir)
+      return recAbs === resolve(trimmed) || canonicalizeNearest(recAbs) === canonicalizeNearest(trimmed)
+    })
     : undefined
   if (byAbs !== undefined) return byAbs
-  const bySlug = records.filter(record => record.name.endsWith(`-${trimmed}`))
+  const bySlug = records.filter(record => parseRecordName(record.name)?.slug === trimmed)
   if (bySlug.length === 1) return bySlug[0]!
   if (bySlug.length > 1) {
     throw new Error(`Ambiguous task slug "${trimmed}": matches ${bySlug.map(r => r.name).join(', ')}`)
@@ -794,16 +1003,24 @@ function locateTaskSummary(paths: ResolvedContextPaths, taskQuery: string): Task
   throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
 }
 
-function filesToMatched(paths: ResolvedContextPaths, absPaths: readonly string[]): readonly MatchedContextFile[] {
-  const syntheticMarkdown = absPaths.map((abs, idx) => `[file-${idx}](<${toPosix(abs)}>)`).join('\n')
-  return extractContextFiles({
-    markdown: syntheticMarkdown,
+function matchPathsWithCanonicalFallback(
+  paths: ResolvedContextPaths,
+  absPaths: readonly string[],
+): readonly MatchedContextFile[] {
+  const direct = matchContextFilePaths({
+    filePaths: absPaths.map(toPosix),
     contextDir: paths.contextDir,
     cwd: paths.rootDir,
   })
+  if (direct.length === absPaths.length) return direct
+  return matchContextFilePaths({
+    filePaths: absPaths.map(abs => toPosix(canonicalizeNearest(abs))),
+    contextDir: toPosix(paths.canonicalContextDirAbs),
+    cwd: paths.canonicalRootDir,
+  })
 }
 
-/** Resolve matched context files from Markdown, an active task directory, or explicit paths. */
+/** Resolve matched context files from Markdown, an active record directory, or explicit paths. */
 export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffTargetResult {
   const paths = resolveContextPaths(options)
   const sources = [
@@ -825,19 +1042,19 @@ export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffTarg
   } else if (options.task !== undefined) {
     const record = locateTaskSummary(paths, options.task)
     const absFiles = record.files.map(rel => join(paths.contextDirAbs, record.name, rel))
-    files = filesToMatched(paths, absFiles)
+    files = matchPathsWithCanonicalFallback(paths, absFiles)
   } else {
     const requested = options.files ?? []
     const absPaths: string[] = []
     for (const raw of requested) {
-      const candidate = isAbsolute(raw) ? resolve(raw) : resolve(paths.rootDir, raw)
-      const matched = filesToMatched(paths, [candidate])
+      const candidate = isAbsoluteAny(raw) ? resolve(raw) : resolve(paths.rootDir, raw)
+      const matched = matchPathsWithCanonicalFallback(paths, [candidate])
       if (matched.length === 0) {
         throw new Error(`File path is outside context directory (${paths.contextRef}/): ${raw}`)
       }
       absPaths.push(candidate)
     }
-    files = filesToMatched(paths, absPaths)
+    files = matchPathsWithCanonicalFallback(paths, absPaths)
   }
 
   const payload = composeHandoffPayload({

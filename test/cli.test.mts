@@ -32,11 +32,24 @@ test('runCli covers prompt, new, list, extract, handoff, archive, and audit', as
     assert.equal(promptRes.code, 0)
     assert.ok(promptRes.out.includes('records/'))
 
-    const newRes = await invoke(['new', 'alpha', '--title', 'Alpha Work', '--date', '2026-12-24', '--dir', 'records', '--json'], root)
+    const newRes = await invoke(['new', 'alpha', '--title', 'Alpha Work', '--date', '2026-12-24', '--dir', 'records', '--placeholder', '--json'], root)
     assert.equal(newRes.code, 0)
-    const created = JSON.parse(newRes.out) as { name: string; readmePath: string }
+    const created = JSON.parse(newRes.out) as { name: string; readmePath: string; placeholderPath: string }
     assert.equal(created.name, '2026-12-24-alpha')
+    assert.ok(created.placeholderPath.endsWith('.deadbeef'))
     writeFileSync(join(root, 'records', created.name, 'plan.md'), '# Plan\n', 'utf8')
+
+    const estRes = await invoke(['establish', 'alpha', '--dir', 'records'], root)
+    assert.equal(estRes.code, 0)
+    assert.ok(estRes.out.includes('removed .deadbeef'))
+
+    const requireTplRes = await invoke(['new', 'missing-tpl', '--dir', 'records', '--require-template'], root)
+    assert.equal(requireTplRes.code, 1)
+    assert.ok(requireTplRes.err.includes('Task template is missing'))
+
+    const badAuditCombo = await invoke(['archive', '--audit', 'alpha', '--dir', 'records'], root)
+    assert.equal(badAuditCombo.code, 1)
+    assert.ok(badAuditCombo.err.includes('--audit cannot be combined'))
 
     const listRes = await invoke(['list', '--dir', 'records'], root)
     assert.equal(listRes.code, 0)
@@ -53,13 +66,23 @@ test('runCli covers prompt, new, list, extract, handoff, archive, and audit', as
     assert.ok(handoffRes.out.includes('plan.md'))
     assert.ok(handoffRes.out.includes('Read the referenced context files'))
 
-    const auditRes = await invoke(['audit', '--dir', 'records'], root)
+    const auditRes = await invoke(['archive', '--audit', '--dir', 'records', '--archive-dir', 'old'], root)
     assert.equal(auditRes.code, 0)
     assert.ok(auditRes.out.includes('ok: 0 duplicate(s)'))
 
-    const archiveRes = await invoke(['archive', created.name, '--dir', 'records', '--json'], root)
+    const archiveRes = await invoke(['archive', created.name, '--dir', 'records', '--archive-dir', 'old', '--json'], root)
     assert.equal(archiveRes.code, 0)
-    assert.equal((JSON.parse(archiveRes.out) as { destination: string }).destination, 'archive/records/2026/2026-12-24-alpha')
+    assert.equal((JSON.parse(archiveRes.out) as { destination: string }).destination, 'old/records/2026/2026-12-24-alpha')
+
+    const heavy = await invoke(['new', 'heavy', '--date', '2026-12-24', '--dir', 'records', '--placeholder', '--json'], root)
+    assert.equal(heavy.code, 0)
+    writeFileSync(join(root, 'records', '2026-12-24-heavy', 'extra.md'), 'extra', 'utf8')
+    const blocked = await invoke(['archive', '2026-12-24-heavy', '--dir', 'records', '--archive-dir', 'old'], root)
+    assert.equal(blocked.code, 1)
+    assert.ok(blocked.err.includes('--longer-than-usual-deadbeef'))
+    const forced = await invoke(['archive', '2026-12-24-heavy', '--dir', 'records', '--archive-dir', 'old', '--longer-than-usual-deadbeef', '--json'], root)
+    assert.equal(forced.code, 0)
+    assert.equal((JSON.parse(forced.out) as { forcedPlaceholder: boolean }).forcedPlaceholder, true)
 
     const badRes = await invoke(['unknown-cmd'], root)
     assert.equal(badRes.code, 1)

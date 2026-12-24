@@ -16,7 +16,7 @@ export const DEFAULT_CONTEXT_DIR = 'tasks'
 export const DEFAULT_PROMPT_TEMPLATE = [
   'File-based context switching (`{{dir}}/`):',
   '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
-  '- Reuse an existing record under `{{dir}}/` when continuing that task (including files referenced with `@` at session start); otherwise create `{{dir}}/YYYY-MM-DD-<slug>/README.md`, following any workspace templates or helper scripts for `{{dir}}/` when present.',
+  '- Reuse an existing record under `{{dir}}/` when continuing that task (including files referenced with `@` at session start); otherwise scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (preferring registered context-record lifecycle tools when available, or any workspace templates/scripts for `{{dir}}/`), and archive completed or discarded records when the task wraps up with no open items.',
   '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
   '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can branch a new session directly from those context files.',
 ].join('\n')
@@ -139,7 +139,7 @@ export function hasUserOverride(userLayer: unknown, field: keyof ContextSwitchCo
 
 /** Replace every literal `{{dir}}` token with the normalized context directory. */
 export function expandDirPlaceholder(template: string, contextDir: string): string {
-  return template.replaceAll('{{dir}}', contextDir)
+  return template.replaceAll('{{dir}}', () => contextDir)
 }
 
 /**

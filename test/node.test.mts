@@ -4,111 +4,287 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+  PLACEHOLDER_LIMITS,
   PLACEHOLDER_MARKER,
   archiveTaskRecord,
+  assessPlaceholderTask,
   auditTaskRecords,
   createTaskRecord,
+  establishTaskRecord,
+  findTaskReferences,
   listTaskRecords,
   readContextFile,
+  resolveContextPaths,
   resolveHandoffTarget,
 } from '../dist/node/index.js'
 
-function makeRoot(): string {
-  return mkdtempSync(join(tmpdir(), 'fbcs-node-'))
+const ZH_TEMPLATE = [
+  '# <任务名>',
+  '',
+  '- 状态：占位 / 进行中 / 待确认 / 已完成',
+  '- 开始日期：YYYY-MM-DD',
+  '- 相关会话/负责人：',
+  '- 项目设计入口（如适用）：',
+  '',
+  '## 目标',
+  '',
+  '（一句话：这次要回答/交付什么）',
+  '',
+  '## 完成标准',
+  '',
+  '- [ ]',
+].join('\n')
+
+function makeRoot(prefix = 'fbcs-node-'): string {
+  return mkdtempSync(join(tmpdir(), prefix))
 }
 
-test('createTaskRecord uses workspace template when present and prevents collisions', () => {
+test('createTaskRecord supports workspace template, requireTemplate, templatePath, and collision checks', () => {
+  const root = makeRoot()
+  try {
+    assert.throws(
+      () => createTaskRecord({ rootDir: root, slug: 'no-tpl', date: '2026-12-24', requireTemplate: true }),
+      /Task template is missing/,
+    )
+    assert.equal(existsSync(join(root, 'tasks', '2026-12-24-no-tpl')), false)
+
+    mkdirSync(join(root, 'tasks', '_template'), { recursive: true })
+    writeFileSync(join(root, 'tasks', '_template', 'README.md'), ZH_TEMPLATE, 'utf8')
+
+    const dry = createTaskRecord({ rootDir: root, slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true, dryRun: true })
+    assert.equal(dry.dryRun, true)
+    assert.equal(dry.placeholderPath, `tasks/2026-12-24-alpha/${PLACEHOLDER_MARKER}`)
+    assert.equal(existsSync(join(root, dry.taskDir)), false)
+
+    const created = createTaskRecord({ rootDir: root, slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true })
+    assert.equal(created.name, '2026-12-24-alpha')
+    assert.equal(readFileSync(join(root, created.placeholderPath!), 'utf8'), '')
+    const readme = readFileSync(join(root, created.readmePath), 'utf8')
+    assert.match(readme, /^# 示例任务$/m)
+    assert.match(readme, /^- 状态：占位$/m)
+    assert.match(readme, /^- 开始日期：2026-12-24$/m)
+
+    const customTpl = join(root, 'custom-tpl.md')
+    writeFileSync(customTpl, '# {{title}}\n- Status: {{status}}\n- Started: {{date}}\n- Dir: {{dir}}\n', 'utf8')
+    const fromCustom = createTaskRecord({
+      rootDir: root,
+      contextDir: 'notes',
+      slug: 'beta',
+      date: '2026-12-24',
+      templatePath: customTpl,
+    })
+    const betaReadme = readFileSync(join(root, fromCustom.readmePath), 'utf8')
+    assert.ok(betaReadme.includes('# beta'))
+    assert.ok(betaReadme.includes('- Status: in-progress'))
+    assert.ok(betaReadme.includes('- Dir: notes'))
+
+    assert.throws(() => createTaskRecord({ rootDir: root, slug: 'alpha', date: '2026-12-24' }), /already exists/)
+    mkdirSync(join(root, 'archive', 'tasks', 'deadbeef', '2026-12-24-binned'), { recursive: true })
+    assert.throws(() => createTaskRecord({ rootDir: root, slug: 'binned', date: '2026-12-24' }), /Archived task already exists/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('establishTaskRecord removes .deadbeef and promotes placeholder status', () => {
   const root = makeRoot()
   try {
     mkdirSync(join(root, 'tasks', '_template'), { recursive: true })
+    writeFileSync(join(root, 'tasks', '_template', 'README.md'), ZH_TEMPLATE, 'utf8')
+    const created = createTaskRecord({ rootDir: root, slug: 'idea', title: 'Idea', date: '2026-12-24', placeholder: true })
+
+    const dry = establishTaskRecord({ rootDir: root, task: 'idea', dryRun: true })
+    assert.equal(dry.dryRun, true)
+    assert.equal(dry.hadPlaceholder, true)
+    assert.equal(dry.updatedStatus, true)
+    assert.equal(existsSync(join(root, created.placeholderPath!)), true)
+
+    const done = establishTaskRecord({ rootDir: root, task: 'idea' })
+    assert.equal(done.hadPlaceholder, true)
+    assert.equal(done.updatedStatus, true)
+    assert.equal(existsSync(join(root, created.placeholderPath!)), false)
+    assert.match(readFileSync(join(root, created.readmePath), 'utf8'), /^- 状态：进行中$/m)
+
+    const again = establishTaskRecord({ rootDir: root, task: created.name })
+    assert.equal(again.hadPlaceholder, false)
+    assert.equal(again.updatedStatus, false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('archiveTaskRecord, assessPlaceholderTask, and auditTaskRecords preserve full task-script semantics', () => {
+  const root = makeRoot()
+  try {
+    mkdirSync(join(root, 'tasks', '_template'), { recursive: true })
+    writeFileSync(join(root, 'tasks', '_template', 'README.md'), ZH_TEMPLATE, 'utf8')
+
+    // Light placeholder within 8 lines / 400 chars auto-routes to deadbeef/.
+    const light = createTaskRecord({ rootDir: root, slug: 'light-stub', title: '顺手记', date: '2026-12-21', placeholder: true })
     writeFileSync(
-      join(root, 'tasks', '_template', 'README.md'),
-      '# <任务名>\n\n- 状态：占位\n- 开始日期：YYYY-MM-DD\n',
+      join(root, light.readmePath),
+      ['# 顺手记', '- 状态：占位', '- 开始日期：2026-12-21', '- 相关会话/负责人：lead', '- 项目设计入口（如适用）：无', '一句想法。', '- 备选一', '- 备选二'].join('\n'),
       'utf8',
     )
+    const lightAssessment = assessPlaceholderTask(join(root, 'tasks'), join(root, light.taskDir))
+    assert.equal(lightAssessment.looksLikePlaceholder, true)
+    assert.equal(lightAssessment.substantiveLines, 3)
+    assert.ok(lightAssessment.substantiveChars < PLACEHOLDER_LIMITS.maxSubstantiveChars)
 
-    const dry = createTaskRecord({ rootDir: root, slug: 'alpha', title: 'Alpha', date: '2026-12-24', dryRun: true })
-    assert.equal(dry.dryRun, true)
-    assert.equal(existsSync(join(root, dry.taskDir)), false)
+    const archivedLight = archiveTaskRecord({ rootDir: root, task: light.taskDir })
+    assert.equal(archivedLight.bucket, 'deadbeef')
+    assert.equal(archivedLight.destination, `archive/tasks/deadbeef/${light.name}`)
+    assert.equal(existsSync(join(root, archivedLight.destination, PLACEHOLDER_MARKER)), true)
 
-    const created = createTaskRecord({ rootDir: root, slug: 'alpha', title: 'Alpha', date: '2026-12-24' })
-    assert.equal(created.name, '2026-12-24-alpha')
-    assert.equal(created.placeholderPath, undefined)
-    assert.equal(existsSync(join(root, created.taskDir, PLACEHOLDER_MARKER)), false)
-    const readme = readFileSync(join(root, created.readmePath), 'utf8')
-    assert.ok(readme.includes('# Alpha'))
-    assert.ok(readme.includes('- 状态：进行中'))
-    assert.ok(readme.includes('- 开始日期：2026-12-24'))
-
+    // Heavy placeholder blocked unless longerThanUsualDeadbeef / forcePlaceholder is set.
+    const heavy = createTaskRecord({ rootDir: root, slug: 'heavy-stub', title: 'Heavy', date: '2026-12-21', placeholder: true })
+    mkdirSync(join(root, heavy.taskDir, 'evidence'), { recursive: true })
+    writeFileSync(join(root, heavy.taskDir, 'evidence', 'note.txt'), 'ok\n', 'utf8')
     assert.throws(
-      () => createTaskRecord({ rootDir: root, slug: '2026-12-24-beta' }),
-      /without a YYYY-MM-DD prefix/,
+      () => archiveTaskRecord({ rootDir: root, task: heavy.taskDir }),
+      /extra files present[\s\S]*--longer-than-usual-deadbeef/,
+    )
+    const forced = archiveTaskRecord({ rootDir: root, task: heavy.taskDir, longerThanUsualDeadbeef: true })
+    assert.equal(forced.bucket, 'deadbeef')
+    assert.equal(forced.forcedPlaceholder, true)
+
+    // Non-empty scratch blocks unless dropScratch is set.
+    const active = createTaskRecord({ rootDir: root, slug: 'feature', title: 'Feature work', date: '2026-12-24' })
+    mkdirSync(join(root, active.taskDir, 'scratch'), { recursive: true })
+    writeFileSync(join(root, active.taskDir, 'scratch', 'temp.log'), 'noise', 'utf8')
+    writeFileSync(join(root, 'README.md'), `See tasks/${active.name}/README.md\nArchive: archive/tasks/2026/${active.name}/README.md\n`, 'utf8')
+    assert.throws(() => archiveTaskRecord({ rootDir: root, task: active.name }), /Non-empty scratch/)
+    const dryArchive = archiveTaskRecord({ rootDir: root, task: active.name, dropScratch: true, dryRun: true })
+    assert.deepEqual(dryArchive.droppedScratchEntries, ['temp.log'])
+    assert.equal(existsSync(join(root, active.taskDir)), true)
+
+    // Audit reports duplicate in year and deadbeef, non-empty scratch, and placeholder warning.
+    const dupStub = createTaskRecord({ rootDir: root, slug: 'dup-stub', date: '2026-12-21', placeholder: true })
+    mkdirSync(join(root, 'archive', 'tasks', 'deadbeef', dupStub.name), { recursive: true })
+    const report = auditTaskRecords({ rootDir: root })
+    assert.equal(report.duplicates.length, 1)
+    assert.equal(report.nonEmptyScratch.length, 1)
+    assert.equal(report.placeholders.length, 1)
+
+    const archivedActive = archiveTaskRecord({ rootDir: root, task: active.taskDir, dropScratch: true })
+    assert.equal(archivedActive.bucket, 'formal')
+    assert.deepEqual(archivedActive.externalReferences, [{ file: 'README.md', line: 1 }])
+    assert.equal(existsSync(join(root, archivedActive.destination, 'scratch')), false)
+
+    // Reserved names, invalid names, and already-archived hints.
+    assert.throws(() => archiveTaskRecord({ rootDir: root, task: 'tasks/_template' }), /reserved directory/)
+    assert.throws(() => archiveTaskRecord({ rootDir: root, task: 'tasks/_archive' }), /reserved directory/)
+    assert.throws(() => archiveTaskRecord({ rootDir: root, task: 'tasks/not-dated' }), /YYYY-MM-DD/)
+    assert.throws(
+      () => archiveTaskRecord({ rootDir: root, task: active.taskDir }),
+      /already archived at archive\/tasks\/2026\/2026-12-24-feature/,
     )
     assert.throws(
-      () => createTaskRecord({ rootDir: root, slug: 'Bad_Slug' }),
-      /Invalid task slug/,
-    )
-    assert.throws(
-      () => createTaskRecord({ rootDir: root, slug: 'beta', date: '2026-02-30' }),
-      /Invalid calendar date/,
-    )
-    assert.throws(
-      () => createTaskRecord({ rootDir: root, slug: 'alpha', date: '2026-12-24' }),
-      /already exists/,
+      () => archiveTaskRecord({ rootDir: root, task: 'feature' }),
+      /already archived at archive\/tasks\/2026\/2026-12-24-feature/,
     )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('listTaskRecords, archiveTaskRecord, and auditTaskRecords handle scratch, deadbeef, and refs', () => {
-  const root = makeRoot()
+test('arbitrary contextDir: nested relative, custom archiveRootDir, sibling relative links, and external absolute dir', () => {
+  const root = makeRoot('fbcs-ws-')
+  const externalBase = makeRoot('fbcs-ext-')
+  const externalCtx = join(externalBase, 'shared-context')
   try {
-    const active = createTaskRecord({ rootDir: root, slug: 'feature', title: 'Feature work', date: '2026-12-24' })
-    writeFileSync(join(root, active.taskDir, 'plan.md'), '# Plan\n', 'utf8')
-    mkdirSync(join(root, active.taskDir, 'scratch'), { recursive: true })
-    writeFileSync(join(root, active.taskDir, 'scratch', 'tmp.log'), 'noise', 'utf8')
-    writeFileSync(join(root, 'README.md'), `See tasks/${active.name}/README.md\n`, 'utf8')
-
-    const ph = createTaskRecord({ rootDir: root, slug: 'idea', title: 'Quick idea', date: '2026-12-24', placeholder: true })
-    const establishedPh = createTaskRecord({ rootDir: root, slug: 'heavy', title: 'Heavy', date: '2026-12-24', placeholder: true })
-    writeFileSync(join(root, establishedPh.taskDir, 'notes.md'), 'extra work\n', 'utf8')
-
-    const list = listTaskRecords({ rootDir: root })
-    assert.equal(list.length, 3)
-    const featureSummary = list.find(item => item.name === active.name)!
-    assert.deepEqual(featureSummary.files, ['README.md', 'plan.md'])
-    assert.equal(featureSummary.scratchEntries, 1)
-    assert.equal(featureSummary.title, 'Feature work')
-
-    const auditBefore = auditTaskRecords({ rootDir: root })
-    assert.equal(auditBefore.duplicates.length, 0)
-    assert.equal(auditBefore.nonEmptyScratch.length, 1)
-    assert.equal(auditBefore.placeholders.length, 2)
-
-    assert.throws(() => archiveTaskRecord({ rootDir: root, task: active.name }), /Non-empty scratch/)
-    assert.throws(() => archiveTaskRecord({ rootDir: root, task: establishedPh.name }), /Refusing to route/)
-
-    const archivedPh = archiveTaskRecord({ rootDir: root, task: ph.name })
-    assert.equal(archivedPh.bucket, 'deadbeef')
-    assert.equal(archivedPh.destination, `archive/tasks/deadbeef/${ph.name}`)
-
-    const archivedFeature = archiveTaskRecord({ rootDir: root, task: active.taskDir, dropScratch: true })
-    assert.equal(archivedFeature.bucket, 'formal')
-    assert.equal(archivedFeature.destination, `archive/tasks/2026/${active.name}`)
-    assert.deepEqual(archivedFeature.droppedScratchEntries, ['tmp.log'])
-    assert.deepEqual(archivedFeature.externalReferences, [{ file: 'README.md', line: 1 }])
-
-    const forced = archiveTaskRecord({ rootDir: root, task: establishedPh.name, forcePlaceholder: true })
-    assert.equal(forced.bucket, 'deadbeef')
-    assert.equal(forced.forcedPlaceholder, true)
-
-    assert.throws(
-      () => createTaskRecord({ rootDir: root, slug: 'feature', date: '2026-12-24' }),
-      /Archived task already exists/,
+    // 1. Nested relative contextDir with custom archiveRootDir and general Markdown tree.
+    const nested = createTaskRecord({
+      rootDir: root,
+      contextDir: 'docs/context',
+      archiveRootDir: 'old',
+      slug: 'nested-demo',
+      title: 'Nested Demo',
+      date: '2026-12-24',
+    })
+    assert.equal(nested.taskDir, 'docs/context/2026-12-24-nested-demo')
+    mkdirSync(join(root, 'docs', 'guides'), { recursive: true })
+    mkdirSync(join(root, 'src', 'feature'), { recursive: true })
+    writeFileSync(
+      join(root, 'docs', 'guides', 'overview.md'),
+      [
+        'Sibling link: [record](../context/2026-12-24-nested-demo/README.md).',
+        'Archived: old/docs/context/2026-12-24-nested-demo/README.md.',
+        'Different prefix: docs/context/2026-12-24-nested-demo-other/README.md.',
+      ].join('\n'),
+      'utf8',
     )
+    writeFileSync(
+      join(root, 'src', 'feature', 'NOTES.md'),
+      'Directory link: [task](../../docs/context/2026-12-24-nested-demo/).\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(root, 'docs', 'guides', 'ref.md'),
+      '[r]: ../context/2026-12-24-nested-demo/README.md\n',
+      'utf8',
+    )
+
+    const refs = findTaskReferences({
+      rootDir: root,
+      contextDir: 'docs/context',
+      archiveRootDir: 'old',
+      taskName: nested.name,
+    })
+    assert.deepEqual(refs, [
+      { file: 'docs/guides/overview.md', line: 1 },
+      { file: 'docs/guides/ref.md', line: 1 },
+      { file: 'src/feature/NOTES.md', line: 1 },
+    ])
+
+    const archivedNested = archiveTaskRecord({
+      rootDir: root,
+      contextDir: 'docs/context',
+      archiveRootDir: 'old',
+      task: nested.name,
+    })
+    assert.equal(archivedNested.destination, 'old/docs/context/2026/2026-12-24-nested-demo')
+
+    // 2. External absolute contextDir outside workspace root.
+    const extPaths = resolveContextPaths({ rootDir: root, contextDir: externalCtx })
+    assert.equal(extPaths.insideRoot, false)
+    assert.equal(extPaths.archiveBaseAbs, join(externalBase, 'archive', 'shared-context'))
+
+    const extCreated = createTaskRecord({
+      rootDir: root,
+      contextDir: externalCtx,
+      slug: 'ext-work',
+      title: 'External Work',
+      date: '2026-12-24',
+    })
+    writeFileSync(join(externalCtx, extCreated.name, '100%-coverage.md'), '# 100%\n', 'utf8')
+    writeFileSync(
+      join(root, 'README.md'),
+      `External ref: [ext](${join(externalCtx, extCreated.name, 'README.md')})\n`,
+      'utf8',
+    )
+
+    const extList = listTaskRecords({ rootDir: root, contextDir: externalCtx })
+    assert.equal(extList.length, 1)
+    assert.deepEqual(extList[0]!.files, ['README.md', '100%-coverage.md'])
+
+    const extHandoff = resolveHandoffTarget({
+      rootDir: root,
+      contextDir: externalCtx,
+      task: 'ext-work',
+      locale: 'en',
+      includeContents: true,
+    })
+    assert.deepEqual(extHandoff.files.map(f => f.label), ['README.md', '100%-coverage.md'])
+    assert.equal(extHandoff.fileContents?.length, 2)
+
+    const extArchived = archiveTaskRecord({ rootDir: root, contextDir: externalCtx, task: extCreated.name })
+    assert.equal(extArchived.bucket, 'formal')
+    assert.equal(extArchived.externalReferences.length, 1)
+    assert.equal(existsSync(join(externalBase, 'archive', 'shared-context', '2026', extCreated.name, '100%-coverage.md')), true)
   } finally {
     rmSync(root, { recursive: true, force: true })
+    rmSync(externalBase, { recursive: true, force: true })
   }
 })
 

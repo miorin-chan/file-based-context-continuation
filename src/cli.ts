@@ -15,6 +15,7 @@ import {
   archiveTaskRecord,
   auditTaskRecords,
   createTaskRecord,
+  establishTaskRecord,
   listTaskRecords,
   resolveHandoffTarget,
 } from './node/records.js'
@@ -35,16 +36,24 @@ const USAGE = [
   '  extract [<markdown-file>] [--stdin]       Extract links inside the context directory',
   '  handoff [<task-or-md-file>] [--stdin]     Build @file mentions and opening prompt',
   '  new <slug> [--title <t>] [--placeholder]  Create a dated task record directory',
+  '  establish <task> [--dry-run]              Promote a .deadbeef placeholder to active',
   '  list                                      List active dated task records',
   '  archive <task> [--drop-scratch]           Archive an active task directory',
   '  audit                                     Check duplicates, scratch/, and placeholders',
   '  mcp [--locale <lang>]                     Run the zero-dependency stdio MCP server',
   '',
-  'Common options: --dir <dir> (default: tasks), --cwd <dir>, --json, --dry-run',
+  'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --json, --dry-run',
+  'Create options: --title <text>, --date YYYY-MM-DD, --placeholder, --require-template, --template <path>',
+  'Archive options: --drop-scratch, --force-placeholder, --longer-than-usual-deadbeef, --audit',
 ].join('\n')
 
 function writeLine(stream: Writable, text: string): void {
   stream.write(text.endsWith('\n') ? text : `${text}\n`)
+}
+
+function previewList(items: readonly string[], limit = 5): string {
+  const shown = items.slice(0, limit).join(', ')
+  return items.length > limit ? `${shown}, +${items.length - limit} more` : shown
 }
 
 async function readStreamText(stream: Readable): Promise<string> {
@@ -57,6 +66,42 @@ async function readStreamText(stream: Readable): Promise<string> {
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+function printAuditReport(
+  report: ReturnType<typeof auditTaskRecords>,
+  asJson: boolean,
+  stdout: Writable,
+  stderr: Writable,
+): number {
+  if (asJson) {
+    writeLine(stdout, JSON.stringify(report, null, 2))
+  } else {
+    for (const dup of report.duplicates) {
+      writeLine(stderr, `duplicate: ${dup.taskDir} also exists at ${dup.archiveDir}`)
+    }
+    for (const item of report.nonEmptyScratch) {
+      writeLine(stderr, `non-empty scratch: ${item.scratchDir} (${item.entries.length} entries: ${previewList(item.entries)})`)
+    }
+    for (const item of report.placeholders) {
+      const state = item.assessment.looksLikePlaceholder
+        ? `unestablished (${item.assessment.substantiveLines} line(s), ${item.assessment.substantiveChars} char(s) beyond template)`
+        : `established: ${item.assessment.reasons.join('; ')}`
+      writeLine(stderr, `warning: placeholder ${item.taskDir} (${state})`)
+    }
+    if (report.duplicates.length > 0 || report.nonEmptyScratch.length > 0) {
+      writeLine(
+        stderr,
+        `audit failed: ${report.duplicates.length} duplicate(s), ${report.nonEmptyScratch.length} non-empty scratch dir(s), ${report.placeholders.length} placeholder warning(s)`,
+      )
+    } else {
+      writeLine(
+        stdout,
+        `ok: 0 duplicate(s), 0 non-empty scratch dir(s), ${report.placeholders.length} placeholder warning(s)`,
+      )
+    }
+  }
+  return report.duplicates.length > 0 || report.nonEmptyScratch.length > 0 ? 1 : 0
 }
 
 /** Run the `fbcs` CLI and return its process exit code. */
@@ -78,16 +123,21 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       args: rest,
       options: {
         dir: { type: 'string' },
+        'archive-dir': { type: 'string' },
         cwd: { type: 'string' },
         title: { type: 'string' },
         date: { type: 'string' },
+        template: { type: 'string' },
         opening: { type: 'string' },
         locale: { type: 'string' },
         stdin: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         placeholder: { type: 'boolean', default: false },
+        'require-template': { type: 'boolean', default: false },
         'drop-scratch': { type: 'boolean', default: false },
         'force-placeholder': { type: 'boolean', default: false },
+        'longer-than-usual-deadbeef': { type: 'boolean', default: false },
+        audit: { type: 'boolean', default: false },
         'dry-run': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
@@ -107,6 +157,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
   const rootDir = resolve(baseCwd, asString(values.cwd) ?? '.')
   const contextDir = asString(values.dir) ?? DEFAULT_CONTEXT_DIR
+  const archiveRootDir = asString(values['archive-dir'])
   const asJson = Boolean(values.json)
 
   try {
@@ -173,15 +224,18 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
       case 'new': {
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcs new <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder]')
+          throw new Error('Usage: fbcs new <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
         }
         const result = createTaskRecord({
           rootDir,
           contextDir,
+          archiveRootDir,
           slug: positionals[0]!,
           title: asString(values.title),
           date: asString(values.date),
           placeholder: Boolean(values.placeholder),
+          requireTemplate: Boolean(values['require-template']),
+          templatePath: asString(values.template),
           dryRun: Boolean(values['dry-run']),
         })
         if (asJson) {
@@ -190,6 +244,29 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           const prefix = result.dryRun ? '[dry-run] ' : ''
           const marker = result.placeholderPath ? ` (placeholder: ${result.placeholderPath})` : ''
           writeLine(stdout, `${prefix}created ${result.readmePath}${marker}`)
+        }
+        return 0
+      }
+
+      case 'establish': {
+        if (positionals.length !== 1) {
+          throw new Error('Usage: fbcs establish <task> [--dry-run]')
+        }
+        const result = establishTaskRecord({
+          rootDir,
+          contextDir,
+          task: positionals[0]!,
+          dryRun: Boolean(values['dry-run']),
+        })
+        if (asJson) {
+          writeLine(stdout, JSON.stringify(result, null, 2))
+        } else {
+          const prefix = result.dryRun ? '[dry-run] ' : ''
+          const notes = [
+            result.hadPlaceholder ? 'removed .deadbeef' : 'no .deadbeef marker',
+            result.updatedStatus ? 'status promoted' : 'status unchanged',
+          ].join(', ')
+          writeLine(stdout, `${prefix}established ${result.taskDir} (${notes})`)
         }
         return 0
       }
@@ -212,15 +289,30 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'archive': {
+        if (values.audit) {
+          if (
+            positionals.length > 0
+            || values['drop-scratch']
+            || values['force-placeholder']
+            || values['longer-than-usual-deadbeef']
+            || values['dry-run']
+          ) {
+            throw new Error('--audit cannot be combined with task arguments or archive mutation flags.')
+          }
+          const report = auditTaskRecords({ rootDir, contextDir, archiveRootDir })
+          return printAuditReport(report, asJson, stdout, stderr)
+        }
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcs archive <task> [--drop-scratch] [--force-placeholder] [--dry-run]')
+          throw new Error('Usage: fbcs archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
         }
         const result = archiveTaskRecord({
           rootDir,
           contextDir,
+          archiveRootDir,
           task: positionals[0]!,
           dropScratch: Boolean(values['drop-scratch']),
           forcePlaceholder: Boolean(values['force-placeholder']),
+          longerThanUsualDeadbeef: Boolean(values['longer-than-usual-deadbeef']),
           dryRun: Boolean(values['dry-run']),
         })
         if (asJson) {
@@ -240,25 +332,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'audit': {
-        const report = auditTaskRecords({ rootDir, contextDir })
-        if (asJson) {
-          writeLine(stdout, JSON.stringify(report, null, 2))
-        } else {
-          for (const dup of report.duplicates) {
-            writeLine(stderr, `duplicate: ${dup.taskDir} also exists at ${dup.archiveDir}`)
-          }
-          for (const item of report.nonEmptyScratch) {
-            writeLine(stderr, `non-empty scratch: ${item.scratchDir} (${item.entries.length} entries)`)
-          }
-          for (const item of report.placeholders) {
-            const state = item.assessment.looksLikePlaceholder ? 'unestablished' : `established: ${item.assessment.reasons.join('; ')}`
-            writeLine(stderr, `warning: placeholder ${item.taskDir} (${state})`)
-          }
-          if (report.duplicates.length === 0 && report.nonEmptyScratch.length === 0) {
-            writeLine(stdout, `ok: 0 duplicate(s), 0 non-empty scratch dir(s), ${report.placeholders.length} placeholder warning(s)`)
-          }
-        }
-        return report.duplicates.length > 0 || report.nonEmptyScratch.length > 0 ? 1 : 0
+        const report = auditTaskRecords({ rootDir, contextDir, archiveRootDir })
+        return printAuditReport(report, asJson, stdout, stderr)
       }
 
       case 'mcp': {

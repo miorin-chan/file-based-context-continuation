@@ -6,7 +6,7 @@
  * `Content-Length` framing, replying in the framing used by the client.
  */
 
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Readable, Writable } from 'node:stream'
 import { DEFAULT_CONTEXT_DIR, resolvePromptText } from '../core/config.js'
@@ -15,6 +15,7 @@ import {
   archiveTaskRecord,
   auditTaskRecords,
   createTaskRecord,
+  establishTaskRecord,
   listTaskRecords,
   readContextFile,
   resolveHandoffTarget,
@@ -136,10 +137,24 @@ const TOOL_DEFINITIONS = [
         title: { type: 'string' },
         date: { type: 'string', description: 'Optional YYYY-MM-DD date.' },
         placeholder: { type: 'boolean', description: 'Write an empty .deadbeef placeholder marker.' },
+        requireTemplate: { type: 'boolean', description: 'Fail instead of using the built-in template when _template/README.md is missing.' },
         dryRun: { type: 'boolean' },
         contextDir: { type: 'string' },
       },
       required: ['slug'],
+    },
+  },
+  {
+    name: 'task_establish',
+    description: 'Promote a .deadbeef placeholder record to an active record.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Task directory name, active slug, or path.' },
+        dryRun: { type: 'boolean' },
+        contextDir: { type: 'string' },
+      },
+      required: ['task'],
     },
   },
   {
@@ -161,6 +176,7 @@ const TOOL_DEFINITIONS = [
         task: { type: 'string', description: 'Task directory name or path.' },
         dropScratch: { type: 'boolean' },
         forcePlaceholder: { type: 'boolean' },
+        longerThanUsualDeadbeef: { type: 'boolean', description: 'Alias for forcePlaceholder.' },
         dryRun: { type: 'boolean' },
         contextDir: { type: 'string' },
       },
@@ -238,6 +254,15 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           title: optionalString(args, 'title'),
           date: optionalString(args, 'date'),
           placeholder: optionalBoolean(args, 'placeholder'),
+          requireTemplate: optionalBoolean(args, 'requireTemplate'),
+          dryRun: optionalBoolean(args, 'dryRun'),
+        }))
+      }
+      case 'task_establish': {
+        return toolJson(establishTaskRecord({
+          rootDir,
+          contextDir,
+          task: requiredString(args, 'task'),
           dryRun: optionalBoolean(args, 'dryRun'),
         }))
       }
@@ -254,6 +279,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           task: requiredString(args, 'task'),
           dropScratch: optionalBoolean(args, 'dropScratch'),
           forcePlaceholder: optionalBoolean(args, 'forcePlaceholder'),
+          longerThanUsualDeadbeef: optionalBoolean(args, 'longerThanUsualDeadbeef'),
           dryRun: optionalBoolean(args, 'dryRun'),
         }))
       }
@@ -313,7 +339,9 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   function listResources() {
     const resources = listTaskRecords({ rootDir, contextDir: defaultDir }).flatMap(record =>
       record.files.map((rel) => {
-        const abs = resolve(rootDir, record.taskDir, rel)
+        const abs = isAbsolute(record.taskDir)
+          ? resolve(record.taskDir, rel)
+          : resolve(rootDir, record.taskDir, rel)
         return {
           uri: pathToFileURL(abs).href,
           name: `${record.name}/${rel}`,

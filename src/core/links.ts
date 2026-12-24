@@ -349,11 +349,13 @@ function parseFileUriPath(raw: string): string | undefined {
 }
 
 /**
- * Decode one Markdown link destination into a local file path, or return
- * `undefined` for URLs, fragments, queries, malformed escapes, control chars,
- * or trailing-slash directory links.
+ * Decode one Markdown link destination into a local file or directory path,
+ * or return `undefined` for URLs, fragments, queries, malformed escapes, or
+ * control characters.
  */
-export function parseMarkdownFileDestination(rawDestination: string): string | undefined {
+export function parseMarkdownPathTarget(
+  rawDestination: string,
+): { readonly path: string; readonly directory: boolean } | undefined {
   const trimmed = rawDestination.trim()
   if (trimmed === '') return undefined
 
@@ -389,8 +391,19 @@ export function parseMarkdownFileDestination(rawDestination: string): string | u
   }
 
   if (path === '' || CONTROL_CHAR_RE.test(path)) return undefined
-  if (path.endsWith('/') || path.endsWith('\\')) return undefined
-  return path
+  const directory = path.endsWith('/') || path.endsWith('\\')
+  return { path, directory }
+}
+
+/**
+ * Decode one Markdown link destination into a local file path, or return
+ * `undefined` for URLs, fragments, queries, malformed escapes, control chars,
+ * or trailing-slash directory links.
+ */
+export function parseMarkdownFileDestination(rawDestination: string): string | undefined {
+  const target = parseMarkdownPathTarget(rawDestination)
+  if (target === undefined || target.directory) return undefined
+  return target.path
 }
 
 function normalizeSegments(raw: string, allowLeadingParent: boolean): readonly string[] | undefined {
@@ -479,15 +492,15 @@ export function formatFileMentionPath(filePath: string): string | undefined {
 }
 
 /**
- * Match all Markdown file links in `markdown` that point strictly inside
- * `contextDir`, deduplicated by canonical path in first-seen order.
+ * Match already-decoded local file paths strictly inside `contextDir`,
+ * deduplicated by canonical path in first-seen order without URL decoding.
  */
-export function extractContextFiles(params: {
-  readonly markdown: string
+export function matchContextFilePaths(params: {
+  readonly filePaths: readonly string[]
   readonly contextDir: string
   readonly cwd?: string | undefined
 }): readonly MatchedContextFile[] {
-  if (params.markdown === '') return []
+  if (params.filePaths.length === 0) return []
   const validDir = validateContextDir(params.contextDir)
   if (!validDir.ok) return []
 
@@ -512,9 +525,9 @@ export function extractContextFiles(params: {
     readonly mention: string
   }[] = []
 
-  for (const rawDest of scanMarkdownLinkDestinations(params.markdown)) {
-    const filePath = parseMarkdownFileDestination(rawDest)
-    if (filePath === undefined) continue
+  for (const filePath of params.filePaths) {
+    if (filePath === '' || CONTROL_CHAR_RE.test(filePath)) continue
+    if (filePath.endsWith('/') || filePath.endsWith('\\')) continue
     const parsedFile = parseFilesystemPath(filePath)
     if (parsedFile === undefined) continue
 
@@ -552,4 +565,26 @@ export function extractContextFiles(params: {
     label: (basenameCounts.get(item.basename) ?? 0) > 1 ? item.subpath : item.basename,
     mention: item.mention,
   }))
+}
+
+/**
+ * Match all Markdown file links in `markdown` that point strictly inside
+ * `contextDir`, deduplicated by canonical path in first-seen order.
+ */
+export function extractContextFiles(params: {
+  readonly markdown: string
+  readonly contextDir: string
+  readonly cwd?: string | undefined
+}): readonly MatchedContextFile[] {
+  if (params.markdown === '') return []
+  const filePaths: string[] = []
+  for (const rawDest of scanMarkdownLinkDestinations(params.markdown)) {
+    const filePath = parseMarkdownFileDestination(rawDest)
+    if (filePath !== undefined) filePaths.push(filePath)
+  }
+  return matchContextFilePaths({
+    filePaths,
+    contextDir: params.contextDir,
+    cwd: params.cwd,
+  })
 }

@@ -5,20 +5,32 @@ import {
   DEFAULT_CONTEXT_DIR,
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
+  PLACEHOLDER_LIMITS,
   SUPPORTED_LOCALES,
   composeHandoffPayload,
   defaultOpeningForLocale,
+  evaluatePlaceholderContent,
   expandDirPlaceholder,
   extractAssistantMarkdown,
   extractContextFiles,
+  extractRecordReadmeMeta,
   formatFileMentionPath,
+  formatLocalDate,
   hasUserOverride,
+  matchContextFilePaths,
   normalizeContextDir,
   parseMarkdownFileDestination,
+  parseMarkdownPathTarget,
+  parseRecordName,
+  promoteRecordReadmeStatus,
+  renderDefaultRecordTemplate,
+  renderRecordTemplate,
   resolveOpeningText,
   resolvePromptText,
   scanMarkdownLinkDestinations,
   validateContextDir,
+  validateRecordDate,
+  validateRecordSlug,
 } from '../dist/core/index.js'
 
 test('validateContextDir accepts relative, POSIX absolute, and Windows drive paths', () => {
@@ -127,7 +139,9 @@ test('extractAssistantMarkdown and scanMarkdownLinkDestinations handle markdown 
   ])
 })
 
-test('parseMarkdownFileDestination and extractContextFiles enforce boundaries and compose handoff', () => {
+test('parseMarkdownPathTarget, matchContextFilePaths, extractContextFiles, and handoff', () => {
+  assert.deepEqual(parseMarkdownPathTarget('tasks/dir/'), { path: 'tasks/dir/', directory: true })
+  assert.deepEqual(parseMarkdownPathTarget('tasks/a.md#L12-L30'), { path: 'tasks/a.md', directory: false })
   assert.equal(parseMarkdownFileDestination('tasks/a.md#L12-L30'), 'tasks/a.md')
   assert.equal(parseMarkdownFileDestination('tasks/a.md:42:5'), 'tasks/a.md')
   assert.equal(parseMarkdownFileDestination('tasks/my%20note.md:10'), 'tasks/my note.md')
@@ -138,6 +152,21 @@ test('parseMarkdownFileDestination and extractContextFiles enforce boundaries an
   assert.equal(parseMarkdownFileDestination('tasks/dir/'), undefined)
   assert.equal(parseMarkdownFileDestination('tasks/%E0%A4%A.md'), undefined)
   assert.equal(formatFileMentionPath('/tmp/bad"quote.md'), undefined)
+
+  // Already-decoded filenames containing literal '%' match without URL decoding failures.
+  const percentFiles = matchContextFilePaths({
+    filePaths: ['/repo/docs/context/2026-12-24-demo/100%-coverage.md'],
+    contextDir: 'docs/context',
+    cwd: '/repo',
+  })
+  assert.deepEqual(percentFiles, [
+    {
+      path: '/repo/docs/context/2026-12-24-demo/100%-coverage.md',
+      subpath: '2026-12-24-demo/100%-coverage.md',
+      label: '100%-coverage.md',
+      mention: '@/repo/docs/context/2026-12-24-demo/100%-coverage.md',
+    },
+  ])
 
   const md = [
     '- [Task A](</repo/tasks/2026-12-24-alpha/README.md#L10-L20>)',
@@ -180,4 +209,88 @@ test('parseMarkdownFileDestination and extractContextFiles enforce boundaries an
   const emptyOpening = composeHandoffPayload({ files, contextDir: 'tasks', openingTemplate: '' })
   assert.equal(emptyOpening.promptText, '@/repo/tasks/2026-12-24-alpha/README.md @/repo/tasks/2026-12-24-beta/README.md @"/repo/tasks/my folder/plan notes.md"')
   assert.equal(composeHandoffPayload({ files: [] }).promptText, '')
+})
+
+test('lifecycle naming, template rendering, promotion, metadata, and placeholder limits', () => {
+  assert.equal(formatLocalDate(new Date(2026, 11, 21, 23, 30, 0)), '2026-12-21')
+  assert.deepEqual(validateRecordDate('2026-12-24'), { date: '2026-12-24', year: '2026' })
+  assert.throws(() => validateRecordDate('2026-02-30'), /Invalid calendar date/)
+  assert.throws(() => validateRecordDate('2026/12/24'), /YYYY-MM-DD/)
+
+  assert.equal(validateRecordSlug('fix-sidebar'), 'fix-sidebar')
+  assert.throws(() => validateRecordSlug('2026-12-21-already-dated'), /without a YYYY-MM-DD prefix.*already-dated" with --date 2026-12-21/)
+  assert.throws(() => validateRecordSlug('_template'), /Invalid task slug/)
+  assert.throws(() => validateRecordSlug('../escape'), /Invalid task slug/)
+  assert.throws(() => validateRecordSlug('UpperCase'), /Invalid task slug/)
+
+  assert.deepEqual(parseRecordName('2026-12-24-alpha'), {
+    name: '2026-12-24-alpha',
+    date: '2026-12-24',
+    year: '2026',
+    slug: 'alpha',
+  })
+  assert.equal(parseRecordName('2026-02-30-alpha'), undefined)
+  assert.equal(parseRecordName('not-dated'), undefined)
+
+  const defaultDoc = renderDefaultRecordTemplate({ title: 'Price $100', date: '2026-12-24', placeholder: true })
+  assert.ok(defaultDoc.startsWith('# Price $100\n\n- Status: placeholder\n- Started: 2026-12-24'))
+  assert.deepEqual(extractRecordReadmeMeta(defaultDoc, 'fallback'), { title: 'Price $100', status: 'placeholder' })
+
+  const promotedEn = promoteRecordReadmeStatus(defaultDoc)
+  assert.equal(promotedEn.updated, true)
+  assert.ok(promotedEn.text.includes('- Status: in-progress'))
+  assert.equal(promoteRecordReadmeStatus(promotedEn.text).updated, false)
+
+  const tokenRendered = renderRecordTemplate({
+    template: '# {{title}}\n- Status: {{status}}\n- Started: {{date}}\n- Record: {{dir}}/{{name}} ({{slug}})\n- Area: billing\n',
+    title: 'Save $& literally',
+    date: '2026-12-24',
+    slug: 'save-cost',
+    name: '2026-12-24-save-cost',
+    contextDir: 'docs/context',
+    placeholder: true,
+  })
+  assert.ok(tokenRendered.includes('# Save $& literally'))
+  assert.ok(tokenRendered.includes('- Record: docs/context/2026-12-24-save-cost (save-cost)'))
+
+  // Exact placeholder threshold: 8 lines / 400 chars pass; 9 lines or 401 chars fail.
+  assert.equal(PLACEHOLDER_LIMITS.maxSubstantiveLines, 8)
+  assert.equal(PLACEHOLDER_LIMITS.maxSubstantiveChars, 400)
+
+  const templateText = '# <Title>\n\n- Status: placeholder\n- Area: \n'
+  const okAtLimit = evaluatePlaceholderContent({
+    templateText,
+    readmeText: [
+      '# Note',
+      '- Status: placeholder',
+      '- Area: payments',
+      ...Array.from({ length: 8 }, (_, idx) => `- Item ${idx + 1}`),
+    ].join('\n'),
+  })
+  assert.equal(okAtLimit.looksLikePlaceholder, true)
+  assert.equal(okAtLimit.substantiveLines, 8)
+
+  const overLines = evaluatePlaceholderContent({
+    templateText,
+    readmeText: ['# Note', ...Array.from({ length: 9 }, (_, idx) => `- Item ${idx + 1}`)].join('\n'),
+  })
+  assert.equal(overLines.looksLikePlaceholder, false)
+  assert.match(overLines.reasons[0]!, /substantive line/)
+
+  const overChars = evaluatePlaceholderContent({
+    templateText,
+    readmeText: `# Long\n\n${'a'.repeat(401)}\n`,
+  })
+  assert.equal(overChars.looksLikePlaceholder, false)
+  assert.equal(overChars.substantiveLines, 1)
+  assert.match(overChars.reasons[0]!, /char\(s\) beyond template/)
+
+  const established = evaluatePlaceholderContent({
+    readmeText: '# Real\n\n- [x] Done\n',
+    extraFiles: ['out/report.md'],
+    externalReferences: [{ file: 'docs/DESIGN.md', line: 12 }],
+  })
+  assert.equal(established.looksLikePlaceholder, false)
+  assert.equal(established.completedCheckboxes, 1)
+  assert.equal(established.reasons.length, 3)
 })
