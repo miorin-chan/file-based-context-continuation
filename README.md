@@ -36,9 +36,12 @@ fbcc archive 2026-12-24-auth-flow --dir tasks --drop-scratch
 fbcc mcp --dir tasks --locale en
 ```
 
-Common flags: `--dir <dir>`, `--archive-dir <dir>`, `--cwd <dir>`, `--json`, `--dry-run`.
-Creation flags: `--require-template`, `--template <path>`, `--placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
+Common flags: `--dir <dir>`, `--archive-dir <dir>`, `--cwd <dir>`, `--placeholder-by-default`, `--json`, `--dry-run`.
+Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
+`--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
 Archive flags: `--drop-scratch`, `--force-placeholder` / `--longer-than-usual-deadbeef`, `--audit`.
+Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
+so regular users create active records directly).
 
 ## MCP Server Configuration
 

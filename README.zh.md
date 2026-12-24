@@ -32,9 +32,11 @@ fbcc archive 2026-12-24-auth-flow --dir tasks --drop-scratch
 fbcc mcp --dir tasks --locale zh
 ```
 
-常用参数：`--dir <dir>`、`--archive-dir <dir>`、`--cwd <dir>`、`--json`、`--dry-run`。
-创建参数：`--require-template`、`--template <path>`、`--placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
+常用参数：`--dir <dir>`、`--archive-dir <dir>`、`--cwd <dir>`、`--placeholder-by-default`、`--json`、`--dry-run`。
+创建参数：`--require-template`、`--template <path>`、`--placeholder`、
+`--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
 归档参数：`--drop-scratch`、`--force-placeholder` / `--longer-than-usual-deadbeef`、`--audit`。
+环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
 
 ## MCP 配置示例
 

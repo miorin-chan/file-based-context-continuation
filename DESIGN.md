@@ -44,10 +44,13 @@
   `..` 越界、相似前缀（如 `tasks-old/`、`archive/tasks/`）、外部 URL、尾斜杠目录与指向目录外的符号链接。
   `resolveHandoffTarget` 通过纯 `matchContextFilePaths` 直接处理已解码路径，
   避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
-- **零侵入模板与占位兼容**：`<contextDir>/_template/README.md`（或显式 `templatePath`）存在时直接复用并支
-  持 `{{title}}` / `{{date}}` / `{{slug}}` / `{{name}}` / `{{dir}}` / `{{status}}` 与中英文状态/日期行；
+- **零侵入模板与占位默认开关**：`<contextDir>/_template/README.md`（或显式 `templatePath`）存在时直接复用并
+  支持 `{{title}}` / `{{date}}` / `{{slug}}` / `{{name}}` / `{{dir}}` / `{{status}}` 与中英文状态/日期行；
   缺省时使用内置精简英文模板，传 `--require-template` / `requireTemplate: true` 时严格报错。
-  `.deadbeef` 占位标记仅在显式传 `--placeholder` / `placeholder: true` 时创建，并通过 `establishTaskRecord` 晋升。
+  通用默认值 `placeholderByDefault: false`（直接建正式记录，内置提示词不提 `.deadbeef`）；
+  启用 `placeholderByDefault: true`（或 `--placeholder-by-default` / `FBCC_PLACEHOLDER_BY_DEFAULT=1`
+  / 单次 `--placeholder`）时默认写入 `.deadbeef` 并切换到占位引导提示词，
+  通过 `establishTaskRecord` 晋升（CLI 可用 `--no-placeholder` 单次覆盖）。
 - **通用外部引用扫描**：`findTaskReferences` 递归扫描 `rootDir` 下的 `*.md` / `*.markdown`（跳过符号链接、
   点目录、常见构建/缓存目录、活跃 `contextDir` 与归档目录），
   同时识别直写路径与按引用文件所在目录解析的相对/`file://` Markdown 链接。
@@ -83,8 +86,9 @@
 | `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--longer-than-usual-deadbeef`（`forcePlaceholder` 别名）、`--audit`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描。 |
 | `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与 `assessPlaceholderTask`（`./node`） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
 
-待确认切换根工作区约定后，可把 `AGENTS.local.md` 与 `tasks/README.md` 改为指向 `fbcc`（或
-`node packages/file-based-context-continuation/dist/cli.js`），再移除 `tools/task-*.mts`。
+`default-workspace` 已退役 `tools/task-*.mts`，并在 `AGENTS.local.md`、`tasks/README.md`
+与 `tasks/_template/README.md` 中直接调用完整入口 `node packages/file-based-context-continuation/dist/cli.js`（传
+入 `--placeholder --require-template` 保持本地占位习惯）。
 
 ## 验收标准
 

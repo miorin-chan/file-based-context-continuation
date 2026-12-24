@@ -21,6 +21,24 @@ export const DEFAULT_PROMPT_TEMPLATE = [
   '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
 ].join('\n')
 
+/**
+ * Built-in prompt template used when `placeholderByDefault` is enabled,
+ * guiding agents to start new sessions with a `.deadbeef` placeholder record
+ * and promote (`establish`) it once confirmed for active work.
+ */
+export const DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE = [
+  'File-based context continuation (`{{dir}}/`):',
+  '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
+  '- Reuse an existing record under `{{dir}}/` when continuing that task (including files referenced with `@` at session start); otherwise start every new session (including exploratory discussions) by scaffolding a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (preferring registered context-record lifecycle tools when available), promote it (`establish`) once confirmed for active work, and archive completed or unestablished placeholder records when wrapping up with no open items.',
+  '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
+  '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
+].join('\n')
+
+/** Return the built-in system-prompt template for the given placeholder mode. */
+export function builtinPromptTemplate(placeholderByDefault = false): string {
+  return placeholderByDefault ? DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE : DEFAULT_PROMPT_TEMPLATE
+}
+
 /** Supported built-in locales for default handoff opening prompts. */
 export const SUPPORTED_LOCALES = ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru'] as const
 
@@ -55,16 +73,20 @@ export function defaultOpeningForLocale(locale?: string): string {
 /** Live persisted plugin/tool configuration. */
 export interface ContextContinuationConfig {
   readonly contextDir: string
+  readonly placeholderByDefault: boolean
   readonly promptTemplate: string
   readonly openingTemplate: string
 }
 
 /**
- * Default configuration values. `openingTemplate` stays empty so uncustomized
- * installs resolve {@link defaultOpeningForLocale} for the active language.
+ * Default configuration values. `placeholderByDefault` stays `false` so
+ * general installs create active records without `.deadbeef`, and
+ * `openingTemplate` stays empty so uncustomized installs resolve
+ * {@link defaultOpeningForLocale} for the active language.
  */
 export const DEFAULT_CONFIG: ContextContinuationConfig = {
   contextDir: DEFAULT_CONTEXT_DIR,
+  placeholderByDefault: false,
   promptTemplate: DEFAULT_PROMPT_TEMPLATE,
   openingTemplate: '',
 }
@@ -148,10 +170,18 @@ export function expandDirPlaceholder(template: string, contextDir: string): stri
  */
 export function resolvePromptText(config: {
   readonly contextDir?: unknown
+  readonly placeholderByDefault?: unknown
   readonly promptTemplate?: unknown
+  readonly hasPromptOverride?: boolean
 }): string {
   const dir = normalizeContextDir(config.contextDir)
-  const template = typeof config.promptTemplate === 'string' ? config.promptTemplate : DEFAULT_PROMPT_TEMPLATE
+  const builtin = builtinPromptTemplate(config.placeholderByDefault === true)
+  const useCustom = typeof config.promptTemplate === 'string'
+    && (config.hasPromptOverride ?? (
+      config.promptTemplate !== DEFAULT_PROMPT_TEMPLATE
+      && config.promptTemplate !== DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE
+    ))
+  const template = useCustom ? (config.promptTemplate as string) : builtin
   if (template.trim() === '') return ''
   return expandDirPlaceholder(template, dir).trim()
 }

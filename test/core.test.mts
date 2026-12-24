@@ -4,9 +4,11 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_CONTEXT_DIR,
   DEFAULT_OPENINGS,
+  DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE,
   DEFAULT_PROMPT_TEMPLATE,
   PLACEHOLDER_LIMITS,
   SUPPORTED_LOCALES,
+  builtinPromptTemplate,
   composeHandoffPayload,
   defaultOpeningForLocale,
   evaluatePlaceholderContent,
@@ -65,7 +67,30 @@ test('normalizeContextDir, expandDirPlaceholder, and resolvePromptText', () => {
   const defaultRendered = resolvePromptText({})
   assert.ok(defaultRendered.includes('tasks/'))
   assert.ok(!defaultRendered.includes('{{dir}}'))
+  assert.equal(DEFAULT_CONFIG.placeholderByDefault, false)
   assert.equal(DEFAULT_CONFIG.promptTemplate, DEFAULT_PROMPT_TEMPLATE)
+  assert.equal(builtinPromptTemplate(false), DEFAULT_PROMPT_TEMPLATE)
+  assert.equal(builtinPromptTemplate(true), DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE)
+  assert.ok(!DEFAULT_PROMPT_TEMPLATE.includes('.deadbeef'))
+  assert.ok(DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE.includes('.deadbeef'))
+  assert.ok(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true }).includes('.deadbeef'))
+  assert.ok(resolvePromptText({
+    contextDir: 'notes',
+    placeholderByDefault: true,
+    promptTemplate: DEFAULT_PROMPT_TEMPLATE,
+  }).includes('.deadbeef'))
+  assert.equal(resolvePromptText({
+    contextDir: 'notes',
+    placeholderByDefault: true,
+    promptTemplate: 'Custom {{dir}}',
+    hasPromptOverride: true,
+  }), 'Custom notes')
+  assert.equal(resolvePromptText({
+    contextDir: 'notes',
+    placeholderByDefault: true,
+    promptTemplate: '  \n ',
+    hasPromptOverride: true,
+  }), '')
   assert.equal(resolvePromptText({ contextDir: 'tasks', promptTemplate: '  \n ' }), '')
 })
 

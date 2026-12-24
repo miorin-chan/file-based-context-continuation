@@ -46,6 +46,7 @@ interface JsonRpcResponse {
 export interface McpServerOptions {
   readonly rootDir?: string
   readonly contextDir?: string
+  readonly placeholderByDefault?: boolean
   readonly locale?: string
 }
 
@@ -220,6 +221,7 @@ const PROMPT_DEFINITIONS = [
 export function createMcpServer(options: McpServerOptions = {}): McpServer {
   const rootDir = resolve(options.rootDir ?? process.cwd())
   const defaultDir = options.contextDir ?? DEFAULT_CONTEXT_DIR
+  const defaultPlaceholder = options.placeholderByDefault === true
   const defaultLocale = options.locale
 
   function callTool(name: string, args: Record<string, unknown>) {
@@ -253,7 +255,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           slug: requiredString(args, 'slug'),
           title: optionalString(args, 'title'),
           date: optionalString(args, 'date'),
-          placeholder: optionalBoolean(args, 'placeholder'),
+          placeholder: optionalBoolean(args, 'placeholder') ?? defaultPlaceholder,
           requireTemplate: optionalBoolean(args, 'requireTemplate'),
           dryRun: optionalBoolean(args, 'dryRun'),
         }))
@@ -293,7 +295,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   function getPrompt(name: string, args: Record<string, unknown>) {
     const contextDir = optionalString(args, 'contextDir') ?? defaultDir
     if (name === 'context-continuation-instructions') {
-      const text = resolvePromptText({ contextDir })
+      const text = resolvePromptText({ contextDir, placeholderByDefault: defaultPlaceholder })
       return {
         description: 'File-based context continuation guidance',
         messages: [{ role: 'user', content: { type: 'text', text } }],

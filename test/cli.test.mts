@@ -31,6 +31,19 @@ test('runCli covers prompt, new, list, extract, handoff, archive, and audit', as
     const promptRes = await invoke(['prompt', '--dir', 'records'], root)
     assert.equal(promptRes.code, 0)
     assert.ok(promptRes.out.includes('records/'))
+    assert.ok(!promptRes.out.includes('.deadbeef'))
+
+    const placeholderPrompt = await invoke(['prompt', '--dir', 'records', '--placeholder-by-default'], root)
+    assert.equal(placeholderPrompt.code, 0)
+    assert.ok(placeholderPrompt.out.includes('.deadbeef'))
+
+    const defaultPlaceholderCreate = await invoke(['new', 'opt-in', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default', '--json'], root)
+    assert.equal(defaultPlaceholderCreate.code, 0)
+    assert.ok((JSON.parse(defaultPlaceholderCreate.out) as { placeholderPath?: string }).placeholderPath?.endsWith('.deadbeef'))
+
+    const overriddenActiveCreate = await invoke(['new', 'opt-out', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default', '--no-placeholder', '--json'], root)
+    assert.equal(overriddenActiveCreate.code, 0)
+    assert.equal((JSON.parse(overriddenActiveCreate.out) as { placeholderPath?: string }).placeholderPath, undefined)
 
     const newRes = await invoke(['new', 'alpha', '--title', 'Alpha Work', '--date', '2026-12-24', '--dir', 'records', '--placeholder', '--json'], root)
     assert.equal(newRes.code, 0)

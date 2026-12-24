@@ -42,9 +42,10 @@ const USAGE = [
   '  audit                                     Check duplicates, scratch/, and placeholders',
   '  mcp [--locale <lang>]                     Run the zero-dependency stdio MCP server',
   '',
-  'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --json, --dry-run',
-  'Create options: --title <text>, --date YYYY-MM-DD, --placeholder, --require-template, --template <path>',
+  'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --placeholder-by-default, --json, --dry-run',
+  'Create options: --title <text>, --date YYYY-MM-DD, --placeholder, --no-placeholder, --require-template, --template <path>',
   'Archive options: --drop-scratch, --force-placeholder, --longer-than-usual-deadbeef, --audit',
+  'Env: FBCC_PLACEHOLDER_BY_DEFAULT=1 enables placeholder-by-default mode',
 ].join('\n')
 
 function writeLine(stream: Writable, text: string): void {
@@ -133,6 +134,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         stdin: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         placeholder: { type: 'boolean', default: false },
+        'no-placeholder': { type: 'boolean', default: false },
+        'placeholder-by-default': { type: 'boolean', default: false },
         'require-template': { type: 'boolean', default: false },
         'drop-scratch': { type: 'boolean', default: false },
         'force-placeholder': { type: 'boolean', default: false },
@@ -158,13 +161,15 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   const rootDir = resolve(baseCwd, asString(values.cwd) ?? '.')
   const contextDir = asString(values.dir) ?? DEFAULT_CONTEXT_DIR
   const archiveRootDir = asString(values['archive-dir'])
+  const defaultPlaceholder = Boolean(values['placeholder-by-default'])
+    || /^(?:1|true)$/i.test(process.env.FBCC_PLACEHOLDER_BY_DEFAULT ?? '')
   const asJson = Boolean(values.json)
 
   try {
     switch (command) {
       case 'prompt': {
-        const text = resolvePromptText({ contextDir })
-        writeLine(stdout, asJson ? JSON.stringify({ contextDir, prompt: text }, null, 2) : text)
+        const text = resolvePromptText({ contextDir, placeholderByDefault: defaultPlaceholder })
+        writeLine(stdout, asJson ? JSON.stringify({ contextDir, placeholderByDefault: defaultPlaceholder, prompt: text }, null, 2) : text)
         return 0
       }
 
@@ -212,7 +217,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           slug: positionals[0]!,
           title: asString(values.title),
           date: asString(values.date),
-          placeholder: Boolean(values.placeholder),
+          placeholder: values['no-placeholder']
+            ? false
+            : (Boolean(values.placeholder) || defaultPlaceholder),
           requireTemplate: Boolean(values['require-template']),
           templatePath: asString(values.template),
           dryRun: Boolean(values['dry-run']),
@@ -319,6 +326,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         await attachMcpStreams(stdin, stdout, {
           rootDir,
           contextDir,
+          placeholderByDefault: defaultPlaceholder,
           locale: asString(values.locale),
         })
         return 0

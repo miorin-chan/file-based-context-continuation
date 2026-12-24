@@ -41,14 +41,14 @@ test('MCP server supports Content-Length framing, tools, prompts, and rejects es
     output.setEncoding('utf8')
     output.on('data', chunk => { received += chunk })
 
-    const done = attachMcpStreams(input, output, { rootDir: root, contextDir: 'tasks', locale: 'zh' })
+    const done = attachMcpStreams(input, output, { rootDir: root, contextDir: 'tasks', placeholderByDefault: true, locale: 'zh' })
     input.write(encodeContentLength({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }))
     input.write(encodeContentLength({ jsonrpc: '2.0', method: 'notifications/initialized' }))
     input.write(encodeContentLength({
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/call',
-      params: { name: 'task_create', arguments: { slug: 'demo', title: 'Demo Task', date: '2026-12-24', placeholder: true } },
+      params: { name: 'task_create', arguments: { slug: 'demo', title: 'Demo Task', date: '2026-12-24' } },
     }))
     input.write(encodeContentLength({
       jsonrpc: '2.0',
@@ -169,6 +169,18 @@ test('MCP resources/list and resources/read work with an external absolute conte
     const readLines = readBuf.trim().split('\n').map(line => JSON.parse(line) as { id: number; result?: Record<string, unknown>; error?: { code: number } })
     assert.equal((readLines[0]!.result?.contents as { text: string }[]).length, 1)
     assert.equal(readLines[1]!.error?.code, -32602)
+
+    const pInput = new PassThrough()
+    const pOutput = new PassThrough()
+    let pBuf = ''
+    pOutput.setEncoding('utf8')
+    pOutput.on('data', chunk => { pBuf += chunk })
+    const pDone = attachMcpStreams(pInput, pOutput, { rootDir: root, contextDir: externalCtx, placeholderByDefault: true })
+    pInput.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'context-continuation-instructions' } })}\n`)
+    pInput.end()
+    await pDone
+    const pResp = JSON.parse(pBuf.trim()) as { result: { messages: { content: { text: string } }[] } }
+    assert.ok(pResp.result.messages[0]!.content.text.includes('.deadbeef'))
   } finally {
     rmSync(root, { recursive: true, force: true })
     rmSync(externalBase, { recursive: true, force: true })
