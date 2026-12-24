@@ -1,24 +1,21 @@
 /**
  * Zero-dependency stdio JSON-RPC 2.0 MCP server exposing file-based context
- * continuation tools, prompts, and resources.
+ * continuation tools and prompts.
  *
  * Accepts both newline-delimited JSON (MCP standard stdio) and LSP-style
  * `Content-Length` framing, replying in the framing used by the client.
  */
 
-import { isAbsolute, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { DEFAULT_CONTEXT_DIR, resolvePromptText } from '../core/config.js'
-import { extractContextFiles } from '../core/links.js'
+import { extractContextTargets } from '../core/links.js'
 import {
   archiveTaskRecord,
   auditTaskRecords,
   createTaskRecord,
   establishTaskRecord,
   listTaskRecords,
-  mimeTypeForPath,
-  readContextFile,
   resolveHandoffTarget,
 } from '../node/records.js'
 
@@ -103,7 +100,7 @@ function toolJson(payload: unknown) {
 const TOOL_DEFINITIONS = [
   {
     name: 'context_extract_links',
-    description: 'Extract Markdown file links pointing strictly inside the configured context directory.',
+    description: 'Extract Markdown file or trailing-slash directory links pointing strictly inside the configured context directory.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -115,17 +112,16 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'context_prepare_handoff',
-    description: 'Build @file mentions and an opening prompt from Markdown links, an active task record, or explicit context paths.',
+    description: 'Build @path mentions and an opening prompt from Markdown links, an active task directory, or explicit context paths.',
     inputSchema: {
       type: 'object',
       properties: {
-        markdown: { type: 'string', description: 'Markdown text containing context file links.' },
+        markdown: { type: 'string', description: 'Markdown text containing context file or directory links.' },
         task: { type: 'string', description: 'Active task directory name, slug, or path.' },
-        files: { type: 'array', items: { type: 'string' }, description: 'Explicit file paths inside the context directory.' },
+        paths: { type: 'array', items: { type: 'string' }, description: 'Explicit file or directory paths inside the context directory.' },
         contextDir: { type: 'string' },
         openingTemplate: { type: 'string' },
         locale: { type: 'string' },
-        includeContents: { type: 'boolean', description: 'Include bounded UTF-8 file contents in the response.' },
       },
     },
   },
@@ -206,10 +202,10 @@ const PROMPT_DEFINITIONS = [
   },
   {
     name: 'continue-from-context',
-    description: 'Create a fresh-session continuation prompt embedding matched context files and the localized opening prompt.',
+    description: 'Create a fresh-session continuation prompt referencing matched context paths and the localized opening prompt.',
     arguments: [
       { name: 'task', description: 'Active task name or slug.', required: false },
-      { name: 'markdown', description: 'Markdown reply citing context files.', required: false },
+      { name: 'markdown', description: 'Markdown reply citing context files or directories.', required: false },
       { name: 'contextDir', description: 'Override context directory.', required: false },
       { name: 'openingTemplate', description: 'Custom opening prompt template.', required: false },
       { name: 'locale', description: 'Locale code for default opening text.', required: false },
@@ -231,7 +227,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         const markdown = requiredString(args, 'markdown')
         return toolJson({
           contextDir,
-          files: extractContextFiles({ markdown, contextDir, cwd: rootDir }),
+          targets: extractContextTargets({ markdown, contextDir, cwd: rootDir }),
         })
       }
       case 'context_prepare_handoff': {
@@ -241,11 +237,10 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           contextDir,
           markdown: optionalString(args, 'markdown'),
           task: optionalString(args, 'task'),
-          files: optionalStringArray(args, 'files'),
+          paths: optionalStringArray(args, 'paths'),
           openingTemplate,
           hasOpeningOverride: Object.hasOwn(args, 'openingTemplate'),
           locale: optionalString(args, 'locale') ?? defaultLocale,
-          includeContents: optionalBoolean(args, 'includeContents'),
         }))
       }
       case 'task_create': {
@@ -318,63 +313,16 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         openingTemplate: optionalString(args, 'openingTemplate'),
         hasOpeningOverride: Object.hasOwn(args, 'openingTemplate'),
         locale: optionalString(args, 'locale') ?? defaultLocale,
-        includeContents: true,
       })
-      const messages = [
-        ...(result.fileContents ?? []).map(item => ({
-          role: 'user',
-          content: {
-            type: 'resource',
-            resource: {
-              uri: item.uri,
-              mimeType: item.mimeType,
-              text: item.text,
-            },
-          },
-        })),
-        {
+      return {
+        description: 'Context path mentions and opening prompt for a fresh session',
+        messages: [{
           role: 'user',
           content: { type: 'text', text: result.promptText },
-        },
-      ]
-      return {
-        description: 'Context files and opening prompt for a fresh session',
-        messages,
+        }],
       }
     }
     throw new RpcError(-32601, `Unknown prompt: ${name}`)
-  }
-
-  function listResources() {
-    const resources = listTaskRecords({ rootDir, contextDir: defaultDir }).flatMap(record =>
-      record.files.map((rel) => {
-        const abs = isAbsolute(record.taskDir)
-          ? resolve(record.taskDir, rel)
-          : resolve(rootDir, record.taskDir, rel)
-        return {
-          uri: pathToFileURL(abs).href,
-          name: `${record.name}/${rel}`,
-          mimeType: mimeTypeForPath(rel),
-        }
-      }),
-    )
-    return { resources }
-  }
-
-  function readResource(params: Record<string, unknown>) {
-    const uri = requiredString(params, 'uri')
-    try {
-      const content = readContextFile({ rootDir, contextDir: defaultDir, uriOrPath: uri })
-      return {
-        contents: [{
-          uri: content.uri,
-          mimeType: content.mimeType,
-          text: content.text,
-        }],
-      }
-    } catch (error) {
-      throw new RpcError(-32602, error instanceof Error ? error.message : String(error))
-    }
   }
 
   return {
@@ -405,7 +353,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
               id,
               result: {
                 protocolVersion,
-                capabilities: { tools: {}, prompts: {}, resources: {} },
+                capabilities: { tools: {}, prompts: {} },
                 serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
               },
             }
@@ -438,10 +386,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             const promptArgs = asRecord(params.arguments)
             return { jsonrpc: '2.0', id, result: getPrompt(promptName, promptArgs) }
           }
-          case 'resources/list':
-            return { jsonrpc: '2.0', id, result: listResources() }
-          case 'resources/read':
-            return { jsonrpc: '2.0', id, result: readResource(params) }
           default:
             throw new RpcError(-32601, `Method not found: ${req.method}`)
         }

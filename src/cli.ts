@@ -9,7 +9,7 @@ import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DEFAULT_CONTEXT_DIR, resolvePromptText } from './core/config.js'
-import { extractContextFiles } from './core/links.js'
+import { extractContextTargets } from './core/links.js'
 import { attachMcpStreams } from './mcp/index.js'
 import {
   archiveTaskRecord,
@@ -34,7 +34,7 @@ const USAGE = [
   'Commands:',
   '  prompt                                    Print the resolved system-prompt section',
   '  extract [<markdown-file>] [--stdin]       Extract links inside the context directory',
-  '  handoff [<task-or-md-file>] [--stdin]     Build @file mentions and opening prompt',
+  '  handoff [<task-or-md-file>] [--stdin]     Build @path mentions and opening prompt',
   '  new <slug> [--title <t>] [--placeholder]  Create a dated task record directory',
   '  establish <task> [--dry-run]              Promote a .deadbeef placeholder to active',
   '  list                                      List active dated task records',
@@ -177,11 +177,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         const markdown = values.stdin || positionals.length === 0
           ? await readStreamText(stdin)
           : readFileSync(resolve(rootDir, positionals[0]!), 'utf8')
-        const files = extractContextFiles({ markdown, contextDir, cwd: rootDir })
+        const targets = extractContextTargets({ markdown, contextDir, cwd: rootDir })
         if (asJson) {
-          writeLine(stdout, JSON.stringify({ contextDir, files }, null, 2))
+          writeLine(stdout, JSON.stringify({ contextDir, targets }, null, 2))
         } else {
-          for (const file of files) writeLine(stdout, file.mention)
+          for (const target of targets) writeLine(stdout, target.mention)
         }
         return 0
       }

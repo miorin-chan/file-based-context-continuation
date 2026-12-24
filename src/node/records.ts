@@ -1,6 +1,7 @@
 /**
  * Node.js filesystem lifecycle for dated record directories under any
- * configured context directory (`tasks/` by default), plus safe handoff reading.
+ * configured context directory (`tasks/` by default), plus path-only handoff
+ * target resolution.
  *
  * Pure naming, template rendering, metadata extraction, and placeholder
  * heuristics live in `../core/lifecycle.ts`; this module performs filesystem I/O
@@ -21,7 +22,6 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEFAULT_CONTEXT_DIR,
   validateContextDir,
@@ -51,11 +51,10 @@ import {
   type PlaceholderAssessment,
 } from '../core/lifecycle.js'
 import {
-  extractContextFiles,
-  matchContextFilePaths,
+  extractContextTargets,
+  matchContextTargets,
   parseMarkdownPathTarget,
   scanMarkdownLinkDestinations,
-  type MatchedContextFile,
 } from '../core/links.js'
 
 export {
@@ -73,9 +72,6 @@ export {
   type ExternalTaskReference,
   type PlaceholderAssessment,
 }
-
-/** Maximum UTF-8 file size returned when embedding context file contents. */
-export const MAX_CONTEXT_FILE_BYTES = 256 * 1024
 
 const YEAR_PATTERN = /^\d{4}$/
 const SLUG_TOKEN_PATTERN = /^[a-z0-9][a-z0-9-]*$/
@@ -214,32 +210,10 @@ export interface HandoffTargetOptions {
   readonly contextDir?: string
   readonly markdown?: string
   readonly task?: string
-  readonly files?: readonly string[]
+  readonly paths?: readonly string[]
   readonly openingTemplate?: string
   readonly hasOpeningOverride?: boolean
   readonly locale?: string
-  readonly includeContents?: boolean
-}
-
-/** One embedded context file returned with `includeContents: true`. */
-export interface HandoffFileContent {
-  readonly file: MatchedContextFile
-  readonly uri: string
-  readonly mimeType: string
-  readonly text: string
-}
-
-/** Output returned by {@link resolveHandoffTarget}. */
-export interface HandoffTargetResult extends HandoffPayload {
-  readonly fileContents?: readonly HandoffFileContent[]
-}
-
-/** Output returned by {@link readContextFile}. */
-export interface ReadContextFileResult {
-  readonly uri: string
-  readonly path: string
-  readonly mimeType: string
-  readonly text: string
 }
 
 function toPosix(path: string): string {
@@ -362,10 +336,6 @@ export function isPathWithinRoots(targetPath: string, rootPaths: readonly string
     const canonicalRoot = canonicalizeNearest(rootPath)
     return canonicalTarget === canonicalRoot || isInsidePath(canonicalRoot, canonicalTarget)
   })
-}
-
-export function mimeTypeForPath(filePath: string): string {
-  return MD_FILE_PATTERN.test(filePath) ? 'text/markdown' : 'text/plain'
 }
 
 function moveDirectoryAtomic(sourceAbs: string, destAbs: string): void {
@@ -928,143 +898,84 @@ export function auditTaskRecords(options: {
   return { duplicates, nonEmptyScratch, placeholders }
 }
 
-function realPathInsideContextDir(contextDirAbs: string, targetAbs: string): string {
-  if (!existsSync(contextDirAbs)) {
-    throw new Error(`Context directory does not exist: ${contextDirAbs}`)
-  }
-  if (!existsSync(targetAbs)) {
-    throw new Error(`Context file does not exist: ${targetAbs}`)
-  }
-  const realRoot = realpathSync(contextDirAbs)
-  const realFile = realpathSync(targetAbs)
-  if (!isInsidePath(realRoot, realFile)) {
-    throw new Error(`Refusing path outside context directory (${contextDirAbs}): ${targetAbs}`)
-  }
-  const info = lstatSync(realFile)
-  if (!info.isFile()) {
-    throw new Error(`Context target is not a regular file: ${targetAbs}`)
-  }
-  return realFile
-}
-
-function readBoundedUtf8(filePath: string, maxBytes: number): string {
-  const size = statSync(filePath).size
-  if (size > maxBytes) {
-    throw new Error(`Context file exceeds ${maxBytes} bytes (${size} bytes): ${filePath}`)
-  }
-  return readFileSync(filePath, 'utf8')
-}
-
-/** Safely read a file strictly inside `contextDir` by `file://` URI or path. */
-export function readContextFile(options: {
-  readonly rootDir?: string
-  readonly contextDir?: string
-  readonly uriOrPath: string
-  readonly maxBytes?: number
-}): ReadContextFileResult {
-  const paths = resolveContextPaths(options)
-  const trimmed = options.uriOrPath.trim()
-  if (trimmed === '') throw new Error('Context file path or URI cannot be empty.')
-  const rawPath = /^file:\/\//i.test(trimmed) ? fileURLToPath(trimmed) : trimmed
-  const targetAbs = isAbsoluteAny(rawPath) ? resolve(rawPath) : resolve(paths.rootDir, rawPath)
-  const realFile = realPathInsideContextDir(paths.contextDirAbs, targetAbs)
-  const text = readBoundedUtf8(realFile, options.maxBytes ?? MAX_CONTEXT_FILE_BYTES)
-  return {
-    uri: pathToFileURL(realFile).href,
-    path: toPosix(realFile),
-    mimeType: mimeTypeForPath(realFile),
-    text,
-  }
-}
-
-function locateTaskSummary(paths: ResolvedContextPaths, taskQuery: string): TaskRecordSummary {
+function locateActiveTaskDir(
+  paths: ResolvedContextPaths,
+  taskQuery: string,
+): { readonly name: string; readonly absDir: string } {
   const trimmed = taskQuery.trim()
-  let resolved: { readonly name: string }
+  let resolved: { readonly name: string; readonly absDir: string }
   try {
     resolved = resolveTaskDirInput(paths, trimmed)
   } catch (error) {
     if (error instanceof Error && /Ambiguous task slug/.test(error.message)) throw error
     throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
   }
-  const records = listTaskRecords({ rootDir: paths.rootDir, contextDir: paths.contextDir })
-  const match = records.find(record => record.name === resolved.name)
-  if (match !== undefined) return match
-  throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
+  if (!existsSync(resolved.absDir) || !lstatSync(resolved.absDir).isDirectory()) {
+    throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
+  }
+  return { name: resolved.name, absDir: resolved.absDir }
 }
 
-function matchPathsWithCanonicalFallback(
-  paths: ResolvedContextPaths,
-  absPaths: readonly string[],
-): readonly MatchedContextFile[] {
-  const direct = matchContextFilePaths({
-    filePaths: absPaths.map(toPosix),
-    contextDir: paths.contextDir,
-    cwd: paths.rootDir,
-  })
-  if (direct.length === absPaths.length) return direct
-  return matchContextFilePaths({
-    filePaths: absPaths.map(abs => toPosix(canonicalizeNearest(abs))),
-    contextDir: toPosix(paths.canonicalContextDirAbs),
-    cwd: paths.canonicalRootDir,
-  })
+function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
+  const trimmed = rawInput.trim()
+  if (trimmed === '') throw new Error('Context path cannot be empty.')
+  const explicitDir = trimmed.endsWith('/') || trimmed.endsWith('\\')
+  const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
+  const canonicalCandidate = canonicalizeNearest(candidate)
+  if (!isInsidePath(paths.canonicalContextDirAbs, canonicalCandidate)) {
+    throw new Error(`Path is outside context directory (${paths.contextRef}/): ${rawInput}`)
+  }
+  const stat = existsSync(canonicalCandidate) ? statSync(canonicalCandidate) : undefined
+  if (explicitDir && stat !== undefined && !stat.isDirectory()) {
+    throw new Error(`Path is not a directory: ${rawInput}`)
+  }
+  const isDirectory = explicitDir || (stat?.isDirectory() ?? false)
+  const rel = toPosix(relative(paths.canonicalContextDirAbs, canonicalCandidate))
+  return `${toPosix(paths.contextDirAbs)}/${rel}${isDirectory ? '/' : ''}`
 }
 
-/** Resolve matched context files from Markdown, an active record directory, or explicit paths. */
-export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffTargetResult {
+/** Resolve path-only context targets from Markdown links, an active record directory, or explicit paths. */
+export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffPayload {
   const paths = resolveContextPaths(options)
   const sources = [
     options.markdown !== undefined ? 'markdown' : undefined,
     options.task !== undefined ? 'task' : undefined,
-    options.files !== undefined ? 'files' : undefined,
+    options.paths !== undefined ? 'paths' : undefined,
   ].filter(Boolean)
   if (sources.length !== 1) {
-    throw new Error('Specify exactly one of markdown, task, or files.')
+    throw new Error('Specify exactly one of markdown, task, or paths.')
   }
 
-  let files: readonly MatchedContextFile[]
+  let targetPaths: readonly string[]
   if (options.markdown !== undefined) {
-    files = extractContextFiles({
-      markdown: options.markdown,
+    return composeHandoffPayload({
+      targets: extractContextTargets({
+        markdown: options.markdown,
+        contextDir: paths.contextDir,
+        cwd: paths.rootDir,
+      }),
+      contextDir: paths.contextDir,
+      openingTemplate: options.openingTemplate,
+      hasOpeningOverride: options.hasOpeningOverride,
+      locale: options.locale,
+    })
+  }
+  if (options.task !== undefined) {
+    const active = locateActiveTaskDir(paths, options.task)
+    targetPaths = [normalizeNodeTargetForMatch(paths, `${toPosix(active.absDir)}/`)]
+  } else {
+    targetPaths = (options.paths ?? []).map(raw => normalizeNodeTargetForMatch(paths, raw))
+  }
+
+  return composeHandoffPayload({
+    targets: matchContextTargets({
+      targetPaths,
       contextDir: paths.contextDir,
       cwd: paths.rootDir,
-    })
-  } else if (options.task !== undefined) {
-    const record = locateTaskSummary(paths, options.task)
-    const absFiles = record.files.map(rel => join(paths.contextDirAbs, record.name, rel))
-    files = matchPathsWithCanonicalFallback(paths, absFiles)
-  } else {
-    const requested = options.files ?? []
-    const absPaths: string[] = []
-    for (const raw of requested) {
-      const candidate = isAbsoluteAny(raw) ? resolve(raw) : resolve(paths.rootDir, raw)
-      const matched = matchPathsWithCanonicalFallback(paths, [candidate])
-      if (matched.length === 0) {
-        throw new Error(`File path is outside context directory (${paths.contextRef}/): ${raw}`)
-      }
-      absPaths.push(candidate)
-    }
-    files = matchPathsWithCanonicalFallback(paths, absPaths)
-  }
-
-  const payload = composeHandoffPayload({
-    files,
+    }),
     contextDir: paths.contextDir,
     openingTemplate: options.openingTemplate,
     hasOpeningOverride: options.hasOpeningOverride,
     locale: options.locale,
   })
-
-  if (!options.includeContents) return payload
-
-  const fileContents: HandoffFileContent[] = files.map((file) => {
-    const realFile = realPathInsideContextDir(paths.contextDirAbs, file.path)
-    return {
-      file,
-      uri: pathToFileURL(realFile).href,
-      mimeType: mimeTypeForPath(realFile),
-      text: readBoundedUtf8(realFile, MAX_CONTEXT_FILE_BYTES),
-    }
-  })
-
-  return { ...payload, fileContents }
 }

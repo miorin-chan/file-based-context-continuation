@@ -74,15 +74,22 @@ test('runCli covers prompt, new, list, extract, handoff, archive, and audit', as
     assert.ok(listRes.out.includes('2026-12-24-alpha'))
     assert.ok(listRes.out.includes('Alpha Work'))
 
-    const extractRes = await invoke(['extract', '--stdin', '--dir', 'records', '--json'], root, '[Plan](records/2026-12-24-alpha/plan.md) [Out](other/x.md)')
+    const extractRes = await invoke(['extract', '--stdin', '--dir', 'records', '--json'], root, '[Dir](records/2026-12-24-alpha/) [Plan](records/2026-12-24-alpha/plan.md) [Out](other/x.md)')
     assert.equal(extractRes.code, 0)
-    assert.equal((JSON.parse(extractRes.out) as { files: unknown[] }).files.length, 1)
+    assert.deepEqual(
+      (JSON.parse(extractRes.out) as { targets: { kind: string; label: string }[] }).targets.map(t => ({ kind: t.kind, label: t.label })),
+      [
+        { kind: 'directory', label: '2026-12-24-alpha/' },
+        { kind: 'file', label: 'plan.md' },
+      ],
+    )
 
     const handoffRes = await invoke(['handoff', 'alpha', '--dir', 'records', '--locale', 'en'], root)
     assert.equal(handoffRes.code, 0)
-    assert.ok(handoffRes.out.includes('README.md'))
-    assert.ok(handoffRes.out.includes('plan.md'))
-    assert.ok(handoffRes.out.includes('Read the referenced context files'))
+    assert.equal(
+      handoffRes.out.trim(),
+      `@${root}/records/2026-12-24-alpha/\n\nRead the referenced context above to pick up the goal, confirmed decisions, and remaining items, then continue.`,
+    )
 
     const auditRes = await invoke(['archive', '--audit', '--dir', 'records', '--archive-dir', 'old'], root)
     assert.equal(auditRes.code, 0)

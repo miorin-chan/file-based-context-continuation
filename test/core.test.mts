@@ -14,14 +14,13 @@ import {
   evaluatePlaceholderContent,
   expandDirPlaceholder,
   extractAssistantMarkdown,
-  extractContextFiles,
+  extractContextTargets,
   extractRecordReadmeMeta,
-  formatFileMentionPath,
+  formatContextMention,
   formatLocalDate,
   hasUserOverride,
-  matchContextFilePaths,
+  matchContextTargets,
   normalizeContextDir,
-  parseMarkdownFileDestination,
   parseMarkdownPathTarget,
   parseRecordName,
   promoteRecordReadmeStatus,
@@ -176,28 +175,29 @@ test('extractAssistantMarkdown and scanMarkdownLinkDestinations handle markdown 
   ])
 })
 
-test('parseMarkdownPathTarget, matchContextFilePaths, extractContextFiles, and handoff', () => {
+test('parseMarkdownPathTarget, matchContextTargets, extractContextTargets, and handoff', () => {
   assert.deepEqual(parseMarkdownPathTarget('tasks/dir/'), { path: 'tasks/dir/', directory: true })
   assert.deepEqual(parseMarkdownPathTarget('tasks/a.md#L12-L30'), { path: 'tasks/a.md', directory: false })
-  assert.equal(parseMarkdownFileDestination('tasks/a.md#L12-L30'), 'tasks/a.md')
-  assert.equal(parseMarkdownFileDestination('tasks/a.md:42:5'), 'tasks/a.md')
-  assert.equal(parseMarkdownFileDestination('tasks/my%20note.md:10'), 'tasks/my note.md')
-  assert.equal(parseMarkdownFileDestination('file:///Users/demo/tasks/a%20b.md#L3'), '/Users/demo/tasks/a b.md')
-  assert.equal(parseMarkdownFileDestination('file:///C:/work/tasks/a.md'), 'C:/work/tasks/a.md')
-  assert.equal(parseMarkdownFileDestination('https://example.com/tasks/a.md'), undefined)
-  assert.equal(parseMarkdownFileDestination('dsh-session:abc'), undefined)
-  assert.equal(parseMarkdownFileDestination('tasks/dir/'), undefined)
-  assert.equal(parseMarkdownFileDestination('tasks/%E0%A4%A.md'), undefined)
-  assert.equal(formatFileMentionPath('/tmp/bad"quote.md'), undefined)
+  assert.deepEqual(parseMarkdownPathTarget('tasks/a.md:42:5'), { path: 'tasks/a.md', directory: false })
+  assert.deepEqual(parseMarkdownPathTarget('tasks/my%20note.md:10'), { path: 'tasks/my note.md', directory: false })
+  assert.deepEqual(parseMarkdownPathTarget('file:///Users/demo/tasks/a%20b.md#L3'), { path: '/Users/demo/tasks/a b.md', directory: false })
+  assert.deepEqual(parseMarkdownPathTarget('file:///C:/work/tasks/a.md'), { path: 'C:/work/tasks/a.md', directory: false })
+  assert.equal(parseMarkdownPathTarget('https://example.com/tasks/a.md'), undefined)
+  assert.equal(parseMarkdownPathTarget('dsh-session:abc'), undefined)
+  assert.equal(parseMarkdownPathTarget('tasks/dir/:12'), undefined)
+  assert.equal(parseMarkdownPathTarget('tasks/%E0%A4%A.md'), undefined)
+  assert.equal(formatContextMention('/tmp/bad"quote.md'), undefined)
+  assert.equal(formatContextMention('/repo/tasks/my dir/'), '@"/repo/tasks/my dir/"')
 
   // Already-decoded filenames containing literal '%' match without URL decoding failures.
-  const percentFiles = matchContextFilePaths({
-    filePaths: ['/repo/docs/context/2026-12-24-demo/100%-coverage.md'],
+  const percentFiles = matchContextTargets({
+    targetPaths: ['/repo/docs/context/2026-12-24-demo/100%-coverage.md'],
     contextDir: 'docs/context',
     cwd: '/repo',
   })
   assert.deepEqual(percentFiles, [
     {
+      kind: 'file',
       path: '/repo/docs/context/2026-12-24-demo/100%-coverage.md',
       subpath: '2026-12-24-demo/100%-coverage.md',
       label: '100%-coverage.md',
@@ -206,46 +206,84 @@ test('parseMarkdownPathTarget, matchContextFilePaths, extractContextFiles, and h
   ])
 
   const md = [
+    '- [Task A dir](tasks/2026-12-24-alpha/)',
+    '- [Dup Task A dir](file:///repo/tasks/2026-12-24-alpha/#goal)',
     '- [Task A](</repo/tasks/2026-12-24-alpha/README.md#L10-L20>)',
     '- [Duplicate A](tasks/2026-12-24-alpha/README.md:5)',
     '- [Task B](tasks/2026-12-24-beta/README.md)',
+    '- [Spaced dir](<tasks/my folder/>)',
     '- [Spaced](<tasks/my folder/plan notes.md>)',
-    '- [Dir](tasks/2026-12-24-alpha/)',
+    '- [Evidence A](tasks/a/evidence/)',
+    '- [Evidence B](tasks/b/evidence/)',
+    '- [Context root](tasks/)',
+    '- [Context root URI](file:///repo/tasks/)',
+    '- [Bad line on dir](tasks/dir/:12)',
     '- [Sibling](tasks-old/README.md)',
     '- [Archive](archive/tasks/2026-12-24-alpha/README.md)',
     '- [Escape](tasks/../README.md)',
   ].join('\n')
 
-  const files = extractContextFiles({ markdown: md, contextDir: 'tasks', cwd: '/repo' })
-  assert.deepEqual(files, [
+  const targets = extractContextTargets({ markdown: md, contextDir: 'tasks', cwd: '/repo' })
+  assert.deepEqual(targets, [
     {
+      kind: 'directory',
+      path: '/repo/tasks/2026-12-24-alpha/',
+      subpath: '2026-12-24-alpha/',
+      label: '2026-12-24-alpha/',
+      mention: '@/repo/tasks/2026-12-24-alpha/',
+    },
+    {
+      kind: 'file',
       path: '/repo/tasks/2026-12-24-alpha/README.md',
       subpath: '2026-12-24-alpha/README.md',
       label: '2026-12-24-alpha/README.md',
       mention: '@/repo/tasks/2026-12-24-alpha/README.md',
     },
     {
+      kind: 'file',
       path: '/repo/tasks/2026-12-24-beta/README.md',
       subpath: '2026-12-24-beta/README.md',
       label: '2026-12-24-beta/README.md',
       mention: '@/repo/tasks/2026-12-24-beta/README.md',
     },
     {
+      kind: 'directory',
+      path: '/repo/tasks/my folder/',
+      subpath: 'my folder/',
+      label: 'my folder/',
+      mention: '@"/repo/tasks/my folder/"',
+    },
+    {
+      kind: 'file',
       path: '/repo/tasks/my folder/plan notes.md',
       subpath: 'my folder/plan notes.md',
       label: 'plan notes.md',
       mention: '@"/repo/tasks/my folder/plan notes.md"',
     },
+    {
+      kind: 'directory',
+      path: '/repo/tasks/a/evidence/',
+      subpath: 'a/evidence/',
+      label: 'a/evidence/',
+      mention: '@/repo/tasks/a/evidence/',
+    },
+    {
+      kind: 'directory',
+      path: '/repo/tasks/b/evidence/',
+      subpath: 'b/evidence/',
+      label: 'b/evidence/',
+      mention: '@/repo/tasks/b/evidence/',
+    },
   ])
 
-  const handoff = composeHandoffPayload({ files, contextDir: 'tasks', locale: 'zh' })
+  const handoff = composeHandoffPayload({ targets: targets.slice(0, 4), contextDir: 'tasks', locale: 'zh' })
   assert.equal(
     handoff.promptText,
-    `@/repo/tasks/2026-12-24-alpha/README.md @/repo/tasks/2026-12-24-beta/README.md @"/repo/tasks/my folder/plan notes.md"\n\n${DEFAULT_OPENINGS.zh}`,
+    `@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md @/repo/tasks/2026-12-24-beta/README.md @"/repo/tasks/my folder/"\n\n${DEFAULT_OPENINGS.zh}`,
   )
-  const emptyOpening = composeHandoffPayload({ files, contextDir: 'tasks', openingTemplate: '' })
-  assert.equal(emptyOpening.promptText, '@/repo/tasks/2026-12-24-alpha/README.md @/repo/tasks/2026-12-24-beta/README.md @"/repo/tasks/my folder/plan notes.md"')
-  assert.equal(composeHandoffPayload({ files: [] }).promptText, '')
+  const emptyOpening = composeHandoffPayload({ targets: targets.slice(0, 2), contextDir: 'tasks', openingTemplate: '' })
+  assert.equal(emptyOpening.promptText, '@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md')
+  assert.equal(composeHandoffPayload({ targets: [] }).promptText, '')
 })
 
 test('lifecycle naming, template rendering, promotion, metadata, and placeholder limits', () => {

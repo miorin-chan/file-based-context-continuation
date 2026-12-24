@@ -1,9 +1,9 @@
 /**
- * Mechanical Markdown file-link extraction and context-folder boundary matcher.
+ * Mechanical Markdown path-link extraction and context-folder boundary matcher.
  *
- * Scans finalized assistant replies for links targeting files strictly inside
- * the configured context directory, skipping code fences, inline code spans,
- * image embeds, directories, URLs, and path traversals.
+ * Scans finalized assistant replies for links targeting files or trailing-slash
+ * directories strictly inside the configured context directory, skipping code
+ * fences, inline code spans, image embeds, URLs, and path traversals.
  */
 
 import { validateContextDir } from './config.js'
@@ -14,15 +14,19 @@ export interface AssistantTextBlock {
   readonly text?: string
 }
 
-/** A matched context file ready to display and insert as an `@file` reference. */
-export interface MatchedContextFile {
-  /** Canonical path used as the `@file` reference target (absolute when `cwd` is known). */
+/** Whether a matched context reference points to a file or directory. */
+export type ContextTargetKind = 'file' | 'directory'
+
+/** A matched context file or directory ready to display and insert as an `@path` reference. */
+export interface MatchedContextTarget {
+  readonly kind: ContextTargetKind
+  /** Canonical path used as the `@path` target (absolute when `cwd` is known; trailing `/` for directories). */
   readonly path: string
-  /** Path strictly relative to the configured context directory (`/`-separated). */
+  /** Path strictly relative to the configured context directory (`/`-separated; trailing `/` for directories). */
   readonly subpath: string
-  /** Chip label: basename when unique among matched files, else `subpath`. */
+  /** Chip label: basename when unique among matched targets, else `subpath` (trailing `/` for directories). */
   readonly label: string
-  /** Canonical `@file` mention string (`@path` or `@"path with spaces"`). */
+  /** Canonical `@path` mention string (`@path` or `@"path with spaces"`, preserving trailing `/` for directories). */
   readonly mention: string
 }
 
@@ -378,6 +382,7 @@ export function parseMarkdownPathTarget(
       if (suffix !== null) {
         const stripped = destination.slice(0, -suffix[0].length)
         if (stripped !== '' && !/^[a-zA-Z]$/.test(stripped)) {
+          if (stripped.endsWith('/') || stripped.endsWith('\\')) return undefined
           destination = stripped
         }
       }
@@ -393,17 +398,6 @@ export function parseMarkdownPathTarget(
   if (path === '' || CONTROL_CHAR_RE.test(path)) return undefined
   const directory = path.endsWith('/') || path.endsWith('\\')
   return { path, directory }
-}
-
-/**
- * Decode one Markdown link destination into a local file path, or return
- * `undefined` for URLs, fragments, queries, malformed escapes, control chars,
- * or trailing-slash directory links.
- */
-export function parseMarkdownFileDestination(rawDestination: string): string | undefined {
-  const target = parseMarkdownPathTarget(rawDestination)
-  if (target === undefined || target.directory) return undefined
-  return target.path
 }
 
 function normalizeSegments(raw: string, allowLeadingParent: boolean): readonly string[] | undefined {
@@ -483,24 +477,25 @@ function dedupeKeyOf(parsed: ParsedPath): string {
 }
 
 /**
- * Format a file path as a canonical `@file` mention string.
+ * Format a file or directory path as a canonical `@path` mention string.
  * Rejects control characters and embedded quotes that the `@` grammar cannot carry.
  */
-export function formatFileMentionPath(filePath: string): string | undefined {
-  if (filePath === '' || CONTROL_OR_QUOTE_RE.test(filePath)) return undefined
-  return /\s/u.test(filePath) ? `@"${filePath}"` : `@${filePath}`
+export function formatContextMention(targetPath: string): string | undefined {
+  if (targetPath === '' || CONTROL_OR_QUOTE_RE.test(targetPath)) return undefined
+  return /\s/u.test(targetPath) ? `@"${targetPath}"` : `@${targetPath}`
 }
 
 /**
- * Match already-decoded local file paths strictly inside `contextDir`,
- * deduplicated by canonical path in first-seen order without URL decoding.
+ * Match already-decoded local file or trailing-slash directory paths strictly
+ * inside `contextDir`, deduplicated by kind and canonical path in first-seen
+ * order without URL decoding.
  */
-export function matchContextFilePaths(params: {
-  readonly filePaths: readonly string[]
+export function matchContextTargets(params: {
+  readonly targetPaths: readonly string[]
   readonly contextDir: string
   readonly cwd?: string | undefined
-}): readonly MatchedContextFile[] {
-  if (params.filePaths.length === 0) return []
+}): readonly MatchedContextTarget[] {
+  if (params.targetPaths.length === 0) return []
   const validDir = validateContextDir(params.contextDir)
   if (!validDir.ok) return []
 
@@ -519,71 +514,75 @@ export function matchContextFilePaths(params: {
 
   const seen = new Set<string>()
   const collected: {
+    readonly kind: ContextTargetKind
     readonly path: string
     readonly subpath: string
-    readonly basename: string
+    readonly shortLabel: string
     readonly mention: string
   }[] = []
 
-  for (const filePath of params.filePaths) {
-    if (filePath === '' || CONTROL_CHAR_RE.test(filePath)) continue
-    if (filePath.endsWith('/') || filePath.endsWith('\\')) continue
-    const parsedFile = parseFilesystemPath(filePath)
-    if (parsedFile === undefined) continue
+  for (const rawPath of params.targetPaths) {
+    if (rawPath === '' || CONTROL_CHAR_RE.test(rawPath)) continue
+    const isDirectory = rawPath.endsWith('/') || rawPath.endsWith('\\')
+    const kind: ContextTargetKind = isDirectory ? 'directory' : 'file'
+    const parsedTarget = parseFilesystemPath(rawPath)
+    if (parsedTarget === undefined) continue
 
-    const effectiveFile = parsedFile.kind === 'rel' && absoluteCwd !== undefined
-      ? resolveAgainstBase(absoluteCwd, parsedFile)
-      : parsedFile
-    if (effectiveFile === undefined) continue
-    if (effectiveFile.kind === 'rel' && effectiveFile.segments[0] === '..') continue
+    const effectiveTarget = parsedTarget.kind === 'rel' && absoluteCwd !== undefined
+      ? resolveAgainstBase(absoluteCwd, parsedTarget)
+      : parsedTarget
+    if (effectiveTarget === undefined) continue
+    if (effectiveTarget.kind === 'rel' && effectiveTarget.segments[0] === '..') continue
 
-    const underDir = relativeSegmentsUnder(effectiveDir, effectiveFile)
+    const underDir = relativeSegmentsUnder(effectiveDir, effectiveTarget)
     if (underDir === undefined || underDir.length === 0) continue
 
-    const key = dedupeKeyOf(effectiveFile)
+    const key = `${kind}:${dedupeKeyOf(effectiveTarget)}`
     if (seen.has(key)) continue
 
-    const canonicalPath = formatParsedPath(effectiveFile)
-    const mention = formatFileMentionPath(canonicalPath)
+    const suffix = isDirectory ? '/' : ''
+    const canonicalPath = `${formatParsedPath(effectiveTarget)}${suffix}`
+    const mention = formatContextMention(canonicalPath)
     if (mention === undefined) continue
 
-    const subpath = underDir.join('/')
-    const basename = underDir.at(-1)!
+    const subpath = `${underDir.join('/')}${suffix}`
+    const shortLabel = `${underDir.at(-1)!}${suffix}`
 
     seen.add(key)
-    collected.push({ path: canonicalPath, subpath, basename, mention })
+    collected.push({ kind, path: canonicalPath, subpath, shortLabel, mention })
   }
 
-  const basenameCounts = new Map<string, number>()
+  const shortLabelCounts = new Map<string, number>()
   for (const item of collected) {
-    basenameCounts.set(item.basename, (basenameCounts.get(item.basename) ?? 0) + 1)
+    shortLabelCounts.set(item.shortLabel, (shortLabelCounts.get(item.shortLabel) ?? 0) + 1)
   }
 
   return collected.map(item => ({
+    kind: item.kind,
     path: item.path,
     subpath: item.subpath,
-    label: (basenameCounts.get(item.basename) ?? 0) > 1 ? item.subpath : item.basename,
+    label: (shortLabelCounts.get(item.shortLabel) ?? 0) > 1 ? item.subpath : item.shortLabel,
     mention: item.mention,
   }))
 }
 
 /**
- * Match all Markdown file links in `markdown` that point strictly inside
- * `contextDir`, deduplicated by canonical path in first-seen order.
+ * Match all Markdown file or trailing-slash directory links in `markdown` that
+ * point strictly inside `contextDir`, deduplicated in first-seen order.
  */
-export function extractContextFiles(params: {
+export function extractContextTargets(params: {
   readonly markdown: string
   readonly contextDir: string
   readonly cwd?: string | undefined
-}): readonly MatchedContextFile[] {
+}): readonly MatchedContextTarget[] {
   if (params.markdown === '') return []
-  const filePaths: string[] = []
+  const targetPaths: string[] = []
   for (const rawDest of scanMarkdownLinkDestinations(params.markdown)) {
-    const filePath = parseMarkdownFileDestination(rawDest)
-    if (filePath !== undefined) filePaths.push(filePath)
+    const target = parseMarkdownPathTarget(rawDest)
+    if (target !== undefined) targetPaths.push(target.path)
   }
-  return matchContextFilePaths({
-    filePaths,
+  return matchContextTargets({
+    targetPaths,
     contextDir: params.contextDir,
     cwd: params.cwd,
   })

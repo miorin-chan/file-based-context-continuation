@@ -9,11 +9,11 @@
 export const DEFAULT_CONTEXT_DIR = 'tasks'
 
 /** Built-in lifecycle rule for active-record-by-default mode. */
-export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), check active records under `{{dir}}/` first (`list`), reuse an existing record when continuing that task (including files referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
+export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), check active records under `{{dir}}/` first (`list`), reuse an existing record when continuing that task (including paths referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
 
 /** Built-in lifecycle rules for `.deadbeef` placeholder-by-default mode. */
 export const PLACEHOLDER_LIFECYCLE_RULE = [
-  '- Check active records under `{{dir}}/` first (`list`) and reuse an existing record when continuing that task (including files referenced with `@` at session start). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
+  '- Check active records under `{{dir}}/` first (`list`) and reuse an existing record when continuing that task (including paths referenced with `@` at session start). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
   '- Keep `.deadbeef` intact while an idea remains exploratory (brief notes only: <= 8 substantive lines / 400 chars, no checked items or extra files): call `establish` only once active work is confirmed (removing `.deadbeef` and promoting status), or call `archive` directly with `.deadbeef` intact to route unestablished ideas into `deadbeef/` (pass `forcePlaceholder: true` if an abandoned draft outgrew the heuristic limits; pass `dropScratch: true` when `scratch/` is non-empty).',
 ].join('\n')
 
@@ -27,7 +27,7 @@ export const DEFAULT_PROMPT_TEMPLATE = [
   '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
   ACTIVE_LIFECYCLE_RULE,
   '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
-  '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
+  '- Whenever an active record under `{{dir}}/` exists for the current task, cite the record directory (with a trailing `/`, e.g. `{{dir}}/YYYY-MM-DD-<slug>/`) or specific files inside `{{dir}}/` as Markdown links at the end of your final response so the user can continue in a fresh session directly from those paths.',
 ].join('\n')
 
 /**
@@ -40,7 +40,7 @@ export const DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE = [
   '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
   PLACEHOLDER_LIFECYCLE_RULE,
   '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
-  '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
+  '- Whenever an active record under `{{dir}}/` exists for the current task, cite the record directory (with a trailing `/`, e.g. `{{dir}}/YYYY-MM-DD-<slug>/`) or specific files inside `{{dir}}/` as Markdown links at the end of your final response so the user can continue in a fresh session directly from those paths.',
 ].join('\n')
 
 /** Return the built-in system-prompt template for the given placeholder mode. */
@@ -54,16 +54,16 @@ export const SUPPORTED_LOCALES = ['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru'
 /** One built-in locale identifier. */
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number]
 
-/** Localized default opening prompts inserted after prefilled `@file` references. */
+/** Localized default opening prompts inserted after prefilled `@path` references. */
 export const DEFAULT_OPENINGS: Readonly<Record<SupportedLocale, string>> = {
-  en: 'Read the referenced context files above to pick up the goal, confirmed decisions, and remaining items, then continue.',
-  zh: '先阅读上述上下文文件，承接其中的目标、已确认结论与未完事项，继续推进。',
-  ja: '上記のコンテキストファイルを読み取り、目標・確定事項・残りの作業を引き継いで進めてください。',
-  de: 'Lesen Sie zuerst die oben referenzierten Kontextdateien, übernehmen Sie Ziel, bestätigte Entscheidungen und offene Punkte und fahren Sie fort.',
-  es: 'Lea primero los archivos de contexto citados arriba para retomar el objetivo, las decisiones confirmadas y las tareas pendientes, y continúe.',
-  fr: 'Lisez d’abord les fichiers de contexte référencés ci-dessus pour reprendre l’objectif, les décisions confirmées et les points restants, puis poursuivez.',
-  pt: 'Leia primeiro os arquivos de contexto referenciados acima para retomar o objetivo, as decisões confirmadas e os itens pendentes, e continue.',
-  ru: 'Сначала прочитайте указанные выше контекстные файлы, чтобы принять цель, подтверждённые решения и оставшиеся шаги, затем продолжите работу.',
+  en: 'Read the referenced context above to pick up the goal, confirmed decisions, and remaining items, then continue.',
+  zh: '先阅读上述上下文记录，承接其中的目标、已确认结论与未完事项，继续推进。',
+  ja: '上記のコンテキスト記録を読み取り、目標・確定事項・残りの作業を引き継いで進めてください。',
+  de: 'Lesen Sie zuerst den oben referenzierten Kontext, übernehmen Sie Ziel, bestätigte Entscheidungen und offene Punkte und fahren Sie fort.',
+  es: 'Lea primero el contexto citado arriba para retomar el objetivo, las decisiones confirmadas y las tareas pendientes, y continúe.',
+  fr: 'Lisez d’abord le contexte référencé ci-dessus pour reprendre l’objectif, les décisions confirmées et les points restants, puis poursuivez.',
+  pt: 'Leia primeiro o contexto referenciado acima para retomar o objetivo, as decisões confirmadas e os itens pendentes, e continue.',
+  ru: 'Сначала прочитайте указанный выше контекст, чтобы принять цель, подтверждённые решения и оставшиеся шаги, затем продолжите работу.',
 }
 
 /** Resolve the default opening prompt for a BCP-47 locale tag, falling back to English. */
@@ -205,9 +205,9 @@ export function resolvePromptText(config: {
 }
 
 /**
- * Resolve the opening text inserted after prefilled `@file` references.
+ * Resolve the opening text inserted after prefilled `@path` references.
  * Uncustomized installs use the active locale's built-in opening prompt; an
- * explicit empty user override prefills file references only.
+ * explicit empty user override prefills context references only.
  */
 export function resolveOpeningText(params: {
   readonly contextDir: string

@@ -12,12 +12,13 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 ## Exports
 
 - `@miorin/file-based-context-continuation` / `./core`: pure validation, prompt template expansion,
-  8-locale default openings, Markdown link extraction, `matchContextFilePaths`, `composeHandoffPayload`,
+  8-locale default openings, Markdown file and directory link extraction (`extractContextTargets`,
+  `matchContextTargets`, `formatContextMention`), `composeHandoffPayload`,
   and pure record lifecycle rules (date/slug validation, template rendering, status promotion,
   and `.deadbeef` placeholder heuristics).
-- `./node`: `resolveContextPaths`, `isPathWithinRoots`, `mimeTypeForPath`, `createTaskRecord`,
-  `establishTaskRecord`, `listTaskRecords`, `archiveTaskRecord`, `auditTaskRecords`, `findTaskReferences`,
-  `assessPlaceholderTask`, `resolveHandoffTarget`, and `readContextFile`.
+- `./node`: `resolveContextPaths`, `isPathWithinRoots`, `createTaskRecord`, `establishTaskRecord`,
+  `listTaskRecords`, `archiveTaskRecord`, `auditTaskRecords`, `findTaskReferences`, `assessPlaceholderTask`,
+  and path-only `resolveHandoffTarget` (no file content reading).
 - `./mcp`: `createMcpServer`, `attachMcpStreams`, and `runMcpStdioServer` (supports both newline-delimited JSON
   and `Content-Length` framing).
 - `./cli` / `fbcc`: command-line and stdio MCP entrypoint.
@@ -63,9 +64,8 @@ Capabilities:
 
 - **Tools**: `context_extract_links`, `context_prepare_handoff`, `task_create`, `task_establish`, `task_list`,
   `task_archive`, and `task_audit`.
-- **Prompts**: `context-continuation-instructions` and `continue-from-context`.
-- **Resources**: lists durable files in active task records (including external absolute `contextDir`)
-  and serves read-only UTF-8 contents strictly contained inside the configured context directory.
+- **Prompts**: `context-continuation-instructions`
+  and `continue-from-context` (path-only `@path` / `@folder/` mentions).
 
 ## Development
 

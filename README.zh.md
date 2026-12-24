@@ -10,11 +10,12 @@
 ## 子路径导出
 
 - `@miorin/file-based-context-continuation` / `./core`：零 Node/DOM/React 依赖的目录校验、提示词模板展开、
-  8 语默认开场白、Markdown 链接提取、`matchContextFilePaths`、`composeHandoffPayload`，
-  以及纯生命周期规则（命名与日期校验、模板渲染、状态晋升与 `.deadbeef` 占位启发式）。
-- `./node`：`resolveContextPaths`、`isPathWithinRoots`、`mimeTypeForPath`、`createTaskRecord`、
-  `establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`、`findTaskReferences`、
-  `assessPlaceholderTask`、`resolveHandoffTarget`、`readContextFile`。
+  8 语默认开场白、Markdown 文件与目录链接提取（`extractContextTargets`、`matchContextTargets`、
+  `formatContextMention`）、`composeHandoffPayload`，以及纯生命周期规则（命名与日期校验、
+  模板渲染、状态晋升与 `.deadbeef` 占位启发式）。
+- `./node`：`resolveContextPaths`、`isPathWithinRoots`、`createTaskRecord`、`establishTaskRecord`、
+  `listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`、`findTaskReferences`、
+  `assessPlaceholderTask` 与仅返回路径的 `resolveHandoffTarget`（不读取或内联文件内容）。
 - `./mcp`：`createMcpServer`、`attachMcpStreams`、`runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
 - `./cli` / `fbcc`：命令行与 MCP 启动入口。
 
@@ -57,8 +58,8 @@ fbcc mcp --dir tasks --locale zh
 
 - **Tools**：`context_extract_links`、`context_prepare_handoff`、`task_create`、`task_establish`、`task_list`、
   `task_archive`、`task_audit`。
-- **Prompts**：`context-continuation-instructions`、`continue-from-context`。
-- **Resources**：列出活跃记录的耐久文件 URI（含外部绝对 `contextDir`），并在目录边界与符号链接校验下安全只读返回内容。
+- **Prompts**：`context-continuation-instructions`、
+  `continue-from-context`（仅返回 `@path` / `@folder/` 路径与开头提示）。
 
 ## 开发与检查
 

@@ -14,7 +14,6 @@ import {
   findTaskReferences,
   isPathWithinRoots,
   listTaskRecords,
-  readContextFile,
   resolveContextPaths,
   resolveHandoffTarget,
 } from '../dist/node/index.js'
@@ -274,10 +273,24 @@ test('arbitrary contextDir: nested relative, custom archiveRootDir, sibling rela
       contextDir: externalCtx,
       task: 'ext-work',
       locale: 'en',
-      includeContents: true,
     })
-    assert.deepEqual(extHandoff.files.map(f => f.label), ['README.md', '100%-coverage.md'])
-    assert.equal(extHandoff.fileContents?.length, 2)
+    assert.deepEqual(extHandoff.targets, [{
+      kind: 'directory',
+      path: `${externalCtx}/${extCreated.name}/`,
+      subpath: `${extCreated.name}/`,
+      label: `${extCreated.name}/`,
+      mention: `@${externalCtx}/${extCreated.name}/`,
+    }])
+
+    const extPercent = resolveHandoffTarget({
+      rootDir: root,
+      contextDir: externalCtx,
+      paths: [join(externalCtx, extCreated.name, '100%-coverage.md')],
+      locale: 'en',
+    })
+    assert.deepEqual(extPercent.targets.map(t => ({ kind: t.kind, label: t.label })), [
+      { kind: 'file', label: '100%-coverage.md' },
+    ])
 
     const extArchived = archiveTaskRecord({ rootDir: root, contextDir: externalCtx, task: extCreated.name })
     assert.equal(extArchived.bucket, 'formal')
@@ -289,7 +302,7 @@ test('arbitrary contextDir: nested relative, custom archiveRootDir, sibling rela
   }
 })
 
-test('resolveHandoffTarget and readContextFile enforce contextDir containment including symlinks', () => {
+test('resolveHandoffTarget returns directory targets for tasks and enforces containment including symlinks', () => {
   const root = makeRoot()
   const outside = makeRoot()
   try {
@@ -302,23 +315,44 @@ test('resolveHandoffTarget and readContextFile enforce contextDir containment in
       rootDir: root,
       task: 'handoff',
       locale: 'en',
-      includeContents: true,
     })
-    assert.equal(bySlug.files.length, 2)
-    assert.deepEqual(bySlug.files.map(f => f.label), ['README.md', 'plan.md'])
-    assert.equal(bySlug.fileContents?.length, 2)
-    assert.ok(bySlug.fileContents![1]!.text.includes('# Next'))
+    assert.deepEqual(bySlug.targets, [{
+      kind: 'directory',
+      path: `${root}/tasks/${rec.name}/`,
+      subpath: `${rec.name}/`,
+      label: `${rec.name}/`,
+      mention: `@${root}/tasks/${rec.name}/`,
+    }])
+    assert.equal(bySlug.promptText, `@${root}/tasks/${rec.name}/\n\nRead the referenced context above to pick up the goal, confirmed decisions, and remaining items, then continue.`)
+
+    const byPaths = resolveHandoffTarget({
+      rootDir: root,
+      paths: [join(root, rec.taskDir), `${join(root, rec.taskDir)}/`, join(root, rec.taskDir, 'plan.md')],
+      locale: 'en',
+    })
+    assert.deepEqual(byPaths.targets.map(t => ({ kind: t.kind, label: t.label })), [
+      { kind: 'directory', label: `${rec.name}/` },
+      { kind: 'file', label: 'plan.md' },
+    ])
 
     assert.throws(
-      () => resolveHandoffTarget({ rootDir: root, files: [join(outside, 'secret.txt')] }),
+      () => resolveHandoffTarget({ rootDir: root, paths: [join(outside, 'secret.txt')] }),
       /outside context directory/,
     )
     assert.throws(
-      () => readContextFile({ rootDir: root, uriOrPath: join(root, rec.taskDir, 'escape.txt') }),
+      () => resolveHandoffTarget({ rootDir: root, paths: ['tasks/'] }),
+      /outside context directory/,
+    )
+    assert.throws(
+      () => resolveHandoffTarget({ rootDir: root, paths: [`${join(root, rec.taskDir, 'plan.md')}/`] }),
+      /not a directory/,
+    )
+    assert.throws(
+      () => resolveHandoffTarget({ rootDir: root, paths: [join(root, rec.taskDir, 'escape.txt')] }),
       /outside context directory/,
     )
 
-    // Symlinked task directories must be rejected by establish and archive.
+    // Symlinked task directories must be rejected by establish, archive, and task handoff.
     const linkedTaskDir = join(root, 'tasks', '2026-12-24-symlinked')
     mkdirSync(join(outside, 'external-task'), { recursive: true })
     writeFileSync(join(outside, 'external-task', 'README.md'), '# External\n', 'utf8')
@@ -330,6 +364,10 @@ test('resolveHandoffTarget and readContextFile enforce contextDir containment in
     assert.throws(
       () => archiveTaskRecord({ rootDir: root, task: '2026-12-24-symlinked' }),
       /does not exist/,
+    )
+    assert.throws(
+      () => resolveHandoffTarget({ rootDir: root, task: '2026-12-24-symlinked' }),
+      /not found/,
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

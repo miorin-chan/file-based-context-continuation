@@ -20,7 +20,7 @@
    占位状态晋升与 `.deadbeef` 启发式）。
 2. **工作区文件系统生命周期**：在任意 `contextDir`（工作区相对、嵌套、符号链接或外部绝对路径）下创建带日期的记录目录、
    将占位目录晋升为正式记录、列出活跃记录、清理 `scratch/`、递归扫描外部 Markdown 引用并原子归档至推导或指定的归档目录，
-   以及安全读取目录内的文件内容。
+   以及生成只传路径（不内联正文）的新会话交接目标。
 
 本包把这两类职责收敛进零运行时依赖的共享仓库，向 **DSH 插件**、
 **CLI (`fbcc`)** 与 **stdio MCP Server (`fbcc mcp`)** 三个前端提供同一份实现，避免各自复制解析逻辑或目录规则。
@@ -29,9 +29,9 @@
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
-| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供目录校验、提示词展开、8 语默认开场白、Markdown 链接提取、`matchContextFilePaths`、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则（命名与日期校验、模板渲染、状态晋升、`8 lines / 400 chars` `.deadbeef` 启发式）。 |
-| `./node` | Node.js `>=22.18.0` | 提供 `resolveContextPaths`、`createTaskRecord`、`establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`、`findTaskReferences`、`assessPlaceholderTask`、`resolveHandoffTarget`、`readContextFile`。 |
-| `./mcp` | Node.js `>=22.18.0` | 零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 Tools（7 个）、Prompts（2 个）与支持外部绝对 `contextDir` 的 Resources。 |
+| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供目录校验、提示词展开、8 语默认开场白、Markdown 文件/目录链接提取（`extractContextTargets`、`matchContextTargets`、`formatContextMention`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则（命名与日期校验、模板渲染、状态晋升、`8 lines / 400 chars` `.deadbeef` 启发式）。 |
+| `./node` | Node.js `>=22.18.0` | 提供 `resolveContextPaths`、`createTaskRecord`、`establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`、`findTaskReferences`、`assessPlaceholderTask`、`resolveHandoffTarget`（只返回路径芯片目标，不读取或内联文件内容）。 |
+| `./mcp` | Node.js `>=22.18.0` | 零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 Tools（7 个）与 Prompts（2 个），不暴露 `resources/*` 或正文读取。 |
 | `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 面向人类、脚本与终端 Agent 的 CLI：`prompt`、`extract`、`handoff`、`new`、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
 
 ### 核心不变量
@@ -40,10 +40,13 @@
   归档根目录支持显式 `archiveRootDir`；缺省时，工作区内目录归档至 `<root>/archive/<contextRef>/`，
   外部绝对目录归档至 `<parent>/archive/<basename>/`（若直挂磁盘根目录则落入 `<contextDir>/_archive/`）。
   路径包含判定兼容 macOS `/var` ↔ `/private/var` 等符号链接前缀，同时保留用户书写拼写用于展示。
-- **严格目录边界与无损路径匹配**：所有链接匹配、`resolveHandoffTarget` 与 `readContextFile` 均拒绝根目录、
-  `..` 越界、相似前缀（如 `tasks-old/`、`archive/tasks/`）、外部 URL、尾斜杠目录与指向目录外的符号链接。
-  `resolveHandoffTarget` 通过纯 `matchContextFilePaths` 直接处理已解码路径，
-  避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
+- **严格目录边界与只传路径**：
+  链接匹配与 `resolveHandoffTarget` 区分具体文件链接（`kind: 'file'`）与尾斜杠目录链接（`kind: 'directory'`，
+  保留尾斜杠），按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`）而不再枚举子文件，
+  且全程不读取或内联任何文件内容。
+  所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
+  `archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
+  `matchContextTargets` 直接处理已解码路径，避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
 - **零侵入模板与占位默认开关**：`<contextDir>/_template/README.md`（或显式 `templatePath`）存在时直接复用并
   支持 `{{title}}` / `{{date}}` / `{{slug}}` / `{{name}}` / `{{dir}}` / `{{status}}` 与中英文状态/日期行；
   缺省时使用内置精简英文模板，传 `--require-template` / `requireTemplate: true` 时严格报错。
@@ -56,21 +59,21 @@
 - **通用外部引用扫描**：`findTaskReferences` 递归扫描 `rootDir` 下的 `*.md` / `*.markdown`（跳过符号链接、
   点目录、常见构建/缓存目录、活跃 `contextDir` 与归档目录），
   同时识别直写路径与按引用文件所在目录解析的相对/`file://` Markdown 链接。
-- **MCP 安全边界**：`resources/read` 使用 `realpathSync` 校验规范路径严格位于 `<contextDir>` 内，
-  单文件读取上限 `256 KiB`；`tools/call` 的业务错误以 `isError: true` 返回，不破坏传输层连接。
+- **MCP 边界**：仅声明 `tools` 与 `prompts` 能力（不提供 `resources/list` 或 `resources/read`）；
+  `tools/call` 的业务错误以 `isError: true` 返回，不破坏传输层连接。
 
 ## 已落地前端
 
 1. **DSH 插件**（`plugins/dsh-file-based-context-continuation`）：
-   客户端消费 `./core` 提供回复动作栏「按上下文文件接续」按钮、
-   `/context-continue` 斜杠命令（`popupSelect` + 带参直输）与详情页实时设置面板；
+   客户端消费 `./core` 提供回复动作栏「按上下文接续」按钮（具体文件插入 `file` 芯片，尾斜杠目录插入 `folder` 芯片）、
+   `/context-continue` 斜杠命令（`popupSelect` + 带参直输，预填单个目录 `folder` 芯片）与详情页实时设置面板；
    宿主消费 `./core` 与 `./node` 提供根会话 `systemPrompt.section` 注入、
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
 2. **CLI `fbcc`**：覆盖提示词输出、链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，
    支持 `--dir`、`--archive-dir`、`--require-template`、`--template`、`--longer-than-usual-deadbeef`、
    `--json` 与 `--dry-run`。
 3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、Antigravity 等），
-   通过 7 个 Tools 操作记录生命周期、通过 Prompts 注入指令或带嵌入资源的分支提示、通过 Resources 安全只读浏览活跃记录。
+   通过 7 个 Tools 操作记录生命周期，通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。
 
 ## 后续前端规划（暂未实现）
 
@@ -98,6 +101,6 @@
 - `npm run check` 覆盖 `core`、`node`、`mcp`、`cli` 全部单测与子进程端到端测试、类型检查及 `dist/` 新鲜度检查，
   完整覆盖原 `tools/task-*.test.mts` 语义及嵌套/外部 `contextDir`、`establish` 与含 `%` 文件名场景。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
-  且越界 URI 与目录外符号链接均被拒绝。
+  不暴露 `resources/list` 与 `resources/read`，且 `continue-from-context` 仅返回纯路径提示文本。
 - `plugins/dsh-file-based-context-continuation` 仅通过 `link:` 依赖消费 `./core` 与 `./node`，不重复维护链接解析、
   提示词模板或记录生命周期代码。
