@@ -1,12 +1,13 @@
 {
-  "name": "@miorin/file-based-context-switching",
+  "name": "@miorin/file-based-context-continuation",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Shared core, filesystem record lifecycle, CLI (fbcs), and zero-dependency stdio MCP server for file-based context switching across agent sessions.",
+  "description": "Shared core, filesystem record lifecycle, CLI (fbcc), and zero-dependency stdio MCP server for file-based context continuation across agent sessions.",
   "keywords": [
-    "context-switching",
+    "context-continuation",
+    "continuation",
     "mcp",
     "cli",
     "tasks",
@@ -19,7 +20,7 @@
     "node": ">=22.18.0"
   },
   "bin": {
-    "fbcs": "./dist/cli.js"
+    "fbcc": "./dist/cli.js"
   },
   "exports": {
     ".": {

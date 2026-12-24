@@ -1,6 +1,6 @@
 /**
  * Shared configuration constants, validation, localization defaults, and
- * template expansion helpers for file-based context switching.
+ * template expansion helpers for file-based context continuation.
  *
  * Pure module with zero Node, DOM, or framework imports.
  */
@@ -14,11 +14,11 @@ export const DEFAULT_CONTEXT_DIR = 'tasks'
  * template interpolation disabled and preserve arbitrary custom braces verbatim.
  */
 export const DEFAULT_PROMPT_TEMPLATE = [
-  'File-based context switching (`{{dir}}/`):',
+  'File-based context continuation (`{{dir}}/`):',
   '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
   '- Reuse an existing record under `{{dir}}/` when continuing that task (including files referenced with `@` at session start); otherwise scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (preferring registered context-record lifecycle tools when available, or any workspace templates/scripts for `{{dir}}/`), and archive completed or discarded records when the task wraps up with no open items.',
   '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
-  '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can branch a new session directly from those context files.',
+  '- Whenever active record files under `{{dir}}/` exist for the current task, cite them as Markdown file links (pointing to their path inside `{{dir}}/`) at the end of your final response so the user can continue in a fresh session directly from those context files.',
 ].join('\n')
 
 /** Supported built-in locales for default handoff opening prompts. */
@@ -53,7 +53,7 @@ export function defaultOpeningForLocale(locale?: string): string {
 }
 
 /** Live persisted plugin/tool configuration. */
-export interface ContextSwitchConfig {
+export interface ContextContinuationConfig {
   readonly contextDir: string
   readonly promptTemplate: string
   readonly openingTemplate: string
@@ -63,7 +63,7 @@ export interface ContextSwitchConfig {
  * Default configuration values. `openingTemplate` stays empty so uncustomized
  * installs resolve {@link defaultOpeningForLocale} for the active language.
  */
-export const DEFAULT_CONFIG: ContextSwitchConfig = {
+export const DEFAULT_CONFIG: ContextContinuationConfig = {
   contextDir: DEFAULT_CONTEXT_DIR,
   promptTemplate: DEFAULT_PROMPT_TEMPLATE,
   openingTemplate: '',
@@ -130,7 +130,7 @@ export function normalizeContextDir(raw: unknown): string {
  * Check whether a user override layer explicitly sets `field`.
  * Presence distinguishes an intentionally empty override from an uncustomized default.
  */
-export function hasUserOverride(userLayer: unknown, field: keyof ContextSwitchConfig): boolean {
+export function hasUserOverride(userLayer: unknown, field: keyof ContextContinuationConfig): boolean {
   return typeof userLayer === 'object'
     && userLayer !== null
     && !Array.isArray(userLayer)

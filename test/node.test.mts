@@ -36,7 +36,7 @@ const ZH_TEMPLATE = [
   '- [ ]',
 ].join('\n')
 
-function makeRoot(prefix = 'fbcs-node-'): string {
+function makeRoot(prefix = 'fbcc-node-'): string {
   return mkdtempSync(join(tmpdir(), prefix))
 }
 
@@ -190,8 +190,8 @@ test('archiveTaskRecord, assessPlaceholderTask, and auditTaskRecords preserve fu
 })
 
 test('arbitrary contextDir: nested relative, custom archiveRootDir, sibling relative links, and external absolute dir', () => {
-  const root = makeRoot('fbcs-ws-')
-  const externalBase = makeRoot('fbcs-ext-')
+  const root = makeRoot('fbcc-ws-')
+  const externalBase = makeRoot('fbcc-ext-')
   const externalCtx = join(externalBase, 'shared-context')
   try {
     // 1. Nested relative contextDir with custom archiveRootDir and general Markdown tree.
@@ -324,8 +324,8 @@ test('resolveHandoffTarget and readContextFile enforce contextDir containment in
 })
 
 test('isPathWithinRoots handles non-existent descendants, symlinked roots, sibling prefixes, and escaping symlinks', () => {
-  const base = makeRoot('fbcs-roots-')
-  const outside = makeRoot('fbcs-roots-out-')
+  const base = makeRoot('fbcc-roots-')
+  const outside = makeRoot('fbcc-roots-out-')
   try {
     const realRoot = join(base, 'real-ws')
     const linkRoot = join(base, 'link-ws')

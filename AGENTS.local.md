@@ -1,6 +1,6 @@
 # AGENTS.local
 
-Project rules for `@miorin/file-based-context-switching` supplement [AGENTS.md](AGENTS.md).
+Project rules for `@miorin/file-based-context-continuation` supplement [AGENTS.md](AGENTS.md).
 
 - [DESIGN.md](DESIGN.md) owns architecture boundaries, `/core` and `/node` contracts, CLI/MCP frontends,
   workspace `tools/task-*.mts` retirement mapping, and future frontend plans in Chinese.

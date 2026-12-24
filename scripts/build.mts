@@ -42,7 +42,7 @@ async function snapshot(dir: string, prefix = ''): Promise<Map<string, Buffer>> 
 }
 
 if (check) {
-  const stage = await mkdtemp(join(tmpdir(), 'fbcs-check-'))
+  const stage = await mkdtemp(join(tmpdir(), 'fbcc-check-'))
   try {
     await compile(stage)
     const [expected, actual] = await Promise.all([snapshot(stage), snapshot(dist)])

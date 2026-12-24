@@ -1,8 +1,19 @@
-# 文件化上下文切换共享包（`@miorin/file-based-context-switching`）
+# 文件化上下文接续共享包（`@miorin/file-based-context-continuation`）
+
+## 命名定案：为何采用 Context Continuation
+
+选用 **context continuation** 而非 *context switching*：
+
+1. **计算机科学语义贴合**：*continuation* 指把「剩余工作与计算」显式具象化为可携带的值；
+   在这里，工作状态被落盘为目录中的文档，新会话脱离旧对话栈与过程噪音直接接续推进。
+2. **覆盖完整生命周期并避免歧义**：*context switching* 容易让人联想到多任务切换成本或工
+   作区/预设切换器（如 `dsh-workspace-switcher`、`dsh-agent-preset-switch`），
+   而 *context continuation* 准确概括 `create → establish → continue/handoff → archive/audit` 整套流程。
+3. **与相邻插件分工清晰**：与 `dsh-session-distill` 形成对照——后者面向事后转录提炼，本系列面向进行中的文件化接续。
 
 ## 问题与目标
 
-文件化上下文切换同时涉及两类职责：
+文件化上下文接续同时涉及两类职责：
 
 1. **宿主无关的语义与协议规则**：默认上下文目录校验、系统提示词模板展开、八语默认开场白、
    Markdown 文件链接机械提取、新会话交接文本组装，以及纯记录生命周期规则（日期与 slug 校验、中英文/占位符模板渲染、
@@ -12,7 +23,7 @@
    以及安全读取目录内的文件内容。
 
 本包把这两类职责收敛进零运行时依赖的共享仓库，向 **DSH 插件**、
-**CLI (`fbcs`)** 与 **stdio MCP Server (`fbcs mcp`)** 三个前端提供同一份实现，避免各自复制解析逻辑或目录规则。
+**CLI (`fbcc`)** 与 **stdio MCP Server (`fbcc mcp`)** 三个前端提供同一份实现，避免各自复制解析逻辑或目录规则。
 
 ## 分层与导出契约
 
@@ -21,7 +32,7 @@
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供目录校验、提示词展开、8 语默认开场白、Markdown 链接提取、`matchContextFilePaths`、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则（命名与日期校验、模板渲染、状态晋升、`8 lines / 400 chars` `.deadbeef` 启发式）。 |
 | `./node` | Node.js `>=22.18.0` | 提供 `resolveContextPaths`、`createTaskRecord`、`establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`、`findTaskReferences`、`assessPlaceholderTask`、`resolveHandoffTarget`、`readContextFile`。 |
 | `./mcp` | Node.js `>=22.18.0` | 零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 Tools（7 个）、Prompts（2 个）与支持外部绝对 `contextDir` 的 Resources。 |
-| `./cli` / `bin.fbcs` | Node.js `>=22.18.0` | 面向人类、脚本与终端 Agent 的 CLI：`prompt`、`extract`、`handoff`、`new`、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
+| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 面向人类、脚本与终端 Agent 的 CLI：`prompt`、`extract`、`handoff`、`new`、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
 
 ### 核心不变量
 
@@ -45,12 +56,12 @@
 
 ## 已落地前端
 
-1. **DSH 插件**（`plugins/dsh-file-based-context-switching`）：
-   客户端消费 `./core` 提供回复动作栏「按上下文文件分支」按钮、
-   `/context-branch` 斜杠命令（`popupSelect` + 带参直输）与详情页实时设置面板；
+1. **DSH 插件**（`plugins/dsh-file-based-context-continuation`）：
+   客户端消费 `./core` 提供回复动作栏「按上下文文件接续」按钮、
+   `/context-continue` 斜杠命令（`popupSelect` + 带参直输）与详情页实时设置面板；
    宿主消费 `./core` 与 `./node` 提供根会话 `systemPrompt.section` 注入、
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
-2. **CLI `fbcs`**：覆盖提示词输出、链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，
+2. **CLI `fbcc`**：覆盖提示词输出、链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，
    支持 `--dir`、`--archive-dir`、`--require-template`、`--template`、`--longer-than-usual-deadbeef`、
    `--json` 与 `--dry-run`。
 3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、Antigravity 等），
@@ -60,20 +71,20 @@
 
 | 规划前端 | 定位 | 复用路径 | 为什么本轮只做规划 |
 | --- | --- | --- | --- |
-| 便携 `.agents/skills/` Skill 包 | 面向不挂载 MCP 或 DSH 插件的 Agent，提供极短 `SKILL.md` 指引模型调用 `fbcs` CLI | 调用 `fbcs prompt` / `new` / `establish` / `archive` / `handoff` | 属于工作区规范层变动，待确认退役 `tools/task-*.mts` 时一并收拢 |
-| 编辑器 / 终端斜杠命令包装（如 VS Code、Neovim、Claude Code `/handoff`） | 把当前选中回复或活跃任务一键复制/填入新会话草稿 | 调 `fbcs handoff --stdin --json` 或 MCP `prompts/get` | 依赖各宿主命令面板与剪贴板/窗口管理 API，维护面分散 |
-| 轻量 Web / TUI 任务看板 | 浏览活跃记录、查看 `scratch/` 与外部引用、触发归档与交接 | 直接调用 `./node` | UI 体积大于核心本身，当前阶段 DSH 插件与 `fbcs list`/`audit` 已够用 |
+| 便携 `.agents/skills/` Skill 包 | 面向不挂载 MCP 或 DSH 插件的 Agent，提供极短 `SKILL.md` 指引模型调用 `fbcc` CLI | 调用 `fbcc prompt` / `new` / `establish` / `archive` / `handoff` | 属于工作区规范层变动，待确认退役 `tools/task-*.mts` 时一并收拢 |
+| 编辑器 / 终端斜杠命令包装（如 VS Code、Neovim、Claude Code `/handoff`） | 把当前选中回复或活跃任务一键复制/填入新会话草稿 | 调 `fbcc handoff --stdin --json` 或 MCP `prompts/get` | 依赖各宿主命令面板与剪贴板/窗口管理 API，维护面分散 |
+| 轻量 Web / TUI 任务看板 | 浏览活跃记录、查看 `scratch/` 与外部引用、触发归档与交接 | 直接调用 `./node` | UI 体积大于核心本身，当前阶段 DSH 插件与 `fbcc list`/`audit` 已够用 |
 
 ## 与工作区 `tools/task-*.mts` 的退役对应关系
 
 | 原工作区脚本 | 本包替代入口 | 差异说明 |
 | --- | --- | --- |
-| `tools/task-new.mts` | `fbcs new <slug>` / `createTaskRecord` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcs establish`。 |
-| `tools/task-archive.mts` | `fbcs archive <task>` / `fbcs audit` | 支持 `dropScratch`、`--longer-than-usual-deadbeef`（`forcePlaceholder` 别名）、`--audit`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描。 |
+| `tools/task-new.mts` | `fbcc new <slug>` / `createTaskRecord` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
+| `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--longer-than-usual-deadbeef`（`forcePlaceholder` 别名）、`--audit`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描。 |
 | `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与 `assessPlaceholderTask`（`./node`） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
 
-待确认切换根工作区约定后，可把 `AGENTS.local.md` 与 `tasks/README.md` 改为指向 `fbcs`（或
-`node packages/file-based-context-switching/dist/cli.js`），再移除 `tools/task-*.mts`。
+待确认切换根工作区约定后，可把 `AGENTS.local.md` 与 `tasks/README.md` 改为指向 `fbcc`（或
+`node packages/file-based-context-continuation/dist/cli.js`），再移除 `tools/task-*.mts`。
 
 ## 验收标准
 
@@ -82,5 +93,5 @@
   完整覆盖原 `tools/task-*.test.mts` 语义及嵌套/外部 `contextDir`、`establish` 与含 `%` 文件名场景。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
   且越界 URI 与目录外符号链接均被拒绝。
-- `plugins/dsh-file-based-context-switching` 仅通过 `link:` 依赖消费 `./core` 与 `./node`，不重复维护链接解析、
+- `plugins/dsh-file-based-context-continuation` 仅通过 `link:` 依赖消费 `./core` 与 `./node`，不重复维护链接解析、
   提示词模板或记录生命周期代码。

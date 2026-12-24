@@ -1,6 +1,6 @@
 /**
  * Zero-dependency stdio JSON-RPC 2.0 MCP server exposing file-based context
- * switching tools, prompts, and resources.
+ * continuation tools, prompts, and resources.
  *
  * Accepts both newline-delimited JSON (MCP standard stdio) and LSP-style
  * `Content-Length` framing, replying in the framing used by the client.
@@ -22,7 +22,7 @@ import {
   resolveHandoffTarget,
 } from '../node/records.js'
 
-const SERVER_NAME = '@miorin/file-based-context-switching'
+const SERVER_NAME = '@miorin/file-based-context-continuation'
 const SERVER_VERSION = '0.1.0'
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const
 
@@ -197,15 +197,15 @@ const TOOL_DEFINITIONS = [
 
 const PROMPT_DEFINITIONS = [
   {
-    name: 'context-switching-instructions',
+    name: 'context-continuation-instructions',
     description: 'System prompt instructing an agent to record high-signal state in the context folder and cite files at the end.',
     arguments: [
       { name: 'contextDir', description: 'Override context directory.', required: false },
     ],
   },
   {
-    name: 'branch-from-context',
-    description: 'Create a fresh-session handoff prompt embedding matched context files and the localized opening prompt.',
+    name: 'continue-from-context',
+    description: 'Create a fresh-session continuation prompt embedding matched context files and the localized opening prompt.',
     arguments: [
       { name: 'task', description: 'Active task name or slug.', required: false },
       { name: 'markdown', description: 'Markdown reply citing context files.', required: false },
@@ -292,14 +292,14 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
 
   function getPrompt(name: string, args: Record<string, unknown>) {
     const contextDir = optionalString(args, 'contextDir') ?? defaultDir
-    if (name === 'context-switching-instructions') {
+    if (name === 'context-continuation-instructions') {
       const text = resolvePromptText({ contextDir })
       return {
-        description: 'File-based context switching guidance',
+        description: 'File-based context continuation guidance',
         messages: [{ role: 'user', content: { type: 'text', text } }],
       }
     }
-    if (name === 'branch-from-context') {
+    if (name === 'continue-from-context') {
       const result = resolveHandoffTarget({
         rootDir,
         contextDir,

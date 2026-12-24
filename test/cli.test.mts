@@ -26,7 +26,7 @@ async function invoke(argv: string[], cwd: string, stdinText = '') {
 }
 
 test('runCli covers prompt, new, list, extract, handoff, archive, and audit', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'fbcs-cli-'))
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-cli-'))
   try {
     const promptRes = await invoke(['prompt', '--dir', 'records'], root)
     assert.equal(promptRes.code, 0)
@@ -94,5 +94,5 @@ test('runCli covers prompt, new, list, extract, handoff, archive, and audit', as
 
 test('dist/cli.js runs directly as a Node executable', () => {
   const output = execFileSync(process.execPath, [CLI_BIN, 'prompt', '--dir', 'tasks'], { encoding: 'utf8' })
-  assert.ok(output.includes('File-based context switching (`tasks/`)'))
+  assert.ok(output.includes('File-based context continuation (`tasks/`)'))
 })

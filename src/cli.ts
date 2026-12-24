@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `fbcs` CLI for file-based context switching and task-record lifecycle.
+ * `fbcc` CLI for file-based context continuation and task-record lifecycle.
  */
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
@@ -29,7 +29,7 @@ export interface CliIo {
 }
 
 const USAGE = [
-  'Usage: fbcs <command> [options]',
+  'Usage: fbcc <command> [options]',
   '',
   'Commands:',
   '  prompt                                    Print the resolved system-prompt section',
@@ -104,7 +104,7 @@ function printAuditReport(
   return report.duplicates.length > 0 || report.nonEmptyScratch.length > 0 ? 1 : 0
 }
 
-/** Run the `fbcs` CLI and return its process exit code. */
+/** Run the `fbcc` CLI and return its process exit code. */
 export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<number> {
   const stdin = io.stdin ?? process.stdin
   const stdout = io.stdout ?? process.stdout
@@ -203,7 +203,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
       case 'new': {
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcs new <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
+          throw new Error('Usage: fbcc new <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
         }
         const result = createTaskRecord({
           rootDir,
@@ -229,7 +229,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
       case 'establish': {
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcs establish <task> [--dry-run]')
+          throw new Error('Usage: fbcc establish <task> [--dry-run]')
         }
         const result = establishTaskRecord({
           rootDir,
@@ -282,7 +282,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           return printAuditReport(report, asJson, stdout, stderr)
         }
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcs archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
+          throw new Error('Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
         }
         const result = archiveTaskRecord({
           rootDir,

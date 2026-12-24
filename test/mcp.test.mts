@@ -31,8 +31,8 @@ function decodeContentLengthFrames(raw: string): Record<string, unknown>[] {
 }
 
 test('MCP server supports Content-Length framing, tools, prompts, and rejects escaping resources', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'fbcs-mcp-'))
-  const outside = mkdtempSync(join(tmpdir(), 'fbcs-mcp-out-'))
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-'))
+  const outside = mkdtempSync(join(tmpdir(), 'fbcc-mcp-out-'))
   try {
     writeFileSync(join(outside, 'secret.txt'), 'nope', 'utf8')
     const input = new PassThrough()
@@ -61,7 +61,7 @@ test('MCP server supports Content-Length framing, tools, prompts, and rejects es
       jsonrpc: '2.0',
       id: 5,
       method: 'prompts/get',
-      params: { name: 'branch-from-context', arguments: { task: 'demo' } },
+      params: { name: 'continue-from-context', arguments: { task: 'demo' } },
     }))
     input.write(encodeContentLength({
       jsonrpc: '2.0',
@@ -91,8 +91,8 @@ test('MCP server supports Content-Length framing, tools, prompts, and rejects es
   }
 })
 
-test('spawned `fbcs mcp` handles newline-delimited JSON round-trip over stdio', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'fbcs-mcp-stdio-'))
+test('spawned `fbcc mcp` handles newline-delimited JSON round-trip over stdio', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-stdio-'))
   try {
     const child = spawn(process.execPath, [CLI_BIN, 'mcp', '--cwd', root, '--dir', 'notes'], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -133,8 +133,8 @@ test('spawned `fbcs mcp` handles newline-delimited JSON round-trip over stdio', 
 })
 
 test('MCP resources/list and resources/read work with an external absolute contextDir', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'fbcs-mcp-root-'))
-  const externalBase = mkdtempSync(join(tmpdir(), 'fbcs-mcp-ext-'))
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-root-'))
+  const externalBase = mkdtempSync(join(tmpdir(), 'fbcc-mcp-ext-'))
   const externalCtx = join(externalBase, 'vault-context')
   try {
     const input = new PassThrough()
