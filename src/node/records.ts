@@ -79,7 +79,7 @@ export const MAX_CONTEXT_FILE_BYTES = 256 * 1024
 
 const YEAR_PATTERN = /^\d{4}$/
 const SLUG_TOKEN_PATTERN = /^[a-z0-9][a-z0-9-]*$/
-const MD_FILE_PATTERN = /\.(?:md|markdown)$/i
+const MD_FILE_PATTERN = /\.(?:mdx?|markdown)$/i
 const REF_DEF_DEST_RE = /^ {0,3}\[[^\]]+\]:[ \t]*(?:<([^>\n]+)>|([^\s\n]+))/
 const SKIP_SCAN_DIRS = new Set([
   '.git',
@@ -354,7 +354,17 @@ function previewList(items: readonly string[], limit = 5): string {
   return items.length > limit ? `${shown}, +${items.length - limit} more` : shown
 }
 
-function mimeTypeForPath(filePath: string): string {
+/** Check whether `targetPath` resolves inside or equal to at least one root in `rootPaths`, following existing symlinks. */
+export function isPathWithinRoots(targetPath: string, rootPaths: readonly string[]): boolean {
+  if (rootPaths.length === 0) return false
+  const canonicalTarget = canonicalizeNearest(targetPath)
+  return rootPaths.some((rootPath) => {
+    const canonicalRoot = canonicalizeNearest(rootPath)
+    return canonicalTarget === canonicalRoot || isInsidePath(canonicalRoot, canonicalTarget)
+  })
+}
+
+export function mimeTypeForPath(filePath: string): string {
   return MD_FILE_PATTERN.test(filePath) ? 'text/markdown' : 'text/plain'
 }
 
@@ -486,19 +496,27 @@ export function listTaskRecords(options: {
   return records
 }
 
-function listArchivedBySlug(paths: ResolvedContextPaths, slug: string): string[] {
-  const hits: string[] = []
+function listArchivedEntries(paths: ResolvedContextPaths): readonly { readonly name: string; readonly archiveDir: string }[] {
+  const entries: { name: string; archiveDir: string }[] = []
   for (const bucketEntry of readSortedDir(paths.archiveBaseAbs)) {
     if (!bucketEntry.isDirectory()) continue
     if (!YEAR_PATTERN.test(bucketEntry.name) && bucketEntry.name !== DEADBEEF_ARCHIVE_DIR) continue
     for (const taskEntry of readSortedDir(join(paths.archiveBaseAbs, bucketEntry.name))) {
-      if (!taskEntry.isDirectory()) continue
-      if (parseRecordName(taskEntry.name)?.slug === slug) {
-        hits.push(displayPath(paths, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)))
+      if (taskEntry.isDirectory()) {
+        entries.push({
+          name: taskEntry.name,
+          archiveDir: displayPath(paths, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)),
+        })
       }
     }
   }
-  return hits
+  return entries
+}
+
+function listArchivedBySlug(paths: ResolvedContextPaths, slug: string): string[] {
+  return listArchivedEntries(paths)
+    .filter(entry => parseRecordName(entry.name)?.slug === slug)
+    .map(entry => entry.archiveDir)
 }
 
 function findExistingArchive(paths: ResolvedContextPaths, year: string, name: string): string | undefined {
@@ -665,21 +683,9 @@ function matchesTargetTaskDir(
  * detecting both direct path occurrences and relative/`file://` Markdown links.
  */
 export function findTaskReferences(
-  rootDir: string,
-  contextDir: string,
-  taskName: string,
-): readonly ExternalTaskReference[]
-export function findTaskReferences(
   options: FindReferencesOptions,
-): readonly ExternalTaskReference[]
-export function findTaskReferences(
-  rootOrOptions: string | FindReferencesOptions,
-  contextDirArg?: string,
-  taskNameArg?: string,
 ): readonly ExternalTaskReference[] {
-  const opts: FindReferencesOptions = typeof rootOrOptions === 'string'
-    ? { rootDir: rootOrOptions, contextDir: contextDirArg, taskName: taskNameArg! }
-    : rootOrOptions
+  const opts = options
   const paths = resolveContextPaths(opts)
   const taskName = opts.taskName
   const targetAbs = resolve(paths.contextDirAbs, taskName)
@@ -884,19 +890,7 @@ export function auditTaskRecords(options: {
   readonly archiveRootDir?: string
 } = {}): AuditReport {
   const paths = resolveContextPaths(options)
-  const archivedByName = new Map<string, string>()
-  for (const bucketEntry of readSortedDir(paths.archiveBaseAbs)) {
-    if (!bucketEntry.isDirectory()) continue
-    if (!YEAR_PATTERN.test(bucketEntry.name) && bucketEntry.name !== DEADBEEF_ARCHIVE_DIR) continue
-    for (const taskEntry of readSortedDir(join(paths.archiveBaseAbs, bucketEntry.name))) {
-      if (taskEntry.isDirectory()) {
-        archivedByName.set(
-          taskEntry.name,
-          displayPath(paths, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)),
-        )
-      }
-    }
-  }
+  const archivedByName = new Map(listArchivedEntries(paths).map(entry => [entry.name, entry.archiveDir]))
 
   const duplicates: { name: string; taskDir: string; archiveDir: string }[] = []
   const nonEmptyScratch: { name: string; scratchDir: string; entries: string[] }[] = []
@@ -984,22 +978,17 @@ export function readContextFile(options: {
 }
 
 function locateTaskSummary(paths: ResolvedContextPaths, taskQuery: string): TaskRecordSummary {
-  const records = listTaskRecords({ rootDir: paths.rootDir, contextDir: paths.contextDir })
   const trimmed = taskQuery.trim()
-  const exact = records.find(record => record.name === trimmed || record.taskDir === toPosix(trimmed))
-  if (exact !== undefined) return exact
-  const byAbs = isAbsoluteAny(trimmed)
-    ? records.find(record => {
-      const recAbs = isAbsoluteAny(record.taskDir) ? resolve(record.taskDir) : resolve(paths.rootDir, record.taskDir)
-      return recAbs === resolve(trimmed) || canonicalizeNearest(recAbs) === canonicalizeNearest(trimmed)
-    })
-    : undefined
-  if (byAbs !== undefined) return byAbs
-  const bySlug = records.filter(record => parseRecordName(record.name)?.slug === trimmed)
-  if (bySlug.length === 1) return bySlug[0]!
-  if (bySlug.length > 1) {
-    throw new Error(`Ambiguous task slug "${trimmed}": matches ${bySlug.map(r => r.name).join(', ')}`)
+  let resolved: { readonly name: string }
+  try {
+    resolved = resolveTaskDirInput(paths, trimmed)
+  } catch (error) {
+    if (error instanceof Error && /Ambiguous task slug/.test(error.message)) throw error
+    throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
   }
+  const records = listTaskRecords({ rootDir: paths.rootDir, contextDir: paths.contextDir })
+  const match = records.find(record => record.name === resolved.name)
+  if (match !== undefined) return match
   throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
 }
 

@@ -183,41 +183,20 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
       case 'handoff': {
         const opening = asString(values.opening)
-        const locale = asString(values.locale)
-        let targetOpts: Parameters<typeof resolveHandoffTarget>[0]
-        if (values.stdin || positionals.length === 0) {
-          targetOpts = {
-            rootDir,
-            contextDir,
-            markdown: await readStreamText(stdin),
-            openingTemplate: opening,
-            hasOpeningOverride: opening !== undefined,
-            locale,
-          }
-        } else {
-          const arg = positionals[0]!
-          const maybeFile = resolve(rootDir, arg)
-          if (existsSync(maybeFile) && /\.mdx?$|\.markdown$|\.txt$/i.test(arg)) {
-            targetOpts = {
-              rootDir,
-              contextDir,
-              markdown: readFileSync(maybeFile, 'utf8'),
-              openingTemplate: opening,
-              hasOpeningOverride: opening !== undefined,
-              locale,
-            }
-          } else {
-            targetOpts = {
-              rootDir,
-              contextDir,
-              task: arg,
-              openingTemplate: opening,
-              hasOpeningOverride: opening !== undefined,
-              locale,
-            }
-          }
+        const baseHandoff = {
+          rootDir,
+          contextDir,
+          openingTemplate: opening,
+          hasOpeningOverride: opening !== undefined,
+          locale: asString(values.locale),
         }
-        const result = resolveHandoffTarget(targetOpts)
+        const arg = positionals[0]
+        const source = values.stdin || arg === undefined
+          ? { markdown: await readStreamText(stdin) }
+          : existsSync(resolve(rootDir, arg)) && /\.mdx?$|\.markdown$|\.txt$/i.test(arg)
+            ? { markdown: readFileSync(resolve(rootDir, arg), 'utf8') }
+            : { task: arg }
+        const result = resolveHandoffTarget({ ...baseHandoff, ...source })
         writeLine(stdout, asJson ? JSON.stringify(result, null, 2) : result.promptText)
         return 0
       }

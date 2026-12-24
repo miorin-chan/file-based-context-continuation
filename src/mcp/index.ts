@@ -6,7 +6,7 @@
  * `Content-Length` framing, replying in the framing used by the client.
  */
 
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Readable, Writable } from 'node:stream'
 import { DEFAULT_CONTEXT_DIR, resolvePromptText } from '../core/config.js'
@@ -17,6 +17,7 @@ import {
   createTaskRecord,
   establishTaskRecord,
   listTaskRecords,
+  mimeTypeForPath,
   readContextFile,
   resolveHandoffTarget,
 } from '../node/records.js'
@@ -176,7 +177,6 @@ const TOOL_DEFINITIONS = [
         task: { type: 'string', description: 'Task directory name or path.' },
         dropScratch: { type: 'boolean' },
         forcePlaceholder: { type: 'boolean' },
-        longerThanUsualDeadbeef: { type: 'boolean', description: 'Alias for forcePlaceholder.' },
         dryRun: { type: 'boolean' },
         contextDir: { type: 'string' },
       },
@@ -279,7 +279,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           task: requiredString(args, 'task'),
           dropScratch: optionalBoolean(args, 'dropScratch'),
           forcePlaceholder: optionalBoolean(args, 'forcePlaceholder'),
-          longerThanUsualDeadbeef: optionalBoolean(args, 'longerThanUsualDeadbeef'),
           dryRun: optionalBoolean(args, 'dryRun'),
         }))
       }
@@ -345,7 +344,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         return {
           uri: pathToFileURL(abs).href,
           name: `${record.name}/${rel}`,
-          mimeType: /\.mdx?$/i.test(rel) || /\.markdown$/i.test(rel) ? 'text/markdown' : 'text/plain',
+          mimeType: mimeTypeForPath(rel),
         }
       }),
     )
@@ -540,9 +539,5 @@ export function attachMcpStreams(
 
 /** Run the MCP server over `process.stdin` and `process.stdout`. */
 export function runMcpStdioServer(options: McpServerOptions = {}): Promise<void> {
-  return attachMcpStreams(process.stdin, process.stdout, {
-    rootDir: options.rootDir ?? join(process.cwd()),
-    contextDir: options.contextDir ?? DEFAULT_CONTEXT_DIR,
-    locale: options.locale,
-  })
+  return attachMcpStreams(process.stdin, process.stdout, options)
 }

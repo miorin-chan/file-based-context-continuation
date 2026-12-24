@@ -12,6 +12,7 @@ import {
   createTaskRecord,
   establishTaskRecord,
   findTaskReferences,
+  isPathWithinRoots,
   listTaskRecords,
   readContextFile,
   resolveContextPaths,
@@ -318,6 +319,29 @@ test('resolveHandoffTarget and readContextFile enforce contextDir containment in
     )
   } finally {
     rmSync(root, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('isPathWithinRoots handles non-existent descendants, symlinked roots, sibling prefixes, and escaping symlinks', () => {
+  const base = makeRoot('fbcs-roots-')
+  const outside = makeRoot('fbcs-roots-out-')
+  try {
+    const realRoot = join(base, 'real-ws')
+    const linkRoot = join(base, 'link-ws')
+    const sibling = join(base, 'real-ws-other', 'file.md')
+    mkdirSync(realRoot, { recursive: true })
+    symlinkSync(realRoot, linkRoot)
+    writeFileSync(join(outside, 'secret.md'), 'secret', 'utf8')
+    symlinkSync(join(outside, 'secret.md'), join(realRoot, 'escape.md'))
+
+    assert.equal(isPathWithinRoots(join(realRoot, 'nested', 'new-file.md'), [linkRoot]), true)
+    assert.equal(isPathWithinRoots(linkRoot, [realRoot]), true)
+    assert.equal(isPathWithinRoots(sibling, [realRoot]), false)
+    assert.equal(isPathWithinRoots(join(realRoot, 'escape.md'), [realRoot]), false)
+    assert.equal(isPathWithinRoots(realRoot, []), false)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
     rmSync(outside, { recursive: true, force: true })
   }
 })
