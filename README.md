@@ -17,7 +17,8 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 and pure record lifecycle rules.
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
-  `executeRecords`, `extractLinks`, `prepareHandoff`), dual-modal `formatContextResult`,
+  `executeRecords`, `extractLinks`, `prepareHandoff`), `resolveEffectiveContextConfig`,
+  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
   shared parameter schemas and parsers (`parseContextRecordsArgs`, `parseExtractLinksArgs`, `parseHandoffArgs`),
   and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
@@ -51,6 +52,9 @@ Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 Archive flags: `--drop-scratch`, `--force-placeholder` / `--longer-than-usual-deadbeef`, `--audit`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
+Workspace config: `<rootDir>/.dsh/context-continuation.json` accepts relative `contextDir`,
+`placeholderByDefault`, `requireTemplate`, and `opening` (never `prompt` or absolute paths),
+with precedence **explicit call/CLI flags > workspace file > global config > defaults**.
 Custom prompt templates support `{{dir}}` and `{{lifecycle}}`; when `placeholderByDefault` is enabled
 and a non-empty custom template mentions neither `{{lifecycle}}` nor `.deadbeef`,
 the placeholder rules are appended automatically.

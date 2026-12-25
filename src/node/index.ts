@@ -42,11 +42,13 @@ export {
   parseContextRecordsArgs,
   parseExtractLinksArgs,
   parseHandoffArgs,
+  resolveEffectiveContextConfig,
   type ContextContinuationService,
   type ContextExecutionResult,
   type ContextRecordsAction,
   type ContextRecordsExecutionResult,
   type ContextServiceConfig,
+  type EffectiveContextConfig,
   type ExtractLinksExecutionResult,
   type FormattedContextOutput,
   type HandoffExecutionResult,
@@ -55,3 +57,9 @@ export {
   type ParsedHandoffArgs,
   type PromptExecutionResult,
 } from './service.js'
+
+export {
+  readWorkspaceContextConfig,
+  workspaceContextConfigPath,
+  writeWorkspaceContextConfig,
+} from './workspace-config.js'

@@ -40,6 +40,16 @@
   归档根目录支持显式 `archiveRootDir`；缺省时，工作区内目录归档至 `<root>/archive/<contextRef>/`，
   外部绝对目录归档至 `<parent>/archive/<basename>/`（若直挂磁盘根目录则落入 `<contextDir>/_archive/`）。
   路径包含判定兼容 macOS `/var` ↔ `/private/var` 等符号链接前缀，同时保留用户书写拼写用于展示。
+- **工作区级配置文件（`.dsh/context-continuation.json`）与四层优先级**：
+  `./core` 定义纯校验与归并函数（`validateWorkspaceContextDir`、`parseWorkspaceContextConfig`、
+  `parseWorkspaceContextPatch`、`applyWorkspaceContextPatch`、`isEmptyWorkspaceContextConfig`），
+  `./node` 提供带 `mtime`/`size` 缓存与原子写入（清空全部覆盖时自动删除文件）的 `readWorkspaceContextConfig`
+  / `writeWorkspaceContextConfig` / `resolveEffectiveContextConfig`。
+  允许覆盖的字段仅限工作区相对 `contextDir`（拒绝绝对路径、盘符、UNC 与 `..`）、`placeholderByDefault`、
+  `requireTemplate` 与 `opening`；自定义系统提示词 `prompt` 禁止出现在工作区文件中，以免仓库内容注入任意系统提示词。
+  读取时对缺失、损坏或非法字段静默回退 `{}`，写入时严格拒绝未知键。
+  所有 Node 前端（`ContextContinuationService`、`fbcc` CLI、stdio MCP 与 DSH 插件）统一按
+  **显式调用参数 / CLI 标志 > `<rootDir>/.dsh/context-continuation.json` > 全局配置 > 内置默认** 解析。
 - **严格目录边界、磁盘核验与只传路径**：
   `ContextContinuationService.extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（`verifyOnDisk: true`，
   CLI 可用 `--no-verify` 关闭），自动将漏写尾斜杠的目录链接升级为带尾斜杠的 `directory` 目标、

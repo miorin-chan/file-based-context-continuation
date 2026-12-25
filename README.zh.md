@@ -14,8 +14,9 @@
   领域错误 `ContextContinuationError` / `ContextErrorCode`（含 `httpStatusForContextErrorCode`）、目录校验、
   点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
   默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
-- `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` /
-  `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态 `formatContextResult`、
+- `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
+  / `executeRecords` / `extractLinks` / `prepareHandoff`）、`resolveEffectiveContextConfig`、
+  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
   共享 Schema 与解析器（`parseContextRecordsArgs`、`parseExtractLinksArgs`、`parseHandoffArgs`），
   以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
@@ -45,6 +46,9 @@ fbcc mcp --dir tasks --locale zh
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
 归档参数：`--drop-scratch`、`--force-placeholder` / `--longer-than-usual-deadbeef`、`--audit`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
+工作区配置文件：`<rootDir>/.dsh/context-continuation.json` 支持相对 `contextDir`、
+`placeholderByDefault`、`requireTemplate` 与 `opening`（禁止 `prompt` 与绝对路径），
+优先级为 **显式参数 / CLI 标志 > 工作区文件 > 全局配置 > 默认值**。
 自定义提示词模板支持 `{{dir}}` 与 `{{lifecycle}}`；
 开启 `placeholderByDefault` 且非空自定义模板未出现 `{{lifecycle}}` 或 `.deadbeef` 时会自动追加占位状态机规则。
 

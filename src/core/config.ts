@@ -9,6 +9,9 @@
 /** Default workspace-relative directory for durable task records. */
 export const DEFAULT_CONTEXT_DIR = 'tasks'
 
+/** Workspace-relative path for project-committed continuation settings. */
+export const WORKSPACE_CONFIG_RELATIVE_PATH = '.dsh/context-continuation.json'
+
 /** Built-in lifecycle rule for active-record-by-default mode. */
 export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`), reuse an existing record when continuing that task (including paths referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
 
@@ -138,10 +141,41 @@ export const DEFAULT_CONFIG: ContextContinuationConfig = {
 /** Failure reasons returned when validating a configured context directory. */
 export type ContextDirError = 'empty' | 'control-or-quote' | 'traversal' | 'root'
 
+/** Failure reasons returned when validating a workspace-relative context directory. */
+export type WorkspaceContextDirError = ContextDirError | 'absolute'
+
 /** Parsed outcome for validating a user-supplied context directory path. */
 export type ContextDirValidation =
   | { readonly ok: true; readonly normalized: string }
   | { readonly ok: false; readonly reason: ContextDirError }
+
+/** Parsed outcome for validating a repository-committed workspace context directory path. */
+export type WorkspaceContextDirValidation =
+  | { readonly ok: true; readonly normalized: string }
+  | { readonly ok: false; readonly reason: WorkspaceContextDirError }
+
+/**
+ * Constrained project-level overrides stored in `<rootDir>/.dsh/context-continuation.json`.
+ * Custom system-prompt templates (`prompt`) and non-relative `contextDir` values are
+ * intentionally excluded so repository config files cannot escape the workspace or
+ * inject arbitrary system prompt instructions.
+ */
+export interface WorkspaceContextConfig {
+  readonly contextDir?: string
+  readonly placeholderByDefault?: boolean
+  readonly requireTemplate?: boolean
+  readonly opening?: TemplateConfig
+}
+
+/** Strict patch accepted when updating `.dsh/context-continuation.json` (`null` clears a key). */
+export interface WorkspaceContextPatch {
+  readonly contextDir?: string | null
+  readonly placeholderByDefault?: boolean | null
+  readonly requireTemplate?: boolean | null
+  readonly opening?: TemplateConfig | null
+}
+
+const WORKSPACE_CONFIG_KEYS = new Set(['contextDir', 'placeholderByDefault', 'requireTemplate', 'opening'])
 
 const CONTROL_OR_QUOTE_RE = /[\u0000-\u001f\u007f-\u009f"]/u
 const WINDOWS_DRIVE_RE = /^([a-zA-Z]):(?:\/(.*))?$/u
@@ -190,6 +224,156 @@ export function normalizeContextDir(raw: unknown): string {
   if (typeof raw !== 'string') return DEFAULT_CONTEXT_DIR
   const checked = validateContextDir(raw)
   return checked.ok ? checked.normalized : DEFAULT_CONTEXT_DIR
+}
+
+/**
+ * Validate a context directory declared inside `.dsh/context-continuation.json`.
+ * Rejects POSIX absolute paths, UNC paths, and Windows drive prefixes so a
+ * repository config file cannot redirect records outside the workspace.
+ */
+export function validateWorkspaceContextDir(raw: string): WorkspaceContextDirValidation {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { ok: false, reason: 'empty' }
+  if (CONTROL_OR_QUOTE_RE.test(trimmed)) return { ok: false, reason: 'control-or-quote' }
+  const slashed = trimmed.replaceAll('\\', '/')
+  if (slashed.startsWith('/') || WINDOWS_DRIVE_RE.test(slashed)) {
+    return { ok: false, reason: 'absolute' }
+  }
+  return validateContextDir(raw)
+}
+
+function parseStrictTemplateConfig(raw: unknown): TemplateConfig | undefined {
+  if (!isPlainObject(raw)) return undefined
+  if (raw.mode === 'builtin') return { mode: 'builtin' }
+  if (raw.mode === 'disabled') return { mode: 'disabled' }
+  if (raw.mode === 'custom' && typeof raw.template === 'string' && raw.template.trim() !== '') {
+    return { mode: 'custom', template: raw.template }
+  }
+  return undefined
+}
+
+/** Return true when no workspace-level overrides are set. */
+export function isEmptyWorkspaceContextConfig(cfg: WorkspaceContextConfig): boolean {
+  return cfg.contextDir === undefined
+    && cfg.placeholderByDefault === undefined
+    && cfg.requireTemplate === undefined
+    && cfg.opening === undefined
+}
+
+/**
+ * Tolerantly parse untrusted `.dsh/context-continuation.json` content.
+ * Invalid fields, `prompt`, absolute `contextDir` values, and unknown keys are ignored.
+ */
+export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfig {
+  if (!isPlainObject(raw)) return {}
+  let contextDir: string | undefined
+  if (typeof raw.contextDir === 'string') {
+    const checked = validateWorkspaceContextDir(raw.contextDir)
+    if (checked.ok) contextDir = checked.normalized
+  }
+  const placeholderByDefault = typeof raw.placeholderByDefault === 'boolean' ? raw.placeholderByDefault : undefined
+  const requireTemplate = typeof raw.requireTemplate === 'boolean' ? raw.requireTemplate : undefined
+  const opening = parseStrictTemplateConfig(raw.opening)
+  return {
+    ...(contextDir !== undefined ? { contextDir } : {}),
+    ...(placeholderByDefault !== undefined ? { placeholderByDefault } : {}),
+    ...(requireTemplate !== undefined ? { requireTemplate } : {}),
+    ...(opening !== undefined ? { opening } : {}),
+  }
+}
+
+/**
+ * Strictly validate a patch targeting `.dsh/context-continuation.json`.
+ * Rejects unknown keys (including `prompt`), non-relative `contextDir` values,
+ * and malformed `opening` unions.
+ */
+export function parseWorkspaceContextPatch(
+  raw: unknown,
+): { readonly ok: true; readonly value: WorkspaceContextPatch } | { readonly ok: false; readonly message: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: 'Workspace config patch must be a JSON object.' }
+  }
+  for (const key of Object.keys(raw)) {
+    if (!WORKSPACE_CONFIG_KEYS.has(key)) {
+      return { ok: false, message: `Unsupported workspace config key "${key}".` }
+    }
+  }
+  let contextDir: string | null | undefined
+  if (Object.hasOwn(raw, 'contextDir')) {
+    if (raw.contextDir === null) {
+      contextDir = null
+    } else if (typeof raw.contextDir === 'string') {
+      const checked = validateWorkspaceContextDir(raw.contextDir)
+      if (!checked.ok) {
+        return { ok: false, message: `Invalid workspace "contextDir": ${checked.reason}.` }
+      }
+      contextDir = checked.normalized
+    } else {
+      return { ok: false, message: 'Workspace "contextDir" must be a relative path string or null.' }
+    }
+  }
+  let placeholderByDefault: boolean | null | undefined
+  if (Object.hasOwn(raw, 'placeholderByDefault')) {
+    if (raw.placeholderByDefault === null || typeof raw.placeholderByDefault === 'boolean') {
+      placeholderByDefault = raw.placeholderByDefault
+    } else {
+      return { ok: false, message: 'Workspace "placeholderByDefault" must be a boolean or null.' }
+    }
+  }
+  let requireTemplate: boolean | null | undefined
+  if (Object.hasOwn(raw, 'requireTemplate')) {
+    if (raw.requireTemplate === null || typeof raw.requireTemplate === 'boolean') {
+      requireTemplate = raw.requireTemplate
+    } else {
+      return { ok: false, message: 'Workspace "requireTemplate" must be a boolean or null.' }
+    }
+  }
+  let opening: TemplateConfig | null | undefined
+  if (Object.hasOwn(raw, 'opening')) {
+    if (raw.opening === null) {
+      opening = null
+    } else {
+      const parsedOpening = parseStrictTemplateConfig(raw.opening)
+      if (parsedOpening === undefined) {
+        return { ok: false, message: 'Workspace "opening" must be a valid TemplateConfig union or null.' }
+      }
+      opening = parsedOpening
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      ...(contextDir !== undefined ? { contextDir } : {}),
+      ...(placeholderByDefault !== undefined ? { placeholderByDefault } : {}),
+      ...(requireTemplate !== undefined ? { requireTemplate } : {}),
+      ...(opening !== undefined ? { opening } : {}),
+    },
+  }
+}
+
+/** Merge a validated patch onto a workspace config, returning keys in canonical order. */
+export function applyWorkspaceContextPatch(
+  current: WorkspaceContextConfig,
+  patch: WorkspaceContextPatch,
+): WorkspaceContextConfig {
+  const contextDir = Object.hasOwn(patch, 'contextDir')
+    ? (patch.contextDir ?? undefined)
+    : current.contextDir
+  const placeholderByDefault = Object.hasOwn(patch, 'placeholderByDefault')
+    ? (patch.placeholderByDefault ?? undefined)
+    : current.placeholderByDefault
+  const requireTemplate = Object.hasOwn(patch, 'requireTemplate')
+    ? (patch.requireTemplate ?? undefined)
+    : current.requireTemplate
+  const opening = Object.hasOwn(patch, 'opening')
+    ? (patch.opening ?? undefined)
+    : current.opening
+  return parseWorkspaceContextConfig({
+    ...(contextDir !== undefined ? { contextDir } : {}),
+    ...(placeholderByDefault !== undefined ? { placeholderByDefault } : {}),
+    ...(requireTemplate !== undefined ? { requireTemplate } : {}),
+    ...(opening !== undefined ? { opening } : {}),
+  })
 }
 
 /** Check whether a user override layer explicitly sets `field`. */

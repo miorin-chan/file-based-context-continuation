@@ -7,10 +7,12 @@
 import {
   DEFAULT_CONTEXT_DIR,
   isPlainObject,
+  normalizeTemplateConfig,
   resolvePromptText,
   templateConfigFromOptionalString,
   validateContextDir,
   type TemplateConfig,
+  type WorkspaceContextConfig,
 } from '../core/config.js'
 import {
   ContextContinuationError,
@@ -36,6 +38,7 @@ import {
   type HandoffSource,
   type TaskRecordSummary,
 } from './records.js'
+import { readWorkspaceContextConfig } from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
 export const CONTEXT_RECORDS_ACTIONS = ['list', 'create', 'establish', 'archive', 'audit'] as const
@@ -132,16 +135,50 @@ export interface ContextServiceConfig {
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
+  readonly requireTemplate?: boolean
+  readonly ignoreWorkspaceConfig?: boolean
   readonly prompt?: TemplateConfig
   readonly opening?: TemplateConfig
   readonly locale?: string
   readonly surface?: 'tool' | 'cli'
 }
 
+/** Resolved effective configuration combining overrides, workspace `.dsh/context-continuation.json`, global config, and defaults. */
+export interface EffectiveContextConfig {
+  readonly workspaceConfig: WorkspaceContextConfig
+  readonly contextDir: string
+  readonly placeholderByDefault: boolean
+  readonly requireTemplate: boolean
+  readonly opening: TemplateConfig
+}
+
 type PathOverrides = { readonly rootDir?: string; readonly contextDir?: string }
-type PromptOverrides = { readonly contextDir?: string; readonly placeholderByDefault?: boolean; readonly prompt?: TemplateConfig }
-type RecordsOverrides = PathOverrides & { readonly archiveRootDir?: string; readonly placeholderByDefault?: boolean }
+type PromptOverrides = { readonly rootDir?: string; readonly contextDir?: string; readonly placeholderByDefault?: boolean; readonly prompt?: TemplateConfig }
+type RecordsOverrides = PathOverrides & { readonly archiveRootDir?: string; readonly placeholderByDefault?: boolean; readonly requireTemplate?: boolean }
 type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string }
+
+/** Resolve effective configuration using explicit overrides > `.dsh/context-continuation.json` > global config > defaults. */
+export function resolveEffectiveContextConfig(params: {
+  readonly rootDir: string
+  readonly global?: ContextServiceConfig
+  readonly overrides?: {
+    readonly contextDir?: string
+    readonly placeholderByDefault?: boolean
+    readonly requireTemplate?: boolean
+    readonly opening?: TemplateConfig
+  }
+}): EffectiveContextConfig {
+  const global = params.global ?? {}
+  const overrides = params.overrides ?? {}
+  const workspaceConfig = global.ignoreWorkspaceConfig ? {} : readWorkspaceContextConfig(params.rootDir)
+  return {
+    workspaceConfig,
+    contextDir: overrides.contextDir ?? workspaceConfig.contextDir ?? global.contextDir ?? DEFAULT_CONTEXT_DIR,
+    placeholderByDefault: overrides.placeholderByDefault ?? workspaceConfig.placeholderByDefault ?? (global.placeholderByDefault === true),
+    requireTemplate: overrides.requireTemplate ?? workspaceConfig.requireTemplate ?? (global.requireTemplate === true),
+    opening: normalizeTemplateConfig(overrides.opening ?? workspaceConfig.opening ?? global.opening),
+  }
+}
 
 /** Unified four-operation application interface over Node filesystem primitives. */
 export interface ContextContinuationService {
@@ -447,30 +484,50 @@ export function createContextContinuationService(
   configOrGetter: ContextServiceConfig | (() => ContextServiceConfig) = {},
 ): ContextContinuationService {
   const readConfig = (): ContextServiceConfig => (typeof configOrGetter === 'function' ? configOrGetter() : configOrGetter)
-  const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides) =>
-    resolveContextPaths({
-      rootDir: overrides?.rootDir ?? cfg.rootDir ?? process.cwd(),
-      contextDir: overrides?.contextDir ?? cfg.contextDir ?? DEFAULT_CONTEXT_DIR,
-      archiveRootDir: overrides?.archiveRootDir ?? cfg.archiveRootDir,
-    })
+  const effectiveFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly opening?: TemplateConfig }) => {
+    const rootDir = overrides?.rootDir ?? cfg.rootDir ?? process.cwd()
+    return {
+      rootDir,
+      effective: resolveEffectiveContextConfig({
+        rootDir,
+        global: cfg,
+        overrides: {
+          ...(overrides?.contextDir !== undefined ? { contextDir: overrides.contextDir } : {}),
+          ...(overrides?.placeholderByDefault !== undefined ? { placeholderByDefault: overrides.placeholderByDefault } : {}),
+          ...(overrides?.requireTemplate !== undefined ? { requireTemplate: overrides.requireTemplate } : {}),
+          ...(overrides?.opening !== undefined ? { opening: overrides.opening } : {}),
+        },
+      }),
+    }
+  }
+  const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides) => {
+    const { rootDir, effective } = effectiveFor(cfg, overrides)
+    return {
+      effective,
+      paths: resolveContextPaths({
+        rootDir,
+        contextDir: effective.contextDir,
+        archiveRootDir: overrides?.archiveRootDir ?? cfg.archiveRootDir,
+      }),
+    }
+  }
 
   return {
     getPrompt(overrides) {
       const cfg = readConfig()
-      const rawDir = overrides?.contextDir ?? cfg.contextDir ?? DEFAULT_CONTEXT_DIR
-      const checked = validateContextDir(rawDir)
+      const { effective } = effectiveFor(cfg, overrides)
+      const checked = validateContextDir(effective.contextDir)
       if (!checked.ok) {
-        throw new ContextContinuationError('invalid-input', `Invalid context directory "${rawDir}": ${checked.reason}`)
+        throw new ContextContinuationError('invalid-input', `Invalid context directory "${effective.contextDir}": ${checked.reason}`)
       }
-      const placeholderByDefault = overrides?.placeholderByDefault ?? (cfg.placeholderByDefault === true)
       return {
         ok: true,
         action: 'prompt',
         contextDir: checked.normalized,
-        placeholderByDefault,
+        placeholderByDefault: effective.placeholderByDefault,
         prompt: resolvePromptText({
           contextDir: checked.normalized,
-          placeholderByDefault,
+          placeholderByDefault: effective.placeholderByDefault,
           prompt: overrides?.prompt ?? cfg.prompt,
         }),
       }
@@ -478,7 +535,7 @@ export function createContextContinuationService(
 
     executeRecords(args, overrides) {
       const cfg = readConfig()
-      const paths = pathsFor(cfg, overrides)
+      const { paths, effective } = pathsFor(cfg, overrides)
       const surface = cfg.surface ?? 'tool'
       switch (args.action) {
         case 'list':
@@ -490,8 +547,8 @@ export function createContextContinuationService(
             slug: args.slug,
             title: args.title,
             date: args.date,
-            placeholder: args.placeholder ?? overrides?.placeholderByDefault ?? (cfg.placeholderByDefault === true),
-            requireTemplate: args.requireTemplate,
+            placeholder: args.placeholder ?? effective.placeholderByDefault,
+            requireTemplate: args.requireTemplate ?? effective.requireTemplate,
             templatePath: args.templatePath,
             dryRun: args.dryRun,
           })
@@ -513,7 +570,7 @@ export function createContextContinuationService(
     },
 
     extractLinks(args, overrides) {
-      const paths = pathsFor(readConfig(), overrides)
+      const { paths } = pathsFor(readConfig(), overrides)
       const scope = args.scope ?? 'trailing'
       return {
         ok: true,
@@ -526,12 +583,15 @@ export function createContextContinuationService(
 
     prepareHandoff(args, overrides) {
       const cfg = readConfig()
-      const paths = pathsFor(cfg, overrides)
+      const { paths, effective } = pathsFor(cfg, {
+        ...overrides,
+        ...(args.opening !== undefined ? { opening: args.opening } : {}),
+      } as RecordsOverrides & { readonly opening?: TemplateConfig })
       return {
         ok: true,
         action: 'handoff',
         ...resolveHandoff(paths, args.source, {
-          opening: args.opening ?? cfg.opening,
+          opening: effective.opening,
           locale: args.locale ?? cfg.locale,
         }),
       }

@@ -11,7 +11,11 @@ import {
   parseContextRecordsArgs,
   parseExtractLinksArgs,
   parseHandoffArgs,
+  readWorkspaceContextConfig,
   resolveContextPaths,
+  resolveEffectiveContextConfig,
+  workspaceContextConfigPath,
+  writeWorkspaceContextConfig,
   type ContextErrorCode,
 } from '../dist/node/index.js'
 
@@ -265,4 +269,79 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     assert.equal(parseHandoffArgs({ paths: 'a\nb' }, { allowDelimitedPathsString: true }).ok, true)
     assert.equal(parseHandoffArgs({ task: 'a', openingTemplate: 42 }).ok, false)
   }, 'fbcc-ext-'))
+})
+
+test('workspace config file caches by mtime/size, unlinks when empty, ignores bad fields, and layers precedence', () => {
+  withTemp((root) => {
+    const file = workspaceContextConfigPath(root)
+    assert.deepEqual(readWorkspaceContextConfig(root), {})
+
+    // Malformed JSON degrades silently.
+    mkdirSync(join(root, '.dsh'), { recursive: true })
+    writeFileSync(file, '{not json', 'utf8')
+    assert.deepEqual(readWorkspaceContextConfig(root), {})
+
+    // Rejects invalid writes without modifying file.
+    assertError(() => writeWorkspaceContextConfig(root, { prompt: { mode: 'disabled' } } as never), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { contextDir: '/abs/path' }), 'invalid-input')
+
+    // Valid write creates canonical JSON, updates cache, and layers over global defaults.
+    const written = writeWorkspaceContextConfig(root, {
+      contextDir: './records/',
+      placeholderByDefault: true,
+      requireTemplate: true,
+      opening: { mode: 'custom', template: 'Continue from {{dir}}/' },
+    })
+    assert.deepEqual(written, {
+      contextDir: 'records',
+      placeholderByDefault: true,
+      requireTemplate: true,
+      opening: { mode: 'custom', template: 'Continue from {{dir}}/' },
+    })
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8')) as object), [
+      'contextDir',
+      'placeholderByDefault',
+      'requireTemplate',
+      'opening',
+    ])
+
+    const svc = createContextContinuationService({
+      rootDir: root,
+      contextDir: 'global-dir',
+      placeholderByDefault: false,
+      prompt: { mode: 'custom', template: 'Global prompt for {{dir}}' },
+      opening: { mode: 'disabled' },
+    })
+    const promptRes = svc.getPrompt()
+    assert.equal(promptRes.contextDir, 'records')
+    assert.equal(promptRes.placeholderByDefault, true)
+    assert.ok(promptRes.prompt.includes('Global prompt for records') && promptRes.prompt.includes('.deadbeef'))
+
+    // Workspace requireTemplate blocks create without template; explicit override wins.
+    assertError(() => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-25' }), 'missing-template')
+    const explicit = svc.executeRecords(
+      { action: 'create', slug: 'ok', date: '2026-12-25', requireTemplate: false, placeholder: false },
+      { contextDir: 'override-dir' },
+    )
+    assert.ok(explicit.action === 'create' && explicit.contextDir === 'override-dir' && explicit.placeholderPath === undefined)
+
+    const effective = resolveEffectiveContextConfig({
+      rootDir: root,
+      global: { contextDir: 'global-dir', placeholderByDefault: false },
+      overrides: { contextDir: 'cli-dir' },
+    })
+    assert.equal(effective.contextDir, 'cli-dir')
+    assert.equal(effective.placeholderByDefault, true)
+    assert.equal(effective.requireTemplate, true)
+    assert.deepEqual(effective.opening, { mode: 'custom', template: 'Continue from {{dir}}/' })
+
+    // External hand-edit containing disallowed fields is invalidated and ignored safely.
+    writeFileSync(file, JSON.stringify({ contextDir: '/escape', placeholderByDefault: false, prompt: { mode: 'disabled' } }), 'utf8')
+    assert.deepEqual(readWorkspaceContextConfig(root), { placeholderByDefault: false })
+
+    // Clearing all overrides removes the file cleanly.
+    assert.deepEqual(writeWorkspaceContextConfig(root, {}), {})
+    assert.equal(existsSync(file), false)
+    assert.deepEqual(readWorkspaceContextConfig(root), {})
+  }, 'fbcc-ws-cfg-')
 })

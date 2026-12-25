@@ -70,6 +70,22 @@ test('service, CLI --json, and MCP emit identical structured envelopes for the s
     const mcpHandoff = mcpCall('context_prepare_handoff', { markdown })
     assert.deepEqual(stripSurface(cliHandoff.json, roots.cli), stripSurface(svcHandoff, roots.service))
     assert.deepEqual(stripSurface(mcpHandoff.structuredContent, roots.mcp), stripSurface(svcHandoff, roots.service))
+
+    // Workspace config parity across Service, CLI, and MCP with zero CLI flags / global defaults.
+    for (const root of Object.values(roots)) {
+      mkdirSync(join(root, '.dsh'), { recursive: true })
+      writeFileSync(join(root, '.dsh', 'context-continuation.json'), JSON.stringify({
+        contextDir: 'ws-records',
+        placeholderByDefault: true,
+        opening: { mode: 'custom', template: 'Workspace {{dir}}/' },
+      }), 'utf8')
+    }
+    const wsSvc = createContextContinuationService({ rootDir: roots.service })
+    const wsMcp = createMcpServer({ rootDir: roots.mcp })
+    const wsSvcPrompt = wsSvc.getPrompt()
+    assert.deepEqual((await cliJson(['prompt'], roots.cli)).json, wsSvcPrompt)
+    const wsMcpPrompt = wsMcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'context-continuation-instructions' } })!
+    assert.equal((wsMcpPrompt.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text, wsSvcPrompt.prompt)
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

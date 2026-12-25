@@ -50,15 +50,26 @@ interface JsonRpcResponse {
   readonly error?: { readonly code: number; readonly message: string }
 }
 
+/** Explicit overrides that take precedence over `.dsh/context-continuation.json`. */
+export interface McpOverrideOptions {
+  readonly contextDir?: string
+  readonly archiveRootDir?: string
+  readonly placeholderByDefault?: boolean
+  readonly requireTemplate?: boolean
+  readonly opening?: TemplateConfig
+}
+
 /** Server construction options shared by {@link createMcpServer} and {@link attachMcpStreams}. */
 export interface McpServerOptions {
   readonly rootDir?: string
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
+  readonly requireTemplate?: boolean
   readonly prompt?: TemplateConfig
   readonly opening?: TemplateConfig
   readonly locale?: string
+  readonly defaultOverrides?: McpOverrideOptions
 }
 
 /** Pure MCP JSON-RPC dispatcher returned by {@link createMcpServer}. */
@@ -175,23 +186,36 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   })
 
   function callTool(name: string, args: Record<string, unknown>) {
-    const contextDir = checkedOptionalString(args, 'contextDir')
+    const contextDir = checkedOptionalString(args, 'contextDir') ?? options.defaultOverrides?.contextDir
+    const baseOverrides = {
+      ...(contextDir !== undefined ? { contextDir } : {}),
+      ...(options.defaultOverrides?.placeholderByDefault !== undefined
+        ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault }
+        : {}),
+      ...(options.defaultOverrides?.requireTemplate !== undefined
+        ? { requireTemplate: options.defaultOverrides.requireTemplate }
+        : {}),
+    }
     switch (name) {
       case 'context_records': {
-        const archiveRootDir = checkedOptionalString(args, 'archiveRootDir')
+        const archiveRootDir = checkedOptionalString(args, 'archiveRootDir') ?? options.defaultOverrides?.archiveRootDir
         const parsed = parseContextRecordsArgs(args)
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(service.executeRecords(parsed.value, { contextDir, archiveRootDir }))
+        return toolSuccess(service.executeRecords(parsed.value, { ...baseOverrides, archiveRootDir }))
       }
       case 'context_extract_links': {
         const parsed = parseExtractLinksArgs(args)
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(service.extractLinks(parsed.value, { contextDir }))
+        return toolSuccess(service.extractLinks(parsed.value, baseOverrides))
       }
       case 'context_prepare_handoff': {
         const parsed = parseHandoffArgs(args)
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(service.prepareHandoff(parsed.value, { contextDir }))
+        const opening = parsed.value.opening ?? options.defaultOverrides?.opening
+        return toolSuccess(service.prepareHandoff(
+          { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
+          baseOverrides,
+        ))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)
@@ -199,13 +223,19 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   }
 
   function getPrompt(name: string, args: Record<string, unknown>) {
-    const contextDir = checkedOptionalString(args, 'contextDir')
+    const contextDir = checkedOptionalString(args, 'contextDir') ?? options.defaultOverrides?.contextDir
     if (name === 'context-continuation-instructions') {
       const promptTemplate = checkedOptionalString(args, 'promptTemplate')
       const prompt = promptTemplate !== undefined
         ? templateConfigFromOptionalString(promptTemplate)
         : undefined
-      const result = service.getPrompt({ contextDir, prompt })
+      const result = service.getPrompt({
+        ...(contextDir !== undefined ? { contextDir } : {}),
+        ...(options.defaultOverrides?.placeholderByDefault !== undefined
+          ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault }
+          : {}),
+        ...(prompt !== undefined ? { prompt } : {}),
+      })
       return {
         description: 'File-based context continuation guidance',
         messages: [{ role: 'user', content: { type: 'text', text: result.prompt } }],
@@ -214,7 +244,11 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     if (name === 'continue-from-context') {
       const parsed = parseHandoffArgs(args, { allowDelimitedPathsString: true })
       if (!parsed.ok) throw new RpcError(-32602, parsed.message)
-      const result = service.prepareHandoff(parsed.value, { contextDir })
+      const opening = parsed.value.opening ?? options.defaultOverrides?.opening
+      const result = service.prepareHandoff(
+        { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
+        contextDir !== undefined ? { contextDir } : undefined,
+      )
       return {
         description: 'Context path mentions and opening prompt for a fresh session',
         messages: [{

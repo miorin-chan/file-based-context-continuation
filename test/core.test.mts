@@ -32,6 +32,11 @@ import {
   validateContextDir,
   validateRecordDate,
   validateRecordSlug,
+  validateWorkspaceContextDir,
+  applyWorkspaceContextPatch,
+  isEmptyWorkspaceContextConfig,
+  parseWorkspaceContextConfig,
+  parseWorkspaceContextPatch,
 } from '../dist/core/index.js'
 
 test('validateContextDir accepts valid paths, rejects invalid ones, and normalizeContextDir falls back', () => {
@@ -255,4 +260,53 @@ test('pure lifecycle rules: naming, template rendering, promotion, and placehold
   assert.equal(toContextContinuationError(new Error('boom'), 'not-found').code, 'not-found')
   const domain = new ContextContinuationError('outside-context', 'nope')
   assert.equal(toContextContinuationError(domain, 'not-found'), domain)
+})
+
+test('workspace config validation rejects absolute paths and prompt injection, and merges canonically', () => {
+  assert.deepEqual(validateWorkspaceContextDir('./docs/notes/'), { ok: true, normalized: 'docs/notes' })
+  for (const [input, reason] of [
+    ['/abs/tasks', 'absolute'],
+    ['\\win\\tasks', 'absolute'],
+    ['C:/work/tasks', 'absolute'],
+    ['../escape', 'traversal'],
+    ['', 'empty'],
+    ['.', 'root'],
+    ['tasks/"q"', 'control-or-quote'],
+  ] as const) {
+    assert.deepEqual(validateWorkspaceContextDir(input), { ok: false, reason }, input)
+  }
+
+  assert.deepEqual(parseWorkspaceContextConfig('bad'), {})
+  assert.deepEqual(parseWorkspaceContextConfig({
+    contextDir: '/abs/evil',
+    placeholderByDefault: true,
+    requireTemplate: 'yes',
+    prompt: { mode: 'custom', template: 'injected' },
+    opening: { mode: 'custom', template: 'Read {{dir}}' },
+    extra: 1,
+  }), {
+    placeholderByDefault: true,
+    opening: { mode: 'custom', template: 'Read {{dir}}' },
+  })
+  assert.equal(isEmptyWorkspaceContextConfig({}), true)
+  assert.equal(isEmptyWorkspaceContextConfig({ requireTemplate: false }), false)
+
+  assert.equal(parseWorkspaceContextPatch({ prompt: { mode: 'disabled' } }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ contextDir: '/abs' }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ opening: { mode: 'custom', template: '   ' } }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ placeholderByDefault: 'true' }).ok, false)
+  const validPatch = parseWorkspaceContextPatch({
+    opening: { mode: 'disabled' },
+    requireTemplate: true,
+    contextDir: './records/',
+  })
+  assert.ok(validPatch.ok)
+  const merged = applyWorkspaceContextPatch({ placeholderByDefault: true }, validPatch.value)
+  assert.deepEqual(Object.keys(merged), ['contextDir', 'placeholderByDefault', 'requireTemplate', 'opening'])
+  assert.deepEqual(applyWorkspaceContextPatch(merged, {
+    contextDir: null,
+    placeholderByDefault: null,
+    requireTemplate: null,
+    opening: null,
+  }), {})
 })

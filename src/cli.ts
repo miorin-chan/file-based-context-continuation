@@ -9,7 +9,6 @@ import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
-  DEFAULT_CONTEXT_DIR,
   templateConfigFromOptionalString,
 } from './core/config.js'
 import { ContextContinuationError } from './core/errors.js'
@@ -169,24 +168,29 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   }
 
   const rootDir = resolve(baseCwd, asString(values.cwd) ?? '.')
-  const contextDir = asString(values.dir) ?? DEFAULT_CONTEXT_DIR
+  const explicitDir = asString(values.dir)
   const archiveRootDir = asString(values['archive-dir'])
-  const defaultPlaceholder = Boolean(values['placeholder-by-default'])
-    || /^(?:1|true)$/i.test(process.env.FBCC_PLACEHOLDER_BY_DEFAULT ?? '')
+  const envPlaceholder = process.env.FBCC_PLACEHOLDER_BY_DEFAULT
+  const explicitPlaceholderDefault = values['placeholder-by-default']
+    ? true
+    : (envPlaceholder !== undefined && envPlaceholder.trim() !== ''
+      ? /^(?:1|true)$/i.test(envPlaceholder)
+      : undefined)
   const prompt = values.prompt !== undefined ? templateConfigFromOptionalString(asString(values.prompt)) : undefined
   const opening = values.opening !== undefined ? templateConfigFromOptionalString(asString(values.opening)) : undefined
   const locale = asString(values.locale)
   const asJson = Boolean(values.json)
   const scope = values.all ? 'all' : 'trailing'
   const paths = Array.isArray(values.path) ? values.path.filter((p): p is string => typeof p === 'string') : undefined
+  const cliOverrides = {
+    ...(explicitDir !== undefined ? { contextDir: explicitDir } : {}),
+    ...(explicitPlaceholderDefault !== undefined ? { placeholderByDefault: explicitPlaceholderDefault } : {}),
+  }
 
   const service = createContextContinuationService({
     rootDir,
-    contextDir,
-    archiveRootDir,
-    placeholderByDefault: defaultPlaceholder,
+    ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
-    ...(opening !== undefined ? { opening } : {}),
     ...(locale !== undefined ? { locale } : {}),
     surface: 'cli',
   })
@@ -194,14 +198,14 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   try {
     switch (command) {
       case 'prompt':
-        return emitCliResult(service.getPrompt(), asJson, stdout, stderr)
+        return emitCliResult(service.getPrompt(cliOverrides), asJson, stdout, stderr)
 
       case 'extract': {
         const markdown = values.stdin || positionals.length === 0
           ? await readStreamText(stdin)
           : readFileSync(resolve(rootDir, positionals[0]!), 'utf8')
         return emitCliResult(
-          service.extractLinks({ markdown, scope, verifyOnDisk: !values['no-verify'] }),
+          service.extractLinks({ markdown, scope, verifyOnDisk: !values['no-verify'] }, cliOverrides),
           asJson,
           stdout,
           stderr,
@@ -218,7 +222,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           positionals,
           scope,
         })
-        return emitCliResult(service.prepareHandoff({ source }), asJson, stdout, stderr)
+        return emitCliResult(
+          service.prepareHandoff({ source, ...(opening !== undefined ? { opening } : {}) }, cliOverrides),
+          asJson,
+          stdout,
+          stderr,
+        )
       }
 
       case 'create': {
@@ -232,10 +241,10 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
             title: asString(values.title),
             date: asString(values.date),
             placeholder: values['no-placeholder'] ? false : (values.placeholder ? true : undefined),
-            requireTemplate: Boolean(values['require-template']),
+            requireTemplate: values['require-template'] ? true : undefined,
             templatePath: asString(values.template),
             dryRun: Boolean(values['dry-run']),
-          }),
+          }, cliOverrides),
           asJson,
           stdout,
           stderr,
@@ -247,7 +256,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc establish <task> [--dry-run]')
         }
         return emitCliResult(
-          service.executeRecords({ action: 'establish', task: positionals[0]!, dryRun: Boolean(values['dry-run']) }),
+          service.executeRecords({ action: 'establish', task: positionals[0]!, dryRun: Boolean(values['dry-run']) }, cliOverrides),
           asJson,
           stdout,
           stderr,
@@ -255,7 +264,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'list':
-        return emitCliResult(service.executeRecords({ action: 'list' }), asJson, stdout, stderr)
+        return emitCliResult(service.executeRecords({ action: 'list' }, cliOverrides), asJson, stdout, stderr)
 
       case 'archive': {
         if (values.audit) {
@@ -268,7 +277,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           ) {
             throw new ContextContinuationError('invalid-input', '--audit cannot be combined with task arguments or archive mutation flags.')
           }
-          return emitCliResult(service.executeRecords({ action: 'audit' }), asJson, stdout, stderr)
+          return emitCliResult(service.executeRecords({ action: 'audit' }, cliOverrides), asJson, stdout, stderr)
         }
         if (positionals.length !== 1) {
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
@@ -280,7 +289,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
             dropScratch: Boolean(values['drop-scratch']),
             forcePlaceholder: Boolean(values['force-placeholder'] || values['longer-than-usual-deadbeef']),
             dryRun: Boolean(values['dry-run']),
-          }),
+          }, cliOverrides),
           asJson,
           stdout,
           stderr,
@@ -288,17 +297,19 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'audit':
-        return emitCliResult(service.executeRecords({ action: 'audit' }), asJson, stdout, stderr)
+        return emitCliResult(service.executeRecords({ action: 'audit' }, cliOverrides), asJson, stdout, stderr)
 
       case 'mcp':
         await attachMcpStreams(stdin, stdout, {
           rootDir,
-          contextDir,
-          archiveRootDir,
-          placeholderByDefault: defaultPlaceholder,
+          ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
           ...(prompt !== undefined ? { prompt } : {}),
-          ...(opening !== undefined ? { opening } : {}),
           ...(locale !== undefined ? { locale } : {}),
+          defaultOverrides: {
+            ...cliOverrides,
+            ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
+            ...(opening !== undefined ? { opening } : {}),
+          },
         })
         return 0
 

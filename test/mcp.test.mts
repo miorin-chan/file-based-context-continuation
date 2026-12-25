@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -92,6 +92,51 @@ test('spawned `fbcc mcp` exposes unified tools and structured errors over newlin
     )
     assert.equal(lines[1]!.result.isError, true)
     assert.equal((lines[1]!.result.structuredContent as { code: string }).code, 'not-found')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('spawned `fbcc mcp` honors .dsh/context-continuation.json unless overridden by CLI flags', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-ws-'))
+  try {
+    mkdirSync(join(root, '.dsh'), { recursive: true })
+    writeFileSync(join(root, '.dsh', 'context-continuation.json'), JSON.stringify({
+      contextDir: 'records',
+      placeholderByDefault: true,
+      opening: { mode: 'custom', template: 'Pick up {{dir}}/' },
+    }), 'utf8')
+
+    const run = async (extraArgs: string[]) => {
+      const child = spawn(process.execPath, [CLI_BIN, 'mcp', '--cwd', root, ...extraArgs], { stdio: ['pipe', 'pipe', 'pipe'] })
+      let stdout = ''
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', chunk => { stdout += chunk })
+      for (const msg of [
+        { jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'context-continuation-instructions' } },
+        { jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { paths: 'records/2026-12-25-demo' } } },
+      ]) child.stdin.write(`${JSON.stringify(msg)}\n`)
+      child.stdin.end()
+      assert.equal(await new Promise<number | null>(resolveExit => child.once('exit', resolveExit)), 0)
+      return stdout.trim().split('\n').map(line => JSON.parse(line) as { result?: { messages: { content: { text: string } }[] }; error?: { code: number } })
+    }
+
+    const fromWs = await run([])
+    assert.ok(fromWs[0]!.result!.messages[0]!.content.text.includes('records/') && fromWs[0]!.result!.messages[0]!.content.text.includes('.deadbeef'))
+    assert.ok(fromWs[1]!.result!.messages[0]!.content.text.endsWith('Pick up records/'))
+
+    const fromFlag = await run(['--dir', 'override-dir', '--opening', 'CLI {{dir}}/'])
+    assert.ok(fromFlag[0]!.result!.messages[0]!.content.text.includes('override-dir/'))
+    assert.equal(fromFlag[1]!.error?.code, -32603)
+    const child = spawn(process.execPath, [CLI_BIN, 'mcp', '--cwd', root, '--dir', 'override-dir', '--opening', 'CLI {{dir}}/'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    let out = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => { out += chunk })
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { paths: 'override-dir/2026-12-25-demo' } } })}\n`)
+    child.stdin.end()
+    assert.equal(await new Promise<number | null>(resolveExit => child.once('exit', resolveExit)), 0)
+    const reply = JSON.parse(out.trim()) as { result: { messages: { content: { text: string } }[] } }
+    assert.ok(reply.result.messages[0]!.content.text.endsWith('CLI override-dir/'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

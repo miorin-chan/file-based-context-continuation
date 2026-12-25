@@ -61,3 +61,48 @@ test('runCli wires flags, stdout/stderr routing, exit codes, and guards', async 
 test('dist/cli.js runs directly as a Node executable', () => {
   assert.ok(execFileSync(process.execPath, [CLI_BIN, 'prompt', '--dir', 'tasks'], { encoding: 'utf8' }).includes('File-based context continuation (`tasks/`)'))
 })
+
+test('runCli applies .dsh/context-continuation.json defaults and lets explicit flags override them', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-cli-ws-'))
+  try {
+    mkdirSync(join(root, '.dsh'), { recursive: true })
+    writeFileSync(join(root, '.dsh', 'context-continuation.json'), JSON.stringify({
+      contextDir: 'ws-notes',
+      placeholderByDefault: true,
+      requireTemplate: true,
+      opening: { mode: 'custom', template: 'Resume {{dir}}/' },
+    }), 'utf8')
+
+    const promptWs = await invoke(['prompt', '--json'], root)
+    const promptJson = JSON.parse(promptWs.out) as { contextDir: string; placeholderByDefault: boolean; prompt: string }
+    assert.equal(promptJson.contextDir, 'ws-notes')
+    assert.equal(promptJson.placeholderByDefault, true)
+    assert.ok(promptJson.prompt.includes('ws-notes/') && promptJson.prompt.includes('.deadbeef'))
+
+    // requireTemplate from workspace config rejects create without _template/README.md.
+    const blocked = await invoke(['create', 'missing-tpl', '--date', '2026-12-25'], root)
+    assert.ok(blocked.code === 1 && blocked.err.includes('Task template is missing'))
+
+    mkdirSync(join(root, 'ws-notes', '_template'), { recursive: true })
+    writeFileSync(join(root, 'ws-notes', '_template', 'README.md'), '# {{title}}\n- Status: {{status}}\n', 'utf8')
+    const created = await invoke(['create', 'ws-item', '--date', '2026-12-25', '--json'], root)
+    assert.equal(created.code, 0)
+    assert.equal((JSON.parse(created.out) as { placeholderPath?: string }).placeholderPath, 'ws-notes/2026-12-25-ws-item/.deadbeef')
+
+    const handoffWs = await invoke(['handoff', '--task', 'ws-item', '--json'], root)
+    assert.equal((JSON.parse(handoffWs.out) as { openingText: string }).openingText, 'Resume ws-notes/')
+
+    // Explicit flags override workspace config while unspecified requireTemplate remains inherited.
+    const overrideBlocked = await invoke(['create', 'flag-win', '--dir', 'alt', '--no-placeholder', '--date', '2026-12-25', '--json'], root)
+    assert.ok(overrideBlocked.code === 1 && overrideBlocked.err.includes('Task template is missing'))
+    mkdirSync(join(root, 'alt', '_template'), { recursive: true })
+    writeFileSync(join(root, 'alt', '_template', 'README.md'), '# {{title}}\n- Status: {{status}}\n', 'utf8')
+    const override = await invoke(['create', 'flag-win', '--dir', 'alt', '--no-placeholder', '--date', '2026-12-25', '--json'], root)
+    assert.equal(override.code, 0)
+    const overrideJson = JSON.parse(override.out) as { contextDir: string; placeholderPath?: string }
+    assert.equal(overrideJson.contextDir, 'alt')
+    assert.equal(overrideJson.placeholderPath, undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
