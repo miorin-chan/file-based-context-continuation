@@ -10,32 +10,36 @@
 ## 子路径导出
 
 - `@miorin/file-based-context-continuation` / `./core`：
-  零 Node/DOM/React 依赖的类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、目录校验、
+  零 Node/DOM/React 依赖的类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、
+  领域错误 `ContextContinuationError` / `ContextErrorCode`（含 `httpStatusForContextErrorCode`）、目录校验、
   点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
   默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
-- `./node`：`resolveContextPaths`、`isPathWithinRoots`、`createTaskRecord`、`establishTaskRecord`、
-  `listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`（单次批扫描并识别 `.gitignore` 目录）、
-  `findTaskReferences`、仅返回路径的 `resolveHandoffTarget`，
-  以及三端复用的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs` / `executeContextRecords`。
+- `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` /
+  `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态 `formatContextResult`、
+  共享 Schema 与解析器（`parseContextRecordsArgs`、`parseExtractLinksArgs`、`parseHandoffArgs`）、
+  带磁盘核验的 `extractNodeContextTargets` 与仅返回路径的 `resolveHandoffTarget`，以及底层记录生命周期原语。
 - `./mcp`：`createMcpServer`、`attachMcpStreams`、`runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
 - `./cli` / `fbcc`：命令行与 MCP 启动入口。
 
 ## CLI 速览
 
 ```sh
-fbcc prompt --dir tasks
+fbcc prompt --dir tasks --prompt "请把记录写在 {{dir}}/"
 fbcc create auth-flow --title "登录流程排查" --dir tasks --placeholder
 fbcc establish auth-flow --dir tasks
 fbcc list --dir tasks
 fbcc extract reply.md --dir tasks --json
-fbcc extract reply.md --dir tasks --all --json
-fbcc handoff auth-flow --dir tasks --locale zh
+fbcc extract reply.md --dir tasks --all --no-verify --json
+fbcc handoff --task auth-flow --dir tasks --locale zh
+fbcc handoff --path tasks/2026-12-24-auth-flow --dir tasks --locale zh --json
 fbcc audit --dir tasks
 fbcc archive 2026-12-24-auth-flow --dir tasks --drop-scratch
 fbcc mcp --dir tasks --locale zh
 ```
 
-常用参数：`--dir <dir>`、`--archive-dir <dir>`、`--cwd <dir>`、`--placeholder-by-default`、`--json`、`--dry-run`。
+常用参数：`--dir <dir>`、`--archive-dir <dir>`、`--cwd <dir>`、`--placeholder-by-default`、
+`--prompt <template>`、`--opening <template>`、`--json`、`--dry-run`。
+提取与交接参数：`--all`、`--no-verify`（纯语法 `extract`）、`--task <task>`、`--path <path>...`、`--stdin`。
 创建参数：`--require-template`、`--template <path>`、`--placeholder`、
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
 归档参数：`--drop-scratch`、`--force-placeholder` / `--longer-than-usual-deadbeef`、`--audit`。
@@ -60,8 +64,8 @@ fbcc mcp --dir tasks --locale zh
 
 - **Tools**：`context_records`（`list` / `create` / `establish` / `archive` / `audit`）、
   `context_extract_links`、`context_prepare_handoff`。
-- **Prompts**：`context-continuation-instructions`、
-  `continue-from-context`（仅返回 `@path` / `@folder/` 路径与开头提示）。
+- **Prompts**：`context-continuation-instructions`（可选 `contextDir`、`promptTemplate`）、
+  `continue-from-context`（支持 `task`、`markdown` 或换行分隔的 `paths`，仅返回 `@path` / `@folder/` 路径与开头提示）。
 
 ## 开发与检查
 

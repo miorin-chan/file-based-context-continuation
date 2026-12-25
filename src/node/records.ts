@@ -27,6 +27,11 @@ import {
   validateContextDir,
   type TemplateConfig,
 } from '../core/config.js'
+import {
+  ContextContinuationError,
+  isContextContinuationError,
+  type ContextErrorCode,
+} from '../core/errors.js'
 import { composeHandoffPayload, type HandoffPayload } from '../core/handoff.js'
 import {
   DEADBEEF_ARCHIVE_DIR,
@@ -57,6 +62,7 @@ import {
   parseMarkdownPathTarget,
   scanMarkdownLinkDestinations,
   type ExtractLinksScope,
+  type MatchedContextTarget,
 } from '../core/links.js'
 
 export {
@@ -234,6 +240,7 @@ export type ParsedContextRecordsArgs =
     readonly date?: string
     readonly placeholder?: boolean
     readonly requireTemplate?: boolean
+    readonly templatePath?: string
     readonly dryRun?: boolean
   }
   | { readonly action: 'establish'; readonly task: string; readonly dryRun?: boolean }
@@ -310,7 +317,7 @@ export function nextStepForPlaceholderCreate(
   placeholderPath = '.deadbeef',
 ): string {
   if (surface === 'cli') {
-    return `keep ${placeholderPath} while exploring; run \`fbcc establish ${target}\` once confirmed, or \`fbcc archive ${target}\` to route into deadbeef/`
+    return `Keep ${placeholderPath} while exploring; run \`fbcc establish ${target}\` once confirmed, or \`fbcc archive ${target}\` to route into deadbeef/`
   }
   return `Keep .deadbeef while exploring; call context_records {"action":"establish","task":${JSON.stringify(target)}} once active work is confirmed, or {"action":"archive","task":${JSON.stringify(target)}} to route an unestablished placeholder into deadbeef/.`
 }
@@ -318,23 +325,24 @@ export function nextStepForPlaceholderCreate(
 function readOptionalStringArg(obj: Record<string, unknown>, key: string): string | undefined {
   const value = obj[key]
   if (value === undefined) return undefined
-  if (typeof value !== 'string') throw new Error(`"${key}" must be a string.`)
+  if (typeof value !== 'string') throw new ContextContinuationError('invalid-input', `"${key}" must be a string.`)
   return value
 }
 
 function readOptionalBooleanArg(obj: Record<string, unknown>, key: string): boolean | undefined {
   const value = obj[key]
   if (value === undefined) return undefined
-  if (typeof value !== 'boolean') throw new Error(`"${key}" must be a boolean.`)
+  if (typeof value !== 'boolean') throw new ContextContinuationError('invalid-input', `"${key}" must be a boolean.`)
   return value
 }
 
 /** Validate and narrow untrusted `context_records` arguments into {@link ParsedContextRecordsArgs}. */
 export function parseContextRecordsArgs(
   raw: unknown,
-): { readonly ok: true; readonly value: ParsedContextRecordsArgs } | { readonly ok: false; readonly message: string } {
+  options?: { readonly allowTemplatePath?: boolean },
+): { readonly ok: true; readonly value: ParsedContextRecordsArgs } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string } {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ok: false, message: 'Arguments must be an object.' }
+    return { ok: false, code: 'invalid-input', message: 'Arguments must be an object.' }
   }
   const obj = raw as Record<string, unknown>
   try {
@@ -344,7 +352,11 @@ export function parseContextRecordsArgs(
         return { ok: true, value: { action: obj.action } }
       case 'create': {
         const slug = readOptionalStringArg(obj, 'slug')?.trim()
-        if (!slug) return { ok: false, message: 'create requires a non-empty "slug".' }
+        if (!slug) return { ok: false, code: 'invalid-input', message: 'create requires a non-empty "slug".' }
+        const templatePath = readOptionalStringArg(obj, 'templatePath')
+        if (templatePath !== undefined && options?.allowTemplatePath !== true) {
+          return { ok: false, code: 'invalid-input', message: '"templatePath" is not allowed in this context.' }
+        }
         return {
           ok: true,
           value: {
@@ -354,13 +366,14 @@ export function parseContextRecordsArgs(
             date: readOptionalStringArg(obj, 'date'),
             placeholder: readOptionalBooleanArg(obj, 'placeholder'),
             requireTemplate: readOptionalBooleanArg(obj, 'requireTemplate'),
+            templatePath,
             dryRun: readOptionalBooleanArg(obj, 'dryRun'),
           },
         }
       }
       case 'establish': {
         const task = readOptionalStringArg(obj, 'task')?.trim()
-        if (!task) return { ok: false, message: 'establish requires a non-empty "task".' }
+        if (!task) return { ok: false, code: 'invalid-input', message: 'establish requires a non-empty "task".' }
         return {
           ok: true,
           value: { action: 'establish', task, dryRun: readOptionalBooleanArg(obj, 'dryRun') },
@@ -368,23 +381,32 @@ export function parseContextRecordsArgs(
       }
       case 'archive': {
         const task = readOptionalStringArg(obj, 'task')?.trim()
-        if (!task) return { ok: false, message: 'archive requires a non-empty "task".' }
+        if (!task) return { ok: false, code: 'invalid-input', message: 'archive requires a non-empty "task".' }
+        const forcePlaceholderArg = readOptionalBooleanArg(obj, 'forcePlaceholder')
+        const longerArg = readOptionalBooleanArg(obj, 'longerThanUsualDeadbeef')
+        const forcePlaceholder = forcePlaceholderArg === true || longerArg === true
+          ? true
+          : (forcePlaceholderArg === false || longerArg === false ? false : undefined)
         return {
           ok: true,
           value: {
             action: 'archive',
             task,
             dropScratch: readOptionalBooleanArg(obj, 'dropScratch'),
-            forcePlaceholder: readOptionalBooleanArg(obj, 'forcePlaceholder'),
+            forcePlaceholder,
             dryRun: readOptionalBooleanArg(obj, 'dryRun'),
           },
         }
       }
       default:
-        return { ok: false, message: 'action must be "list", "create", "establish", "archive", or "audit".' }
+        return { ok: false, code: 'invalid-input', message: 'action must be "list", "create", "establish", "archive", or "audit".' }
     }
   } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    return {
+      ok: false,
+      code: isContextContinuationError(error) ? error.code : 'invalid-input',
+      message: error instanceof Error ? error.message : String(error),
+    }
   }
 }
 
@@ -396,9 +418,11 @@ export function executeContextRecords(
     readonly contextDir: string
     readonly archiveRootDir?: string
     readonly placeholderByDefault?: boolean
+    readonly surface?: 'tool' | 'cli'
   },
 ): ContextRecordsExecutionResult {
   const { rootDir, contextDir, archiveRootDir } = options
+  const surface = options.surface ?? 'tool'
   switch (args.action) {
     case 'list':
       return { ok: true, action: 'list', contextDir, records: listTaskRecords({ rootDir, contextDir }) }
@@ -414,15 +438,17 @@ export function executeContextRecords(
         date: args.date,
         placeholder: args.placeholder ?? (options.placeholderByDefault === true),
         requireTemplate: args.requireTemplate,
+        templatePath: args.templatePath,
         dryRun: args.dryRun,
       })
+      const target = surface === 'cli' ? created.taskDir : created.name
       return {
         ok: true,
         action: 'create',
         contextDir,
         ...created,
         ...(created.placeholderPath !== undefined
-          ? { nextStep: nextStepForPlaceholderCreate(created.name, 'tool', created.placeholderPath) }
+          ? { nextStep: nextStepForPlaceholderCreate(target, surface, created.placeholderPath) }
           : {}),
       }
     }
@@ -502,7 +528,7 @@ export function resolveContextPaths(options: {
   const rawDir = options.contextDir ?? DEFAULT_CONTEXT_DIR
   const checked = validateContextDir(rawDir)
   if (!checked.ok) {
-    throw new Error(`Invalid context directory "${rawDir}": ${checked.reason}`)
+    throw new ContextContinuationError('invalid-input', `Invalid context directory "${rawDir}": ${checked.reason}`)
   }
   const normalized = checked.normalized
   const contextDirAbs = isAbsoluteAny(normalized) ? resolve(normalized) : resolve(rootDir, normalized)
@@ -521,7 +547,7 @@ export function resolveContextPaths(options: {
   if (options.archiveRootDir !== undefined) {
     const checkedArchive = validateContextDir(options.archiveRootDir)
     if (!checkedArchive.ok) {
-      throw new Error(`Invalid archive directory "${options.archiveRootDir}": ${checkedArchive.reason}`)
+      throw new ContextContinuationError('invalid-input', `Invalid archive directory "${options.archiveRootDir}": ${checkedArchive.reason}`)
     }
     const archiveRootAbs = isAbsoluteAny(checkedArchive.normalized)
       ? resolve(checkedArchive.normalized)
@@ -598,12 +624,12 @@ export function createTaskRecord(options: CreateTaskOptions): CreateTaskResult {
   const templateAbs = explicitTemplate ?? resolve(paths.contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
   const hasTemplate = existsSync(templateAbs) && statSync(templateAbs).isFile()
   if ((options.requireTemplate || explicitTemplate !== undefined) && !hasTemplate) {
-    throw new Error(`Task template is missing: ${displayPath(paths, templateAbs)}`)
+    throw new ContextContinuationError('missing-template', `Task template is missing: ${displayPath(paths, templateAbs)}`)
   }
 
   const absTaskDir = resolve(paths.contextDirAbs, name)
   if (existsSync(absTaskDir)) {
-    throw new Error(`Task directory already exists: ${displayPath(paths, absTaskDir)}. Reuse it or choose another slug.`)
+    throw new ContextContinuationError('already-exists', `Task directory already exists: ${displayPath(paths, absTaskDir)}. Reuse it or choose another slug.`)
   }
 
   for (const absArchiveDir of [
@@ -611,7 +637,8 @@ export function createTaskRecord(options: CreateTaskOptions): CreateTaskResult {
     resolve(paths.archiveBaseAbs, DEADBEEF_ARCHIVE_DIR, name),
   ]) {
     if (existsSync(absArchiveDir)) {
-      throw new Error(
+      throw new ContextContinuationError(
+        'already-exists',
         `Archived task already exists at ${displayPath(paths, absArchiveDir)}. Choose another slug or date.`,
       )
     }
@@ -737,7 +764,7 @@ function resolveTaskDirInput(
   taskInput: string,
 ): { readonly name: string; readonly year: string; readonly absDir: string } {
   const trimmed = taskInput.trim()
-  if (trimmed === '') throw new Error('Task identifier cannot be empty.')
+  if (trimmed === '') throw new ContextContinuationError('invalid-input', 'Task identifier cannot be empty.')
 
   const isExplicitPath = isAbsoluteAny(trimmed)
     || trimmed.includes('/')
@@ -747,14 +774,14 @@ function resolveTaskDirInput(
 
   if (!isExplicitPath) {
     if (RESERVED_RECORD_DIRS.has(trimmed)) {
-      throw new Error(`Cannot archive reserved directory: ${paths.contextRef}/${trimmed}`)
+      throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${trimmed}`)
     }
     const parsed = parseRecordName(trimmed)
     if (parsed !== undefined) {
       return { name: parsed.name, year: parsed.year, absDir: resolve(paths.contextDirAbs, parsed.name) }
     }
     if (/^\d{4}-\d{2}-\d{2}-/.test(trimmed)) {
-      throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case>: ${trimmed}`)
+      throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${trimmed}`)
     }
     if (SLUG_TOKEN_PATTERN.test(trimmed)) {
       const activeMatches = readSortedDir(paths.contextDirAbs)
@@ -766,14 +793,18 @@ function resolveTaskDirInput(
         return { name: hit.name, year: hit.year, absDir: resolve(paths.contextDirAbs, hit.name) }
       }
       if (activeMatches.length > 1) {
-        throw new Error(`Ambiguous task slug "${trimmed}": matches ${activeMatches.map(item => item.name).join(', ')}`)
+        throw new ContextContinuationError('invalid-input', `Ambiguous task slug "${trimmed}": matches ${activeMatches.map(item => item.name).join(', ')}`)
       }
       const archivedMatches = listArchivedBySlug(paths, trimmed)
       if (archivedMatches.length === 1) {
-        throw new Error(`Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (already archived at ${archivedMatches[0]})`)
+        throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (already archived at ${archivedMatches[0]})`)
       }
+      if (archivedMatches.length > 1) {
+        throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (archived at: ${archivedMatches.join(', ')})`)
+      }
+      throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}"`)
     }
-    throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case> or an active slug: ${trimmed}`)
+    throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case> or an active slug: ${trimmed}`)
   }
 
   const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
@@ -784,14 +815,14 @@ function resolveTaskDirInput(
   const useLexical = lexicalRel !== '' && !lexicalRel.startsWith('..') && !isAbsolute(lexicalRel)
   const rel = useLexical ? lexicalRel : canonicalRel
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep) || rel.includes('/')) {
-    throw new Error(`Task path must be a direct subdirectory of ${paths.contextRef}/: ${taskInput}`)
+    throw new ContextContinuationError('outside-context', `Task path must be a direct subdirectory of ${paths.contextRef}/: ${taskInput}`)
   }
   if (RESERVED_RECORD_DIRS.has(rel)) {
-    throw new Error(`Cannot archive reserved directory: ${paths.contextRef}/${rel}`)
+    throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${rel}`)
   }
   const parsed = parseRecordName(rel)
   if (parsed === undefined) {
-    throw new Error(`Task directory name must match YYYY-MM-DD-<kebab-case>: ${rel}`)
+    throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${rel}`)
   }
   return {
     name: parsed.name,
@@ -806,7 +837,7 @@ export function establishTaskRecord(options: EstablishTaskOptions): EstablishTas
   const { name, absDir } = resolveTaskDirInput(paths, options.task)
   const sourceRel = displayPath(paths, absDir)
   if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
-    throw new Error(`Task directory does not exist: ${sourceRel}`)
+    throw new ContextContinuationError('not-found', `Task directory does not exist: ${sourceRel}`)
   }
   const markerAbs = join(absDir, PLACEHOLDER_MARKER)
   const hadPlaceholder = existsSync(markerAbs)
@@ -1061,21 +1092,22 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
 
   if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
     const already = findExistingArchive(paths, year, name)
-    throw new Error(`Task directory does not exist: ${sourceRel}${already ? ` (already archived at ${already})` : ''}`)
+    throw new ContextContinuationError('not-found', `Task directory does not exist: ${sourceRel}${already ? ` (already archived at ${already})` : ''}`)
   }
   if (!existsSync(join(absDir, TEMPLATE_FILE_NAME))) {
-    throw new Error(`Task directory is missing ${TEMPLATE_FILE_NAME}: ${sourceRel}`)
+    throw new ContextContinuationError('invalid-input', `Task directory is missing ${TEMPLATE_FILE_NAME}: ${sourceRel}`)
   }
 
   const scratchDir = join(absDir, SCRATCH_DIR_NAME)
   let scratchEntries: string[] = []
   if (existsSync(scratchDir)) {
     if (!lstatSync(scratchDir).isDirectory()) {
-      throw new Error(`Expected ${SCRATCH_DIR_NAME} to be a directory: ${displayPath(paths, scratchDir)}`)
+      throw new ContextContinuationError('invalid-input', `Expected ${SCRATCH_DIR_NAME} to be a directory: ${displayPath(paths, scratchDir)}`)
     }
     scratchEntries = readdirSync(scratchDir).sort()
     if (scratchEntries.length > 0 && !options.dropScratch) {
-      throw new Error(
+      throw new ContextContinuationError(
+        'scratch-not-empty',
         `Non-empty ${SCRATCH_DIR_NAME}/ in ${sourceRel} (${scratchEntries.length} entries: ${previewList(scratchEntries)}). Re-run with dropScratch / --drop-scratch.`,
       )
     }
@@ -1102,7 +1134,8 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
     if (!assessment.looksLikePlaceholder) {
       if (!force) {
         const details = assessment.reasons.map(reason => `  - ${reason}`).join('\n')
-        throw new Error(
+        throw new ContextContinuationError(
+          'placeholder-established',
           [
             `Refusing to route ${sourceRel} to ${paths.archiveBaseRef}/${DEADBEEF_ARCHIVE_DIR}/ because it looks established:`,
             details,
@@ -1117,7 +1150,7 @@ export function archiveTaskRecord(options: ArchiveTaskOptions): ArchiveTaskResul
   const destBucket = bucket === 'deadbeef' ? DEADBEEF_ARCHIVE_DIR : year
   const absDest = resolve(paths.archiveBaseAbs, destBucket, name)
   if (existsSync(absDest)) {
-    throw new Error(`Archive destination already exists: ${displayPath(paths, absDest)}`)
+    throw new ContextContinuationError('already-exists', `Archive destination already exists: ${displayPath(paths, absDest)}`)
   }
 
   if (!options.dryRun) {
@@ -1195,31 +1228,73 @@ function locateActiveTaskDir(
   try {
     resolved = resolveTaskDirInput(paths, trimmed)
   } catch (error) {
-    if (error instanceof Error && /Ambiguous task slug/.test(error.message)) throw error
-    throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
+    if (isContextContinuationError(error) && error.code === 'invalid-input' && /Ambiguous task slug/.test(error.message)) {
+      throw error
+    }
+    throw new ContextContinuationError('not-found', `Active task record not found under ${paths.contextRef}/: ${trimmed}`)
   }
   if (!existsSync(resolved.absDir) || !lstatSync(resolved.absDir).isDirectory()) {
-    throw new Error(`Active task record not found under ${paths.contextRef}/: ${trimmed}`)
+    throw new ContextContinuationError('not-found', `Active task record not found under ${paths.contextRef}/: ${trimmed}`)
   }
   return { name: resolved.name, absDir: resolved.absDir }
 }
 
 function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
   const trimmed = rawInput.trim()
-  if (trimmed === '') throw new Error('Context path cannot be empty.')
+  if (trimmed === '') throw new ContextContinuationError('invalid-input', 'Context path cannot be empty.')
   const explicitDir = trimmed.endsWith('/') || trimmed.endsWith('\\')
   const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
   const canonicalCandidate = canonicalizeNearest(candidate)
   if (!isInsidePath(paths.canonicalContextDirAbs, canonicalCandidate)) {
-    throw new Error(`Path is outside context directory (${paths.contextRef}/): ${rawInput}`)
+    throw new ContextContinuationError('outside-context', `Path is outside context directory (${paths.contextRef}/): ${rawInput}`)
   }
   const stat = existsSync(canonicalCandidate) ? statSync(canonicalCandidate) : undefined
   if (explicitDir && stat !== undefined && !stat.isDirectory()) {
-    throw new Error(`Path is not a directory: ${rawInput}`)
+    throw new ContextContinuationError('not-a-directory', `Path is not a directory: ${rawInput}`)
   }
   const isDirectory = explicitDir || (stat?.isDirectory() ?? false)
   const rel = toPosix(relative(paths.canonicalContextDirAbs, canonicalCandidate))
   return `${toPosix(paths.contextDirAbs)}/${rel}${isDirectory ? '/' : ''}`
+}
+
+/**
+ * Extract Markdown context links and optionally verify them on disk, upgrading
+ * bare directory links without trailing `/` to directory targets and dropping
+ * symlinks escaping `contextDir` or trailing-slash links pointing at files.
+ */
+export function extractNodeContextTargets(options: {
+  readonly rootDir?: string
+  readonly contextDir?: string
+  readonly markdown: string
+  readonly scope?: ExtractLinksScope
+  readonly verifyOnDisk?: boolean
+}): readonly MatchedContextTarget[] {
+  const paths = resolveContextPaths(options)
+  const candidates = extractContextTargets({
+    markdown: options.markdown,
+    contextDir: paths.contextDir,
+    cwd: paths.rootDir,
+    scope: options.scope,
+  })
+  if (options.verifyOnDisk === false || candidates.length === 0) {
+    return candidates
+  }
+  const verifiedPaths: string[] = []
+  for (const target of candidates) {
+    const candidate = isAbsoluteAny(target.path) ? resolve(target.path) : resolve(paths.rootDir, target.path)
+    const canonicalCandidate = canonicalizeNearest(candidate)
+    if (!isInsidePath(paths.canonicalContextDirAbs, canonicalCandidate)) continue
+    const stat = existsSync(canonicalCandidate) ? statSync(canonicalCandidate) : undefined
+    if (target.kind === 'directory' && stat !== undefined && !stat.isDirectory()) continue
+    const isDirectory = target.kind === 'directory' || (stat?.isDirectory() ?? false)
+    const rel = toPosix(relative(paths.canonicalContextDirAbs, canonicalCandidate))
+    verifiedPaths.push(`${toPosix(paths.contextDirAbs)}/${rel}${isDirectory ? '/' : ''}`)
+  }
+  return matchContextTargets({
+    targetPaths: verifiedPaths,
+    contextDir: paths.contextDir,
+    cwd: paths.rootDir,
+  })
 }
 
 /** Resolve path-only context targets from Markdown links, an active record directory, or explicit paths. */
@@ -1231,17 +1306,18 @@ export function resolveHandoffTarget(options: HandoffTargetOptions): HandoffPayl
     options.paths !== undefined ? 'paths' : undefined,
   ].filter(Boolean)
   if (sources.length !== 1) {
-    throw new Error('Specify exactly one of markdown, task, or paths.')
+    throw new ContextContinuationError('invalid-input', 'Specify exactly one of markdown, task, or paths.')
   }
 
   let targetPaths: readonly string[]
   if (options.markdown !== undefined) {
     return composeHandoffPayload({
-      targets: extractContextTargets({
-        markdown: options.markdown,
+      targets: extractNodeContextTargets({
+        rootDir: paths.rootDir,
         contextDir: paths.contextDir,
-        cwd: paths.rootDir,
+        markdown: options.markdown,
         scope: options.scope,
+        verifyOnDisk: true,
       }),
       contextDir: paths.contextDir,
       opening: options.opening,

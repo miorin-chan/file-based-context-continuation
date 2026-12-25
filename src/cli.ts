@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `fbcc` CLI for file-based context continuation and task-record lifecycle.
+ * `fbcc` CLI as a thin adapter over {@link ContextContinuationService}.
  */
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
@@ -10,20 +10,18 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
   DEFAULT_CONTEXT_DIR,
-  resolvePromptText,
   templateConfigFromOptionalString,
 } from './core/config.js'
-import { extractContextTargets } from './core/links.js'
+import { ContextContinuationError } from './core/errors.js'
 import { attachMcpStreams } from './mcp/index.js'
+import { parseContextRecordsArgs } from './node/records.js'
 import {
-  archiveTaskRecord,
-  auditTaskRecords,
-  createTaskRecord,
-  establishTaskRecord,
-  listTaskRecords,
-  nextStepForPlaceholderCreate,
-  resolveHandoffTarget,
-} from './node/records.js'
+  createContextContinuationService,
+  formatContextResult,
+  parseExtractLinksArgs,
+  parseHandoffArgs,
+  type ContextExecutionResult,
+} from './node/service.js'
 
 /** I/O overrides accepted by {@link runCli} for programmatic execution and testing. */
 export interface CliIo {
@@ -37,17 +35,17 @@ const USAGE = [
   'Usage: fbcc <command> [options]',
   '',
   'Commands:',
-  '  prompt                                    Print the resolved system-prompt section',
-  '  extract [<markdown-file>] [--stdin] [--all] Extract links inside the context directory',
-  '  handoff [<task-or-md-file>] [--stdin]       Build @path mentions and opening prompt',
-  '  create <slug> [--title <t>] [--placeholder] Create a dated task record directory',
-  '  establish <task> [--dry-run]              Promote a .deadbeef placeholder to active',
-  '  list                                      List active dated task records',
-  '  archive <task> [--drop-scratch]           Archive an active task directory',
-  '  audit                                     Check duplicates, scratch/, and placeholders',
-  '  mcp [--locale <lang>]                     Run the zero-dependency stdio MCP server',
+  '  prompt [--prompt <template>]                          Print the resolved system-prompt section',
+  '  extract [<markdown-file>] [--stdin] [--all] [--no-verify] Extract links inside the context directory',
+  '  handoff [<task-or-md-file>] [--task <t>] [--path <p>...] [--stdin] Build @path mentions and opening prompt',
+  '  create <slug> [--title <t>] [--placeholder]           Create a dated task record directory',
+  '  establish <task> [--dry-run]                          Promote a .deadbeef placeholder to active',
+  '  list                                                  List active dated task records',
+  '  archive <task> [--drop-scratch]                       Archive an active task directory',
+  '  audit                                                 Check duplicates, scratch/, and placeholders',
+  '  mcp [--locale <lang>]                                 Run the zero-dependency stdio MCP server',
   '',
-  'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --placeholder-by-default, --json, --dry-run',
+  'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --placeholder-by-default, --prompt <template>, --opening <template>, --json, --dry-run',
   'Create options: --title <text>, --date YYYY-MM-DD, --placeholder, --no-placeholder, --require-template, --template <path>',
   'Archive options: --drop-scratch, --force-placeholder, --longer-than-usual-deadbeef, --audit',
   'Env: FBCC_PLACEHOLDER_BY_DEFAULT=1 enables placeholder-by-default mode',
@@ -55,11 +53,6 @@ const USAGE = [
 
 function writeLine(stream: Writable, text: string): void {
   stream.write(text.endsWith('\n') ? text : `${text}\n`)
-}
-
-function previewList(items: readonly string[], limit = 5): string {
-  const shown = items.slice(0, limit).join(', ')
-  return items.length > limit ? `${shown}, +${items.length - limit} more` : shown
 }
 
 async function readStreamText(stream: Readable): Promise<string> {
@@ -74,40 +67,26 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function printAuditReport(
-  report: ReturnType<typeof auditTaskRecords>,
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items = value.filter((item): item is string => typeof item === 'string')
+  return items.length > 0 ? items : undefined
+}
+
+function emitCliResult(
+  result: ContextExecutionResult,
   asJson: boolean,
   stdout: Writable,
   stderr: Writable,
 ): number {
+  const formatted = formatContextResult(result)
   if (asJson) {
-    writeLine(stdout, JSON.stringify(report, null, 2))
-  } else {
-    for (const dup of report.duplicates) {
-      writeLine(stderr, `duplicate: ${dup.taskDir} also exists at ${dup.archiveDir}`)
-    }
-    for (const item of report.nonEmptyScratch) {
-      writeLine(stderr, `non-empty scratch: ${item.scratchDir} (${item.entries.length} entries: ${previewList(item.entries)})`)
-    }
-    for (const item of report.placeholders) {
-      const state = item.assessment.looksLikePlaceholder
-        ? `unestablished (${item.assessment.substantiveLines} line(s), ${item.assessment.substantiveChars} char(s) beyond template)`
-        : `established: ${item.assessment.reasons.join('; ')}`
-      writeLine(stderr, `warning: placeholder ${item.taskDir} (${state})`)
-    }
-    if (report.duplicates.length > 0 || report.nonEmptyScratch.length > 0) {
-      writeLine(
-        stderr,
-        `audit failed: ${report.duplicates.length} duplicate(s), ${report.nonEmptyScratch.length} non-empty scratch dir(s), ${report.placeholders.length} placeholder warning(s)`,
-      )
-    } else {
-      writeLine(
-        stdout,
-        `ok: 0 duplicate(s), 0 non-empty scratch dir(s), ${report.placeholders.length} placeholder warning(s)`,
-      )
-    }
+    writeLine(stdout, JSON.stringify(result, null, 2))
+    return formatted.exitCode
   }
-  return report.duplicates.length > 0 || report.nonEmptyScratch.length > 0 ? 1 : 0
+  for (const line of formatted.lines) writeLine(stdout, line)
+  for (const warning of formatted.warnings) writeLine(stderr, warning)
+  return formatted.exitCode
 }
 
 /** Run the `fbcc` CLI and return its process exit code. */
@@ -134,10 +113,14 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         title: { type: 'string' },
         date: { type: 'string' },
         template: { type: 'string' },
+        prompt: { type: 'string' },
         opening: { type: 'string' },
+        task: { type: 'string' },
+        path: { type: 'string', multiple: true },
         locale: { type: 'string' },
         stdin: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
+        'no-verify': { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         placeholder: { type: 'boolean', default: false },
         'no-placeholder': { type: 'boolean', default: false },
@@ -169,127 +152,122 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   const archiveRootDir = asString(values['archive-dir'])
   const defaultPlaceholder = Boolean(values['placeholder-by-default'])
     || /^(?:1|true)$/i.test(process.env.FBCC_PLACEHOLDER_BY_DEFAULT ?? '')
+  const prompt = values.prompt !== undefined
+    ? templateConfigFromOptionalString(asString(values.prompt))
+    : undefined
+  const opening = values.opening !== undefined
+    ? templateConfigFromOptionalString(asString(values.opening))
+    : undefined
+  const locale = asString(values.locale)
   const asJson = Boolean(values.json)
+
+  const service = createContextContinuationService({
+    rootDir,
+    contextDir,
+    archiveRootDir,
+    placeholderByDefault: defaultPlaceholder,
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(opening !== undefined ? { opening } : {}),
+    ...(locale !== undefined ? { locale } : {}),
+    surface: 'cli',
+  })
 
   try {
     switch (command) {
-      case 'prompt': {
-        const text = resolvePromptText({ contextDir, placeholderByDefault: defaultPlaceholder })
-        writeLine(stdout, asJson ? JSON.stringify({ contextDir, placeholderByDefault: defaultPlaceholder, prompt: text }, null, 2) : text)
-        return 0
-      }
+      case 'prompt':
+        return emitCliResult(service.getPrompt(), asJson, stdout, stderr)
 
       case 'extract': {
         const markdown = values.stdin || positionals.length === 0
           ? await readStreamText(stdin)
           : readFileSync(resolve(rootDir, positionals[0]!), 'utf8')
-        const targets = extractContextTargets({
+        const parsedExtract = parseExtractLinksArgs({
           markdown,
-          contextDir,
-          cwd: rootDir,
           scope: values.all ? 'all' : 'trailing',
+          verifyOnDisk: !values['no-verify'],
         })
-        if (asJson) {
-          writeLine(stdout, JSON.stringify({ contextDir, targets }, null, 2))
-        } else {
-          for (const target of targets) writeLine(stdout, target.mention)
-        }
-        return 0
+        if (!parsedExtract.ok) throw new ContextContinuationError(parsedExtract.code, parsedExtract.message)
+        return emitCliResult(service.extractLinks(parsedExtract.value), asJson, stdout, stderr)
       }
 
       case 'handoff': {
-        const opening = templateConfigFromOptionalString(asString(values.opening))
-        const baseHandoff = {
-          rootDir,
-          contextDir,
-          opening,
-          locale: asString(values.locale),
-          scope: values.all ? 'all' as const : 'trailing' as const,
-        }
+        const explicitTask = asString(values.task)
+        const explicitPaths = asStringArray(values.path)
         const arg = positionals[0]
-        const source = values.stdin || arg === undefined
-          ? { markdown: await readStreamText(stdin) }
-          : existsSync(resolve(rootDir, arg)) && /\.mdx?$|\.markdown$|\.txt$/i.test(arg)
-            ? { markdown: readFileSync(resolve(rootDir, arg), 'utf8') }
-            : { task: arg }
-        const result = resolveHandoffTarget({ ...baseHandoff, ...source })
-        writeLine(stdout, asJson ? JSON.stringify(result, null, 2) : result.promptText)
-        return 0
+        const base: Record<string, unknown> = {
+          ...(opening !== undefined ? { opening } : {}),
+          ...(locale !== undefined ? { locale } : {}),
+          ...(values.all ? { scope: 'all' } : {}),
+        }
+        let rawHandoff: Record<string, unknown>
+        if (values.stdin) {
+          if (positionals.length > 0) {
+            throw new ContextContinuationError('invalid-input', '--stdin cannot be combined with positional arguments.')
+          }
+          rawHandoff = {
+            ...base,
+            markdown: await readStreamText(stdin),
+            ...(explicitTask !== undefined ? { task: explicitTask } : {}),
+            ...(explicitPaths !== undefined ? { paths: explicitPaths } : {}),
+          }
+        } else if (explicitTask !== undefined || explicitPaths !== undefined) {
+          if (positionals.length > 0) {
+            throw new ContextContinuationError('invalid-input', '--task/--path cannot be combined with positional arguments.')
+          }
+          rawHandoff = {
+            ...base,
+            ...(explicitTask !== undefined ? { task: explicitTask } : {}),
+            ...(explicitPaths !== undefined ? { paths: explicitPaths } : {}),
+          }
+        } else if (arg === undefined) {
+          rawHandoff = { ...base, markdown: await readStreamText(stdin) }
+        } else if (positionals.length > 1) {
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc handoff [<task-or-md-file>] [--task <task>] [--path <path>...] [--stdin]')
+        } else if (existsSync(resolve(rootDir, arg)) && /\.mdx?$|\.markdown$|\.txt$/i.test(arg)) {
+          rawHandoff = { ...base, markdown: readFileSync(resolve(rootDir, arg), 'utf8') }
+        } else {
+          rawHandoff = { ...base, task: arg }
+        }
+        const parsedHandoff = parseHandoffArgs(rawHandoff)
+        if (!parsedHandoff.ok) throw new ContextContinuationError(parsedHandoff.code, parsedHandoff.message)
+        return emitCliResult(service.prepareHandoff(parsedHandoff.value), asJson, stdout, stderr)
       }
 
       case 'create': {
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcc create <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc create <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
         }
-        const result = createTaskRecord({
-          rootDir,
-          contextDir,
-          archiveRootDir,
-          slug: positionals[0]!,
+        const parsedArgs = parseContextRecordsArgs({
+          action: 'create',
+          slug: positionals[0],
           title: asString(values.title),
           date: asString(values.date),
           placeholder: values['no-placeholder']
             ? false
-            : (Boolean(values.placeholder) || defaultPlaceholder),
-          requireTemplate: Boolean(values['require-template']),
+            : (values.placeholder ? true : undefined),
+          requireTemplate: values['require-template'] ? true : undefined,
           templatePath: asString(values.template),
-          dryRun: Boolean(values['dry-run']),
-        })
-        if (asJson) {
-          writeLine(stdout, JSON.stringify(result, null, 2))
-        } else {
-          const prefix = result.dryRun ? '[dry-run] ' : ''
-          const marker = result.placeholderPath ? ` (placeholder: ${result.placeholderPath})` : ''
-          writeLine(stdout, `${prefix}created ${result.readmePath}${marker}`)
-          if (result.placeholderPath !== undefined) {
-            writeLine(
-              stdout,
-              `${prefix}next: ${nextStepForPlaceholderCreate(result.taskDir, 'cli', result.placeholderPath)}`,
-            )
-          }
-        }
-        return 0
+          dryRun: values['dry-run'] ? true : undefined,
+        }, { allowTemplatePath: true })
+        if (!parsedArgs.ok) throw new ContextContinuationError(parsedArgs.code, parsedArgs.message)
+        return emitCliResult(service.executeRecords(parsedArgs.value), asJson, stdout, stderr)
       }
 
       case 'establish': {
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcc establish <task> [--dry-run]')
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc establish <task> [--dry-run]')
         }
-        const result = establishTaskRecord({
-          rootDir,
-          contextDir,
-          task: positionals[0]!,
-          dryRun: Boolean(values['dry-run']),
+        const parsedArgs = parseContextRecordsArgs({
+          action: 'establish',
+          task: positionals[0],
+          dryRun: values['dry-run'] ? true : undefined,
         })
-        if (asJson) {
-          writeLine(stdout, JSON.stringify(result, null, 2))
-        } else {
-          const prefix = result.dryRun ? '[dry-run] ' : ''
-          const notes = [
-            result.hadPlaceholder ? 'removed .deadbeef' : 'no .deadbeef marker',
-            result.updatedStatus ? 'status promoted' : 'status unchanged',
-          ].join(', ')
-          writeLine(stdout, `${prefix}established ${result.taskDir} (${notes})`)
-        }
-        return 0
+        if (!parsedArgs.ok) throw new ContextContinuationError(parsedArgs.code, parsedArgs.message)
+        return emitCliResult(service.executeRecords(parsedArgs.value), asJson, stdout, stderr)
       }
 
-      case 'list': {
-        const records = listTaskRecords({ rootDir, contextDir })
-        if (asJson) {
-          writeLine(stdout, JSON.stringify({ contextDir, records }, null, 2))
-        } else if (records.length === 0) {
-          writeLine(stdout, `No active task records under ${contextDir}/.`)
-        } else {
-          for (const record of records) {
-            const meta = [record.status, record.hasPlaceholder ? 'placeholder' : '', record.scratchEntries > 0 ? `scratch=${record.scratchEntries}` : '']
-              .filter(Boolean)
-              .join(', ')
-            writeLine(stdout, `${record.name}${meta ? ` [${meta}]` : ''} — ${record.title}`)
-          }
-        }
-        return 0
-      }
+      case 'list':
+        return emitCliResult(service.executeRecords({ action: 'list' }), asJson, stdout, stderr)
 
       case 'archive': {
         if (values.audit) {
@@ -300,51 +278,37 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
             || values['longer-than-usual-deadbeef']
             || values['dry-run']
           ) {
-            throw new Error('--audit cannot be combined with task arguments or archive mutation flags.')
+            throw new ContextContinuationError('invalid-input', '--audit cannot be combined with task arguments or archive mutation flags.')
           }
-          const report = auditTaskRecords({ rootDir, contextDir, archiveRootDir })
-          return printAuditReport(report, asJson, stdout, stderr)
+          return emitCliResult(service.executeRecords({ action: 'audit' }), asJson, stdout, stderr)
         }
         if (positionals.length !== 1) {
-          throw new Error('Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
         }
-        const result = archiveTaskRecord({
-          rootDir,
-          contextDir,
-          archiveRootDir,
-          task: positionals[0]!,
-          dropScratch: Boolean(values['drop-scratch']),
-          forcePlaceholder: Boolean(values['force-placeholder']),
-          longerThanUsualDeadbeef: Boolean(values['longer-than-usual-deadbeef']),
-          dryRun: Boolean(values['dry-run']),
+        const parsedArgs = parseContextRecordsArgs({
+          action: 'archive',
+          task: positionals[0],
+          dropScratch: values['drop-scratch'] ? true : undefined,
+          forcePlaceholder: values['force-placeholder'] ? true : undefined,
+          longerThanUsualDeadbeef: values['longer-than-usual-deadbeef'] ? true : undefined,
+          dryRun: values['dry-run'] ? true : undefined,
         })
-        if (asJson) {
-          writeLine(stdout, JSON.stringify(result, null, 2))
-        } else {
-          const prefix = result.dryRun ? '[dry-run] ' : ''
-          const label = result.bucket === 'deadbeef' ? 'archived placeholder' : 'archived'
-          writeLine(stdout, `${prefix}${label} ${result.source} -> ${result.destination}`)
-          if (result.droppedScratchEntries.length > 0) {
-            writeLine(stdout, `${prefix}dropped ${result.droppedScratchEntries.length} scratch entries`)
-          }
-          for (const ref of result.externalReferences) {
-            writeLine(stderr, `${prefix}warning: external reference to ${result.source} at ${ref.file}:${ref.line} (update to ${result.destination})`)
-          }
-        }
-        return 0
+        if (!parsedArgs.ok) throw new ContextContinuationError(parsedArgs.code, parsedArgs.message)
+        return emitCliResult(service.executeRecords(parsedArgs.value), asJson, stdout, stderr)
       }
 
-      case 'audit': {
-        const report = auditTaskRecords({ rootDir, contextDir, archiveRootDir })
-        return printAuditReport(report, asJson, stdout, stderr)
-      }
+      case 'audit':
+        return emitCliResult(service.executeRecords({ action: 'audit' }), asJson, stdout, stderr)
 
       case 'mcp': {
         await attachMcpStreams(stdin, stdout, {
           rootDir,
           contextDir,
+          archiveRootDir,
           placeholderByDefault: defaultPlaceholder,
-          locale: asString(values.locale),
+          ...(prompt !== undefined ? { prompt } : {}),
+          ...(opening !== undefined ? { opening } : {}),
+          ...(locale !== undefined ? { locale } : {}),
         })
         return 0
       }

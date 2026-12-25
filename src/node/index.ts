@@ -1,4 +1,12 @@
 export {
+  ContextContinuationError,
+  httpStatusForContextErrorCode,
+  isContextContinuationError,
+  toContextContinuationError,
+  type ContextErrorCode,
+} from '../core/errors.js'
+
+export {
   CONTEXT_RECORDS_ACTIONS,
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   DEADBEEF_ARCHIVE_DIR,
@@ -16,6 +24,7 @@ export {
   createTaskRecord,
   establishTaskRecord,
   executeContextRecords,
+  extractNodeContextTargets,
   findTaskReferences,
   formatLocalDate,
   isPathWithinRoots,
@@ -43,3 +52,22 @@ export {
   type ResolvedContextPaths,
   type TaskRecordSummary,
 } from './records.js'
+
+export {
+  CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
+  CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
+  createContextContinuationService,
+  formatContextResult,
+  parseExtractLinksArgs,
+  parseHandoffArgs,
+  type ContextContinuationService,
+  type ContextExecutionResult,
+  type ContextServiceConfig,
+  type ExtractLinksExecutionResult,
+  type FormattedContextOutput,
+  type HandoffExecutionResult,
+  type HandoffSource,
+  type ParsedExtractLinksArgs,
+  type ParsedHandoffArgs,
+  type PromptExecutionResult,
+} from './service.js'

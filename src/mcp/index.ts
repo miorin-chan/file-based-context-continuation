@@ -1,6 +1,7 @@
 /**
  * Zero-dependency stdio JSON-RPC 2.0 MCP server exposing file-based context
- * continuation tools and prompts.
+ * continuation tools and prompts as a thin adapter over
+ * {@link ContextContinuationService}.
  *
  * Accepts both newline-delimited JSON (MCP standard stdio) and LSP-style
  * `Content-Length` framing, replying in the framing used by the client.
@@ -9,17 +10,26 @@
 import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import {
-  DEFAULT_CONTEXT_DIR,
-  resolvePromptText,
   templateConfigFromOptionalString,
+  type TemplateConfig,
 } from '../core/config.js'
-import { extractContextTargets, type ExtractLinksScope } from '../core/links.js'
+import {
+  ContextContinuationError,
+  toContextContinuationError,
+} from '../core/errors.js'
 import {
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
-  executeContextRecords,
   parseContextRecordsArgs,
-  resolveHandoffTarget,
 } from '../node/records.js'
+import {
+  CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
+  CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
+  createContextContinuationService,
+  formatContextResult,
+  parseExtractLinksArgs,
+  parseHandoffArgs,
+  type ContextExecutionResult,
+} from '../node/service.js'
 
 const SERVER_NAME = '@miorin/file-based-context-continuation'
 const SERVER_VERSION = '0.1.0'
@@ -45,7 +55,10 @@ interface JsonRpcResponse {
 export interface McpServerOptions {
   readonly rootDir?: string
   readonly contextDir?: string
+  readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
+  readonly prompt?: TemplateConfig
+  readonly opening?: TemplateConfig
   readonly locale?: string
 }
 
@@ -70,6 +83,15 @@ function optionalString(obj: Record<string, unknown>, key: string): string | und
   return typeof value === 'string' ? value : undefined
 }
 
+function checkedOptionalString(obj: Record<string, unknown>, key: string): string | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') {
+    throw new ContextContinuationError('invalid-input', `Argument "${key}" must be a string.`)
+  }
+  return value
+}
+
 function requiredString(obj: Record<string, unknown>, key: string): string {
   const value = optionalString(obj, key)
   if (value === undefined || value.trim() === '') {
@@ -78,25 +100,9 @@ function requiredString(obj: Record<string, unknown>, key: string): string {
   return value
 }
 
-function optionalStringArray(obj: Record<string, unknown>, key: string): readonly string[] | undefined {
-  const value = obj[key]
-  if (value === undefined) return undefined
-  if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) {
-    throw new RpcError(-32602, `Argument "${key}" must be an array of strings.`)
-  }
-  return value
-}
-
-function optionalScope(obj: Record<string, unknown>): ExtractLinksScope | undefined {
-  const value = obj.scope
-  if (value === undefined) return undefined
-  if (value === 'trailing' || value === 'all') return value
-  throw new RpcError(-32602, 'Argument "scope" must be "trailing" or "all".')
-}
-
-function toolJson(payload: unknown) {
+function toolSuccess(payload: ContextExecutionResult) {
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text: formatContextResult(payload).text }],
     structuredContent: payload,
   }
 }
@@ -110,6 +116,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
         contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
+        archiveRootDir: { type: 'string', description: 'Override archive root directory (defaults to server setting).' },
       },
     },
   },
@@ -117,28 +124,21 @@ const TOOL_DEFINITIONS = [
     name: 'context_extract_links',
     description: 'Extract Markdown file or trailing-slash directory links pointing strictly inside the configured context directory.',
     inputSchema: {
-      type: 'object',
+      ...CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
       properties: {
-        markdown: { type: 'string', description: 'Assistant reply or Markdown text to scan.' },
+        ...CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA.properties,
         contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
-        scope: { type: 'string', enum: ['trailing', 'all'], description: 'Scan only the trailing citation cluster (default) or the full document.' },
       },
-      required: ['markdown'],
     },
   },
   {
     name: 'context_prepare_handoff',
     description: 'Build @path mentions and an opening prompt from Markdown links, an active task directory, or explicit context paths.',
     inputSchema: {
-      type: 'object',
+      ...CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
       properties: {
-        markdown: { type: 'string', description: 'Markdown text containing context file or directory links.' },
-        task: { type: 'string', description: 'Active task directory name, slug, or path.' },
-        paths: { type: 'array', items: { type: 'string' }, description: 'Explicit file or directory paths inside the context directory.' },
-        contextDir: { type: 'string' },
-        openingTemplate: { type: 'string' },
-        locale: { type: 'string' },
-        scope: { type: 'string', enum: ['trailing', 'all'] },
+        ...CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA.properties,
+        contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
       },
     },
   },
@@ -150,6 +150,7 @@ const PROMPT_DEFINITIONS = [
     description: 'System prompt instructing an agent to record high-signal state in the context folder and cite paths at the end.',
     arguments: [
       { name: 'contextDir', description: 'Override context directory.', required: false },
+      { name: 'promptTemplate', description: 'Override prompt template (empty string disables prompt text).', required: false },
     ],
   },
   {
@@ -158,6 +159,7 @@ const PROMPT_DEFINITIONS = [
     arguments: [
       { name: 'task', description: 'Active task name or slug.', required: false },
       { name: 'markdown', description: 'Markdown reply citing context files or directories.', required: false },
+      { name: 'paths', description: 'Explicit paths inside the context directory (newline-separated).', required: false },
       { name: 'contextDir', description: 'Override context directory.', required: false },
       { name: 'openingTemplate', description: 'Custom opening prompt template.', required: false },
       { name: 'locale', description: 'Locale code for default opening text.', required: false },
@@ -168,44 +170,30 @@ const PROMPT_DEFINITIONS = [
 
 /** Create a framework-free MCP JSON-RPC dispatcher bound to `options`. */
 export function createMcpServer(options: McpServerOptions = {}): McpServer {
-  const rootDir = resolve(options.rootDir ?? process.cwd())
-  const defaultDir = options.contextDir ?? DEFAULT_CONTEXT_DIR
-  const defaultPlaceholder = options.placeholderByDefault === true
-  const defaultLocale = options.locale
+  const service = createContextContinuationService({
+    ...options,
+    rootDir: resolve(options.rootDir ?? process.cwd()),
+    surface: 'tool',
+  })
 
   function callTool(name: string, args: Record<string, unknown>) {
-    const contextDir = optionalString(args, 'contextDir') ?? defaultDir
+    const contextDir = checkedOptionalString(args, 'contextDir')
     switch (name) {
       case 'context_records': {
+        const archiveRootDir = checkedOptionalString(args, 'archiveRootDir')
         const parsed = parseContextRecordsArgs(args)
-        if (!parsed.ok) throw new RpcError(-32602, parsed.message)
-        return toolJson(executeContextRecords(parsed.value, {
-          rootDir,
-          contextDir,
-          placeholderByDefault: defaultPlaceholder,
-        }))
+        if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
+        return toolSuccess(service.executeRecords(parsed.value, { contextDir, archiveRootDir }))
       }
       case 'context_extract_links': {
-        const markdown = requiredString(args, 'markdown')
-        return toolJson({
-          contextDir,
-          targets: extractContextTargets({ markdown, contextDir, cwd: rootDir, scope: optionalScope(args) }),
-        })
+        const parsed = parseExtractLinksArgs(args)
+        if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
+        return toolSuccess(service.extractLinks(parsed.value, { contextDir }))
       }
       case 'context_prepare_handoff': {
-        const opening = Object.hasOwn(args, 'openingTemplate')
-          ? templateConfigFromOptionalString(optionalString(args, 'openingTemplate'))
-          : { mode: 'builtin' as const }
-        return toolJson(resolveHandoffTarget({
-          rootDir,
-          contextDir,
-          markdown: optionalString(args, 'markdown'),
-          task: optionalString(args, 'task'),
-          paths: optionalStringArray(args, 'paths'),
-          opening,
-          locale: optionalString(args, 'locale') ?? defaultLocale,
-          scope: optionalScope(args),
-        }))
+        const parsed = parseHandoffArgs(args)
+        if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
+        return toolSuccess(service.prepareHandoff(parsed.value, { contextDir }))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)
@@ -213,27 +201,22 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   }
 
   function getPrompt(name: string, args: Record<string, unknown>) {
-    const contextDir = optionalString(args, 'contextDir') ?? defaultDir
+    const contextDir = checkedOptionalString(args, 'contextDir')
     if (name === 'context-continuation-instructions') {
-      const text = resolvePromptText({ contextDir, placeholderByDefault: defaultPlaceholder })
+      const promptTemplate = checkedOptionalString(args, 'promptTemplate')
+      const prompt = promptTemplate !== undefined
+        ? templateConfigFromOptionalString(promptTemplate)
+        : undefined
+      const result = service.getPrompt({ contextDir, prompt })
       return {
         description: 'File-based context continuation guidance',
-        messages: [{ role: 'user', content: { type: 'text', text } }],
+        messages: [{ role: 'user', content: { type: 'text', text: result.prompt } }],
       }
     }
     if (name === 'continue-from-context') {
-      const opening = Object.hasOwn(args, 'openingTemplate')
-        ? templateConfigFromOptionalString(optionalString(args, 'openingTemplate'))
-        : { mode: 'builtin' as const }
-      const result = resolveHandoffTarget({
-        rootDir,
-        contextDir,
-        markdown: optionalString(args, 'markdown'),
-        task: optionalString(args, 'task'),
-        opening,
-        locale: optionalString(args, 'locale') ?? defaultLocale,
-        scope: optionalScope(args),
-      })
+      const parsed = parseHandoffArgs(args, { allowDelimitedPathsString: true })
+      if (!parsed.ok) throw new RpcError(-32602, parsed.message)
+      const result = service.prepareHandoff(parsed.value, { contextDir })
       return {
         description: 'Context path mentions and opening prompt for a fresh session',
         messages: [{
@@ -289,11 +272,17 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
               return { jsonrpc: '2.0', id, result: callTool(toolName, toolArgs) }
             } catch (error) {
               if (error instanceof RpcError && error.code === -32601) throw error
+              const domainError = toContextContinuationError(error)
               return {
                 jsonrpc: '2.0',
                 id,
                 result: {
-                  content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+                  content: [{ type: 'text', text: domainError.message }],
+                  structuredContent: {
+                    ok: false,
+                    code: domainError.code,
+                    message: domainError.message,
+                  },
                   isError: true,
                 },
               }
@@ -310,7 +299,11 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             throw new RpcError(-32601, `Method not found: ${req.method}`)
         }
       } catch (error) {
-        const code = error instanceof RpcError ? error.code : -32603
+        const code = error instanceof RpcError
+          ? error.code
+          : error instanceof ContextContinuationError && error.code === 'invalid-input'
+            ? -32602
+            : -32603
         const message = error instanceof Error ? error.message : String(error)
         return { jsonrpc: '2.0', id, error: { code, message } }
       }

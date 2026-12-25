@@ -1,4 +1,5 @@
 export * from './config.js'
+export * from './errors.js'
 export * from './links.js'
 export * from './handoff.js'
 export * from './lifecycle.js'

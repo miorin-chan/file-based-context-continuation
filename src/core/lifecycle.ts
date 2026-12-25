@@ -6,6 +6,8 @@
  * Pure module with zero Node, DOM, or framework imports.
  */
 
+import { ContextContinuationError } from './errors.js'
+
 /** Empty marker file flagging an unestablished placeholder record directory. */
 export const PLACEHOLDER_MARKER = '.deadbeef'
 
@@ -117,11 +119,11 @@ export function formatLocalDate(now: Date = new Date()): string {
 /** Validate a `YYYY-MM-DD` string as a real calendar date and return its year. */
 export function validateRecordDate(date: string): { readonly date: string; readonly year: string } {
   const match = DATE_PATTERN.exec(date)
-  if (!match) throw new Error(`Date must match YYYY-MM-DD (e.g. 2026-12-24): ${date}`)
+  if (!match) throw new ContextContinuationError('invalid-input', `Date must match YYYY-MM-DD (e.g. 2026-12-24): ${date}`)
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
   const parsed = new Date(Date.UTC(year, month - 1, day))
   if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
-    throw new Error(`Invalid calendar date: ${date}`)
+    throw new ContextContinuationError('invalid-input', `Invalid calendar date: ${date}`)
   }
   return { date, year: match[1]! }
 }
@@ -131,10 +133,10 @@ export function validateRecordSlug(slug: string): string {
   const dated = DATED_PREFIX_PATTERN.exec(slug)
   if (dated) {
     const rest = dated[2] || '<slug>'
-    throw new Error(`Pass the slug without a YYYY-MM-DD prefix: "${slug}". Try "${rest}" with --date ${dated[1]}.`)
+    throw new ContextContinuationError('invalid-input', `Pass the slug without a YYYY-MM-DD prefix: "${slug}". Try "${rest}" with --date ${dated[1]}.`)
   }
   if (!SLUG_PATTERN.test(slug)) {
-    throw new Error(`Invalid task slug "${slug}": expected ASCII kebab-case matching ^[a-z0-9][a-z0-9-]*$.`)
+    throw new ContextContinuationError('invalid-input', `Invalid task slug "${slug}": expected ASCII kebab-case matching ^[a-z0-9][a-z0-9-]*$.`)
   }
   return slug
 }

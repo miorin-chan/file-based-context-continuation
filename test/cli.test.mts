@@ -28,14 +28,27 @@ test('runCli wires flags and output formats across prompt, lifecycle, extract, h
   try {
     const promptDefault = await invoke(['prompt', '--dir', 'records'], root)
     assert.ok(promptDefault.code === 0 && promptDefault.out.includes('records/') && !promptDefault.out.includes('.deadbeef'))
+    const promptCustom = await invoke(['prompt', '--dir', 'records', '--prompt', 'Custom rule {{dir}}/', '--json'], root)
+    assert.equal(promptCustom.code, 0)
+    assert.deepEqual(JSON.parse(promptCustom.out), {
+      ok: true,
+      action: 'prompt',
+      contextDir: 'records',
+      placeholderByDefault: false,
+      prompt: 'Custom rule records/',
+    })
     const promptStub = await invoke(['prompt', '--dir', 'records', '--placeholder-by-default'], root)
     assert.ok(promptStub.code === 0 && promptStub.out.includes('.deadbeef'))
 
     const stubText = await invoke(['create', 'alpha', '--title', 'Alpha Work', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default'], root)
-    assert.ok(stubText.code === 0 && stubText.out.includes('next: keep') && stubText.out.includes('fbcc establish'))
+    assert.ok(stubText.code === 0 && stubText.out.includes('Next: Keep') && stubText.out.includes('fbcc establish'))
     const activeJson = await invoke(['create', 'opt-out', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default', '--no-placeholder', '--json'], root)
     assert.equal(activeJson.code, 0)
-    assert.equal((JSON.parse(activeJson.out) as { placeholderPath?: string }).placeholderPath, undefined)
+    const activePayload = JSON.parse(activeJson.out) as { ok: boolean; action: string; contextDir: string; placeholderPath?: string }
+    assert.equal(activePayload.ok, true)
+    assert.equal(activePayload.action, 'create')
+    assert.equal(activePayload.contextDir, 'records')
+    assert.equal(activePayload.placeholderPath, undefined)
 
     const est = await invoke(['establish', 'alpha', '--dir', 'records'], root)
     assert.ok(est.code === 0 && est.out.includes('removed .deadbeef'))
@@ -53,6 +66,12 @@ test('runCli wires flags and output formats across prompt, lifecycle, extract, h
     assert.equal((JSON.parse(extractAll.out) as { targets: unknown[] }).targets.length, 3)
     const handoff = await invoke(['handoff', 'alpha', '--dir', 'records', '--locale', 'en'], root)
     assert.equal(handoff.out.trim(), `@${root}/records/2026-12-24-alpha/\n\nRead the referenced context above to pick up the goal, confirmed decisions, and remaining items, then continue.`)
+    const handoffPath = await invoke(['handoff', '--path', 'records/2026-12-24-alpha', '--dir', 'records', '--locale', 'en', '--json'], root)
+    assert.equal(handoffPath.code, 0)
+    const handoffPayload = JSON.parse(handoffPath.out) as { ok: boolean; action: string; targets: { kind: string; label: string }[] }
+    assert.equal(handoffPayload.ok, true)
+    assert.equal(handoffPayload.action, 'handoff')
+    assert.deepEqual(handoffPayload.targets.map(t => ({ kind: t.kind, label: t.label })), [{ kind: 'directory', label: '2026-12-24-alpha/' }])
 
     const badAudit = await invoke(['archive', '--audit', 'alpha', '--dir', 'records'], root)
     assert.ok(badAudit.code === 1 && badAudit.err.includes('--audit cannot be combined'))

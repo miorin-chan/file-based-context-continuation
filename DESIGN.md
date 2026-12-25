@@ -29,10 +29,10 @@
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
-| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
-| `./node` | Node.js `>=22.18.0` | 提供 `resolveContextPaths`、`createTaskRecord`、`establishTaskRecord`、`listTaskRecords`、`archiveTaskRecord`、`auditTaskRecords`（单次批扫描并识别 `.gitignore` 目录）、`findTaskReferences`、`resolveHandoffTarget`（路径芯片目标，按磁盘 `statSync` 补全目录尾斜杠）以及三端复用的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs` / `executeContextRecords`。 |
-| `./mcp` | Node.js `>=22.18.0` | 零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`）与 Prompts（2 个），不暴露 `resources/*`。 |
-| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 面向人类、脚本与终端 Agent 的 CLI：`prompt`、`extract`（默认尾簇，`--all` 全文）、`handoff`、`create`、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
+| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA` / `parseExtractLinksArgs`、`CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA` / `parseHandoffArgs`）、带磁盘核验的 `extractNodeContextTargets` 与 `resolveHandoffTarget`，以及底层记录生命周期原语。 |
+| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`，`content[0].text` 输出 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 Prompts（2 个，支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
+| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
 
 ### 核心不变量
 
@@ -40,10 +40,13 @@
   归档根目录支持显式 `archiveRootDir`；缺省时，工作区内目录归档至 `<root>/archive/<contextRef>/`，
   外部绝对目录归档至 `<parent>/archive/<basename>/`（若直挂磁盘根目录则落入 `<contextDir>/_archive/`）。
   路径包含判定兼容 macOS `/var` ↔ `/private/var` 等符号链接前缀，同时保留用户书写拼写用于展示。
-- **严格目录边界与只传路径**：
-  链接匹配与 `resolveHandoffTarget` 区分具体文件链接（`kind: 'file'`）与尾斜杠目录链接（`kind: 'directory'`，
-  保留尾斜杠），按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`）而不再枚举子文件，
-  且全程不读取或内联任何文件内容。
+- **严格目录边界、磁盘核验与只传路径**：
+  Node 层的 `extractNodeContextTargets` 与 `resolveHandoffTarget` 默认启用磁盘核验（`verifyOnDisk: true`，
+  CLI 可用 `--no-verify` 关闭），自动将漏写尾斜杠的目录链接升级为带尾斜杠的 `directory` 目标、
+  过滤逃出 `contextDir` 的符号链接与指向普通文件的尾斜杠链接；
+  按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`）而不再枚举子文件，且全程不读取或内联任何文件内容。
+  所有领域错误统一抛出带稳定 `ContextErrorCode` 的 `ContextContinuationError`（`httpStatusForContextErrorCode`
+  给出 HTTP 状态码映射），工具入口默认拒绝 `templatePath`（仅 CLI `--template` 开启 `allowTemplatePath: true`）。
   所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
   `archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
   `matchContextTargets` 直接处理已解码路径，避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
