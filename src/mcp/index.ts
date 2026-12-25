@@ -10,6 +10,7 @@
 import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import {
+  isPlainObject,
   templateConfigFromOptionalString,
   type TemplateConfig,
 } from '../core/config.js'
@@ -18,14 +19,12 @@ import {
   toContextContinuationError,
 } from '../core/errors.js'
 import {
-  CONTEXT_RECORDS_PARAMETERS_SCHEMA,
-  parseContextRecordsArgs,
-} from '../node/records.js'
-import {
   CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
   CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
+  CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   createContextContinuationService,
   formatContextResult,
+  parseContextRecordsArgs,
   parseExtractLinksArgs,
   parseHandoffArgs,
   type ContextExecutionResult,
@@ -74,8 +73,7 @@ class RpcError extends Error {
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
-  return value as Record<string, unknown>
+  return isPlainObject(value) ? value : {}
 }
 
 function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
@@ -230,7 +228,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
 
   return {
     handleMessage(raw: unknown): JsonRpcResponse | undefined {
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      if (!isPlainObject(raw)) {
         return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request.' } }
       }
       const req = raw as JsonRpcRequest

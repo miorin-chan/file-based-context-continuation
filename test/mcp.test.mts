@@ -27,7 +27,7 @@ function decodeContentLengthFrames(raw: string): Record<string, unknown>[] {
   return frames
 }
 
-test('MCP server supports Content-Length framing, path-only prompts, and omits resources', async () => {
+test('MCP server supports Content-Length framing, prompt overrides, and omits resources', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-'))
   try {
     const input = new PassThrough()
@@ -41,33 +41,33 @@ test('MCP server supports Content-Length framing, path-only prompts, and omits r
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } },
       { jsonrpc: '2.0', method: 'notifications/initialized' },
       { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'demo', date: '2026-12-24' } } },
-      { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { task: 'demo' } } },
-      { jsonrpc: '2.0', id: 4, method: 'resources/list' },
-      { jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'file:///tmp/secret.txt' } },
+      { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { promptTemplate: 'Rule {{dir}}/' } } },
+      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { paths: 'tasks/2026-12-24-demo' } } },
+      { jsonrpc: '2.0', id: 5, method: 'resources/list' },
+      { jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: 'file:///tmp/secret.txt' } },
     ]) input.write(encodeContentLength(msg))
     input.end()
     await done
 
     const frames = decodeContentLengthFrames(received)
-    assert.equal(frames.length, 5)
+    assert.equal(frames.length, 6)
     assert.deepEqual(
-      (frames[0]!.result as { protocolVersion: string; capabilities: Record<string, unknown> }).capabilities,
+      (frames[0]!.result as { capabilities: Record<string, unknown> }).capabilities,
       { tools: {}, prompts: {} },
     )
-    assert.ok((frames[1]!.result as { structuredContent: { nextStep?: string } }).structuredContent.nextStep?.includes('context_records'))
-    const promptMessages = (frames[2]!.result as { messages: { content: { type: string; text?: string } }[] }).messages
-    assert.equal(promptMessages.length, 1)
-    assert.equal(promptMessages[0]!.content.type, 'text')
-    assert.ok(promptMessages[0]!.content.text?.includes(`@${root}/tasks/2026-12-24-demo/`))
-    assert.ok(promptMessages[0]!.content.text?.includes('先阅读上述上下文记录'))
-    assert.equal((frames[3]!.error as { code: number }).code, -32601)
+    const created = frames[1]!.result as { content: { text: string }[]; structuredContent: { nextStep?: string } }
+    assert.ok(created.content[0]!.text.includes('Next: Keep') && created.structuredContent.nextStep?.includes('context_records'))
+    assert.ok((frames[2]!.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text.startsWith('Rule tasks/'))
+    const handoffText = (frames[3]!.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text
+    assert.ok(handoffText.includes(`@${root}/tasks/2026-12-24-demo/`) && handoffText.includes('先阅读上述上下文记录'))
     assert.equal((frames[4]!.error as { code: number }).code, -32601)
+    assert.equal((frames[5]!.error as { code: number }).code, -32601)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('spawned `fbcc mcp` exposes unified tools over newline-delimited stdio', async () => {
+test('spawned `fbcc mcp` exposes unified tools and structured errors over newline stdio', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-stdio-'))
   try {
     const child = spawn(process.execPath, [CLI_BIN, 'mcp', '--cwd', root, '--dir', 'notes'], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -80,22 +80,18 @@ test('spawned `fbcc mcp` exposes unified tools over newline-delimited stdio', as
 
     for (const msg of [
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_extract_links', arguments: { markdown: '[Task](notes/2026-12-24-x/) [Plan](notes/2026-12-24-x/plan.md)' } } },
-      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'Bad Slug' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'establish', task: 'missing' } } },
     ]) child.stdin.write(`${JSON.stringify(msg)}\n`)
     child.stdin.end()
 
     assert.equal(await new Promise<number | null>(resolveExit => child.once('exit', resolveExit)), 0, stderr)
-    const lines = stdout.trim().split('\n').map(line => JSON.parse(line) as { id: number; result: Record<string, unknown> })
+    const lines = stdout.trim().split('\n').map(line => JSON.parse(line) as { result: Record<string, unknown> })
     assert.deepEqual(
       (lines[0]!.result.tools as { name: string }[]).map(tool => tool.name),
       ['context_records', 'context_extract_links', 'context_prepare_handoff'],
     )
-    assert.deepEqual(
-      (lines[1]!.result.structuredContent as { targets: { kind: string; label: string }[] }).targets.map(t => ({ kind: t.kind, label: t.label })),
-      [{ kind: 'directory', label: '2026-12-24-x/' }, { kind: 'file', label: 'plan.md' }],
-    )
-    assert.equal(lines[2]!.result.isError, true)
+    assert.equal(lines[1]!.result.isError, true)
+    assert.equal((lines[1]!.result.structuredContent as { code: string }).code, 'not-found')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

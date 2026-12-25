@@ -14,12 +14,10 @@ import {
 } from './core/config.js'
 import { ContextContinuationError } from './core/errors.js'
 import { attachMcpStreams } from './mcp/index.js'
-import { parseContextRecordsArgs } from './node/records.js'
+import type { HandoffSource } from './node/records.js'
 import {
   createContextContinuationService,
   formatContextResult,
-  parseExtractLinksArgs,
-  parseHandoffArgs,
   type ContextExecutionResult,
 } from './node/service.js'
 
@@ -67,18 +65,7 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const items = value.filter((item): item is string => typeof item === 'string')
-  return items.length > 0 ? items : undefined
-}
-
-function emitCliResult(
-  result: ContextExecutionResult,
-  asJson: boolean,
-  stdout: Writable,
-  stderr: Writable,
-): number {
+function emitCliResult(result: ContextExecutionResult, asJson: boolean, stdout: Writable, stderr: Writable): number {
   const formatted = formatContextResult(result)
   if (asJson) {
     writeLine(stdout, JSON.stringify(result, null, 2))
@@ -87,6 +74,40 @@ function emitCliResult(
   for (const line of formatted.lines) writeLine(stdout, line)
   for (const warning of formatted.warnings) writeLine(stderr, warning)
   return formatted.exitCode
+}
+
+async function resolveCliHandoffSource(params: {
+  readonly rootDir: string
+  readonly stdin: Readable
+  readonly useStdin: boolean
+  readonly task?: string
+  readonly paths?: readonly string[]
+  readonly positionals: readonly string[]
+  readonly scope: 'trailing' | 'all'
+}): Promise<HandoffSource> {
+  const sources: HandoffSource[] = []
+  if (params.useStdin) sources.push({ kind: 'markdown', markdown: await readStreamText(params.stdin), scope: params.scope })
+  if (params.task !== undefined) sources.push({ kind: 'task', task: params.task })
+  if (params.paths !== undefined && params.paths.length > 0) sources.push({ kind: 'paths', paths: params.paths })
+  if (params.positionals.length > 0) {
+    if (sources.length > 0) {
+      throw new ContextContinuationError('invalid-input', 'Positional arguments cannot be combined with --stdin, --task, or --path.')
+    }
+    if (params.positionals.length > 1) {
+      throw new ContextContinuationError('invalid-input', 'Usage: fbcc handoff [<task-or-md-file>] [--task <task>] [--path <path>...] [--stdin]')
+    }
+    const arg = params.positionals[0]!
+    return existsSync(resolve(params.rootDir, arg)) && /\.mdx?$|\.markdown$|\.txt$/i.test(arg)
+      ? { kind: 'markdown', markdown: readFileSync(resolve(params.rootDir, arg), 'utf8'), scope: params.scope }
+      : { kind: 'task', task: arg }
+  }
+  if (sources.length === 0) {
+    return { kind: 'markdown', markdown: await readStreamText(params.stdin), scope: params.scope }
+  }
+  if (sources.length > 1) {
+    throw new ContextContinuationError('invalid-input', 'Specify exactly one of --stdin, --task, or --path.')
+  }
+  return sources[0]!
 }
 
 /** Run the `fbcc` CLI and return its process exit code. */
@@ -152,14 +173,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   const archiveRootDir = asString(values['archive-dir'])
   const defaultPlaceholder = Boolean(values['placeholder-by-default'])
     || /^(?:1|true)$/i.test(process.env.FBCC_PLACEHOLDER_BY_DEFAULT ?? '')
-  const prompt = values.prompt !== undefined
-    ? templateConfigFromOptionalString(asString(values.prompt))
-    : undefined
-  const opening = values.opening !== undefined
-    ? templateConfigFromOptionalString(asString(values.opening))
-    : undefined
+  const prompt = values.prompt !== undefined ? templateConfigFromOptionalString(asString(values.prompt)) : undefined
+  const opening = values.opening !== undefined ? templateConfigFromOptionalString(asString(values.opening)) : undefined
   const locale = asString(values.locale)
   const asJson = Boolean(values.json)
+  const scope = values.all ? 'all' : 'trailing'
+  const paths = Array.isArray(values.path) ? values.path.filter((p): p is string => typeof p === 'string') : undefined
 
   const service = createContextContinuationService({
     rootDir,
@@ -181,89 +200,58 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         const markdown = values.stdin || positionals.length === 0
           ? await readStreamText(stdin)
           : readFileSync(resolve(rootDir, positionals[0]!), 'utf8')
-        const parsedExtract = parseExtractLinksArgs({
-          markdown,
-          scope: values.all ? 'all' : 'trailing',
-          verifyOnDisk: !values['no-verify'],
-        })
-        if (!parsedExtract.ok) throw new ContextContinuationError(parsedExtract.code, parsedExtract.message)
-        return emitCliResult(service.extractLinks(parsedExtract.value), asJson, stdout, stderr)
+        return emitCliResult(
+          service.extractLinks({ markdown, scope, verifyOnDisk: !values['no-verify'] }),
+          asJson,
+          stdout,
+          stderr,
+        )
       }
 
       case 'handoff': {
-        const explicitTask = asString(values.task)
-        const explicitPaths = asStringArray(values.path)
-        const arg = positionals[0]
-        const base: Record<string, unknown> = {
-          ...(opening !== undefined ? { opening } : {}),
-          ...(locale !== undefined ? { locale } : {}),
-          ...(values.all ? { scope: 'all' } : {}),
-        }
-        let rawHandoff: Record<string, unknown>
-        if (values.stdin) {
-          if (positionals.length > 0) {
-            throw new ContextContinuationError('invalid-input', '--stdin cannot be combined with positional arguments.')
-          }
-          rawHandoff = {
-            ...base,
-            markdown: await readStreamText(stdin),
-            ...(explicitTask !== undefined ? { task: explicitTask } : {}),
-            ...(explicitPaths !== undefined ? { paths: explicitPaths } : {}),
-          }
-        } else if (explicitTask !== undefined || explicitPaths !== undefined) {
-          if (positionals.length > 0) {
-            throw new ContextContinuationError('invalid-input', '--task/--path cannot be combined with positional arguments.')
-          }
-          rawHandoff = {
-            ...base,
-            ...(explicitTask !== undefined ? { task: explicitTask } : {}),
-            ...(explicitPaths !== undefined ? { paths: explicitPaths } : {}),
-          }
-        } else if (arg === undefined) {
-          rawHandoff = { ...base, markdown: await readStreamText(stdin) }
-        } else if (positionals.length > 1) {
-          throw new ContextContinuationError('invalid-input', 'Usage: fbcc handoff [<task-or-md-file>] [--task <task>] [--path <path>...] [--stdin]')
-        } else if (existsSync(resolve(rootDir, arg)) && /\.mdx?$|\.markdown$|\.txt$/i.test(arg)) {
-          rawHandoff = { ...base, markdown: readFileSync(resolve(rootDir, arg), 'utf8') }
-        } else {
-          rawHandoff = { ...base, task: arg }
-        }
-        const parsedHandoff = parseHandoffArgs(rawHandoff)
-        if (!parsedHandoff.ok) throw new ContextContinuationError(parsedHandoff.code, parsedHandoff.message)
-        return emitCliResult(service.prepareHandoff(parsedHandoff.value), asJson, stdout, stderr)
+        const source = await resolveCliHandoffSource({
+          rootDir,
+          stdin,
+          useStdin: Boolean(values.stdin),
+          task: asString(values.task),
+          paths,
+          positionals,
+          scope,
+        })
+        return emitCliResult(service.prepareHandoff({ source }), asJson, stdout, stderr)
       }
 
       case 'create': {
         if (positionals.length !== 1) {
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc create <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
         }
-        const parsedArgs = parseContextRecordsArgs({
-          action: 'create',
-          slug: positionals[0],
-          title: asString(values.title),
-          date: asString(values.date),
-          placeholder: values['no-placeholder']
-            ? false
-            : (values.placeholder ? true : undefined),
-          requireTemplate: values['require-template'] ? true : undefined,
-          templatePath: asString(values.template),
-          dryRun: values['dry-run'] ? true : undefined,
-        }, { allowTemplatePath: true })
-        if (!parsedArgs.ok) throw new ContextContinuationError(parsedArgs.code, parsedArgs.message)
-        return emitCliResult(service.executeRecords(parsedArgs.value), asJson, stdout, stderr)
+        return emitCliResult(
+          service.executeRecords({
+            action: 'create',
+            slug: positionals[0]!,
+            title: asString(values.title),
+            date: asString(values.date),
+            placeholder: values['no-placeholder'] ? false : (values.placeholder ? true : undefined),
+            requireTemplate: Boolean(values['require-template']),
+            templatePath: asString(values.template),
+            dryRun: Boolean(values['dry-run']),
+          }),
+          asJson,
+          stdout,
+          stderr,
+        )
       }
 
       case 'establish': {
         if (positionals.length !== 1) {
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc establish <task> [--dry-run]')
         }
-        const parsedArgs = parseContextRecordsArgs({
-          action: 'establish',
-          task: positionals[0],
-          dryRun: values['dry-run'] ? true : undefined,
-        })
-        if (!parsedArgs.ok) throw new ContextContinuationError(parsedArgs.code, parsedArgs.message)
-        return emitCliResult(service.executeRecords(parsedArgs.value), asJson, stdout, stderr)
+        return emitCliResult(
+          service.executeRecords({ action: 'establish', task: positionals[0]!, dryRun: Boolean(values['dry-run']) }),
+          asJson,
+          stdout,
+          stderr,
+        )
       }
 
       case 'list':
@@ -285,22 +273,24 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         if (positionals.length !== 1) {
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
         }
-        const parsedArgs = parseContextRecordsArgs({
-          action: 'archive',
-          task: positionals[0],
-          dropScratch: values['drop-scratch'] ? true : undefined,
-          forcePlaceholder: values['force-placeholder'] ? true : undefined,
-          longerThanUsualDeadbeef: values['longer-than-usual-deadbeef'] ? true : undefined,
-          dryRun: values['dry-run'] ? true : undefined,
-        })
-        if (!parsedArgs.ok) throw new ContextContinuationError(parsedArgs.code, parsedArgs.message)
-        return emitCliResult(service.executeRecords(parsedArgs.value), asJson, stdout, stderr)
+        return emitCliResult(
+          service.executeRecords({
+            action: 'archive',
+            task: positionals[0]!,
+            dropScratch: Boolean(values['drop-scratch']),
+            forcePlaceholder: Boolean(values['force-placeholder'] || values['longer-than-usual-deadbeef']),
+            dryRun: Boolean(values['dry-run']),
+          }),
+          asJson,
+          stdout,
+          stderr,
+        )
       }
 
       case 'audit':
         return emitCliResult(service.executeRecords({ action: 'audit' }), asJson, stdout, stderr)
 
-      case 'mcp': {
+      case 'mcp':
         await attachMcpStreams(stdin, stdout, {
           rootDir,
           contextDir,
@@ -311,7 +301,6 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           ...(locale !== undefined ? { locale } : {}),
         })
         return 0
-      }
 
       default:
         writeLine(stderr, `Unknown command: ${command}`)

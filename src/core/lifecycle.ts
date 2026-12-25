@@ -105,7 +105,8 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function previewList(items: readonly string[], limit = 5): string {
+/** Format a short comma-separated preview, appending `+<n> more` when truncated. */
+export function previewList(items: readonly string[], limit = 5): string {
   const shown = items.slice(0, limit).join(', ')
   return items.length > limit ? `${shown}, +${items.length - limit} more` : shown
 }

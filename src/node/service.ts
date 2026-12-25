@@ -1,11 +1,12 @@
 /**
- * Unified application service interface, shared request schemas/parsers, and
- * dual-modal text presenter shared by the `fbcc` CLI, stdio MCP server, and
- * DSH Plugin Host adapter.
+ * Unified four-operation application service, shared request schemas/parsers,
+ * and dual-modal text presenter consumed by the `fbcc` CLI, stdio MCP server,
+ * and DSH Plugin Host adapter.
  */
 
 import {
   DEFAULT_CONTEXT_DIR,
+  isPlainObject,
   resolvePromptText,
   templateConfigFromOptionalString,
   validateContextDir,
@@ -13,20 +14,72 @@ import {
 } from '../core/config.js'
 import {
   ContextContinuationError,
+  isContextContinuationError,
   type ContextErrorCode,
 } from '../core/errors.js'
 import type { HandoffPayload } from '../core/handoff.js'
+import { previewList } from '../core/lifecycle.js'
 import type { ExtractLinksScope, MatchedContextTarget } from '../core/links.js'
 import {
-  executeContextRecords,
-  extractNodeContextTargets,
+  archiveRecord,
+  auditRecords,
+  createRecord,
+  establishRecord,
+  extractTargets,
+  listRecords,
   resolveContextPaths,
-  resolveHandoffTarget,
-  type ContextRecordsExecutionResult,
-  type ParsedContextRecordsArgs,
+  resolveHandoff,
+  type ArchiveTaskResult,
+  type AuditReport,
+  type CreateTaskResult,
+  type EstablishTaskResult,
+  type HandoffSource,
+  type TaskRecordSummary,
 } from './records.js'
 
-/** Structured output returned by {@link ContextContinuationService.getPrompt}. */
+/** Supported lifecycle actions exposed by the unified `context_records` tool. */
+export const CONTEXT_RECORDS_ACTIONS = ['list', 'create', 'establish', 'archive', 'audit'] as const
+
+/** One lifecycle action identifier for `context_records`. */
+export type ContextRecordsAction = (typeof CONTEXT_RECORDS_ACTIONS)[number]
+
+/** Validated input union for `context_records`. */
+export type ParsedContextRecordsArgs =
+  | { readonly action: 'list' | 'audit' }
+  | {
+    readonly action: 'create'
+    readonly slug: string
+    readonly title?: string
+    readonly date?: string
+    readonly placeholder?: boolean
+    readonly requireTemplate?: boolean
+    readonly templatePath?: string
+    readonly dryRun?: boolean
+  }
+  | { readonly action: 'establish'; readonly task: string; readonly dryRun?: boolean }
+  | {
+    readonly action: 'archive'
+    readonly task: string
+    readonly dropScratch?: boolean
+    readonly forcePlaceholder?: boolean
+    readonly dryRun?: boolean
+  }
+
+/** Validated input for link extraction. */
+export interface ParsedExtractLinksArgs {
+  readonly markdown: string
+  readonly scope?: ExtractLinksScope
+  readonly verifyOnDisk?: boolean
+}
+
+/** Validated input for handoff preparation. */
+export interface ParsedHandoffArgs {
+  readonly source: HandoffSource
+  readonly opening?: TemplateConfig
+  readonly locale?: string
+}
+
+/** Structured result returned by `getPrompt`. */
 export interface PromptExecutionResult {
   readonly ok: true
   readonly action: 'prompt'
@@ -35,7 +88,15 @@ export interface PromptExecutionResult {
   readonly prompt: string
 }
 
-/** Structured output returned by {@link ContextContinuationService.extractLinks}. */
+/** Structured result union returned by `executeRecords`. */
+export type ContextRecordsExecutionResult =
+  | { readonly ok: true; readonly action: 'list'; readonly contextDir: string; readonly records: readonly TaskRecordSummary[] }
+  | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string; readonly nextStep?: string } & CreateTaskResult)
+  | ({ readonly ok: true; readonly action: 'establish'; readonly contextDir: string } & EstablishTaskResult)
+  | ({ readonly ok: true; readonly action: 'archive'; readonly contextDir: string } & ArchiveTaskResult)
+  | ({ readonly ok: true; readonly action: 'audit'; readonly contextDir: string } & AuditReport)
+
+/** Structured result returned by `extractLinks`. */
 export interface ExtractLinksExecutionResult {
   readonly ok: true
   readonly action: 'extract'
@@ -44,7 +105,7 @@ export interface ExtractLinksExecutionResult {
   readonly targets: readonly MatchedContextTarget[]
 }
 
-/** Structured output returned by {@link ContextContinuationService.prepareHandoff}. */
+/** Structured result returned by `prepareHandoff`. */
 export interface HandoffExecutionResult extends HandoffPayload {
   readonly ok: true
   readonly action: 'handoff'
@@ -65,26 +126,6 @@ export interface FormattedContextOutput {
   readonly text: string
 }
 
-/** Parsed input for {@link ContextContinuationService.extractLinks}. */
-export interface ParsedExtractLinksArgs {
-  readonly markdown: string
-  readonly scope?: ExtractLinksScope
-  readonly verifyOnDisk?: boolean
-}
-
-/** Exactly one handoff input source. */
-export type HandoffSource =
-  | { readonly kind: 'markdown'; readonly markdown: string; readonly scope?: ExtractLinksScope }
-  | { readonly kind: 'task'; readonly task: string }
-  | { readonly kind: 'paths'; readonly paths: readonly string[] }
-
-/** Parsed input for {@link ContextContinuationService.prepareHandoff}. */
-export interface ParsedHandoffArgs {
-  readonly source: HandoffSource
-  readonly opening?: TemplateConfig
-  readonly locale?: string
-}
-
 /** Configuration bound to a {@link ContextContinuationService} instance. */
 export interface ContextServiceConfig {
   readonly rootDir?: string
@@ -97,37 +138,41 @@ export interface ContextServiceConfig {
   readonly surface?: 'tool' | 'cli'
 }
 
+type PathOverrides = { readonly rootDir?: string; readonly contextDir?: string }
+type PromptOverrides = { readonly contextDir?: string; readonly placeholderByDefault?: boolean; readonly prompt?: TemplateConfig }
+type RecordsOverrides = PathOverrides & { readonly archiveRootDir?: string; readonly placeholderByDefault?: boolean }
+type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string }
+
 /** Unified four-operation application interface over Node filesystem primitives. */
 export interface ContextContinuationService {
-  getPrompt(overrides?: {
-    readonly contextDir?: string
-    readonly placeholderByDefault?: boolean
-    readonly prompt?: TemplateConfig
-  }): PromptExecutionResult
-  executeRecords(
-    args: ParsedContextRecordsArgs,
-    overrides?: {
-      readonly rootDir?: string
-      readonly contextDir?: string
-      readonly archiveRootDir?: string
-      readonly placeholderByDefault?: boolean
-    },
-  ): ContextRecordsExecutionResult
-  extractLinks(
-    args: ParsedExtractLinksArgs,
-    overrides?: {
-      readonly rootDir?: string
-      readonly contextDir?: string
-    },
-  ): ExtractLinksExecutionResult
-  prepareHandoff(
-    args: ParsedHandoffArgs,
-    overrides?: {
-      readonly rootDir?: string
-      readonly contextDir?: string
-    },
-  ): HandoffExecutionResult
+  getPrompt(overrides?: PromptOverrides): PromptExecutionResult
+  executeRecords(args: ParsedContextRecordsArgs, overrides?: RecordsOverrides): ContextRecordsExecutionResult
+  extractLinks(args: ParsedExtractLinksArgs, overrides?: PathOverrides): ExtractLinksExecutionResult
+  prepareHandoff(args: ParsedHandoffArgs, overrides?: PathOverrides): HandoffExecutionResult
 }
+
+/** Shared JSON Schema for `context_records` parameters. */
+export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['action'],
+  properties: {
+    action: {
+      type: 'string',
+      enum: CONTEXT_RECORDS_ACTIONS,
+      description: 'Lifecycle action: list active records, create a dated record, establish a confirmed .deadbeef placeholder, archive a completed or unestablished record, or audit duplicates/scratch/placeholders.',
+    },
+    slug: { type: 'string', description: 'ASCII kebab-case slug without a YYYY-MM-DD prefix. Required for create.' },
+    title: { type: 'string', description: 'Optional display title for create.' },
+    date: { type: 'string', description: 'Optional YYYY-MM-DD calendar date for create (defaults to local today).' },
+    placeholder: { type: 'boolean', description: 'Write an empty .deadbeef placeholder marker on create. When omitted, follows placeholderByDefault.' },
+    requireTemplate: { type: 'boolean', description: 'Fail instead of falling back to the built-in template when _template/README.md is missing.' },
+    task: { type: 'string', description: 'Dated record name, active slug, or path under the context folder. Required for establish and archive.' },
+    dropScratch: { type: 'boolean', description: 'Allow archive to remove non-empty scratch/ contents.' },
+    forcePlaceholder: { type: 'boolean', description: 'Allow archive to route a heavy .deadbeef directory into deadbeef/.' },
+    dryRun: { type: 'boolean', description: 'Preview create, establish, or archive without modifying disk.' },
+  },
+} as const
 
 /** Shared JSON Schema for `context_extract_links` parameters. */
 export const CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA = {
@@ -135,19 +180,9 @@ export const CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA = {
   additionalProperties: false,
   required: ['markdown'],
   properties: {
-    markdown: {
-      type: 'string',
-      description: 'Assistant reply or Markdown text to scan.',
-    },
-    scope: {
-      type: 'string',
-      enum: ['trailing', 'all'],
-      description: 'Scan only the trailing citation cluster (default) or the full document.',
-    },
-    verifyOnDisk: {
-      type: 'boolean',
-      description: 'Verify links on disk (upgrade bare directories to trailing "/" and filter escaping symlinks). Defaults to true.',
-    },
+    markdown: { type: 'string', description: 'Assistant reply or Markdown text to scan.' },
+    scope: { type: 'string', enum: ['trailing', 'all'], description: 'Scan only the trailing citation cluster (default) or the full document.' },
+    verifyOnDisk: { type: 'boolean', description: 'Verify links on disk (upgrade bare directories to trailing "/" and filter escaping symlinks). Defaults to true.' },
   },
 } as const
 
@@ -156,92 +191,115 @@ export const CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    markdown: {
-      type: 'string',
-      description: 'Markdown text containing context file or directory links.',
-    },
-    task: {
-      type: 'string',
-      description: 'Active task directory name, slug, or path.',
-    },
-    paths: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Explicit file or directory paths inside the context directory.',
-    },
-    openingTemplate: {
-      type: 'string',
-      description: 'Custom opening prompt template (empty string disables opening text).',
-    },
-    locale: {
-      type: 'string',
-      description: 'Locale code for default opening text.',
-    },
-    scope: {
-      type: 'string',
-      enum: ['trailing', 'all'],
-      description: 'Link extraction scope when using markdown: trailing (default) or all.',
-    },
+    markdown: { type: 'string', description: 'Markdown text containing context file or directory links.' },
+    task: { type: 'string', description: 'Active task directory name, slug, or path.' },
+    paths: { type: 'array', items: { type: 'string' }, description: 'Explicit file or directory paths inside the context directory.' },
+    openingTemplate: { type: 'string', description: 'Custom opening prompt template (empty string disables opening text).' },
+    locale: { type: 'string', description: 'Locale code for default opening text.' },
+    scope: { type: 'string', enum: ['trailing', 'all'], description: 'Link extraction scope when using markdown: trailing (default) or all.' },
   },
 } as const
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+function optString(obj: Record<string, unknown>, key: string): string | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw new ContextContinuationError('invalid-input', `Argument "${key}" must be a string.`)
+  return value
 }
 
-function previewList(items: readonly string[], limit = 5): string {
-  const shown = items.slice(0, limit).join(', ')
-  return items.length > limit ? `${shown}, +${items.length - limit} more` : shown
+function optBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') throw new ContextContinuationError('invalid-input', `Argument "${key}" must be a boolean.`)
+  return value
 }
 
-function parseScope(value: unknown): { readonly ok: true; readonly value: ExtractLinksScope | undefined } | { readonly ok: false; readonly message: string } {
-  if (value === undefined) return { ok: true, value: undefined }
-  if (value === 'trailing' || value === 'all') return { ok: true, value }
-  return { ok: false, message: 'Argument "scope" must be "trailing" or "all".' }
+function optScope(obj: Record<string, unknown>): ExtractLinksScope | undefined {
+  const value = obj.scope
+  if (value === undefined) return undefined
+  if (value === 'trailing' || value === 'all') return value
+  throw new ContextContinuationError('invalid-input', 'Argument "scope" must be "trailing" or "all".')
 }
 
-function parseTemplateConfigObject(
-  value: unknown,
-  field: string,
-): { readonly ok: true; readonly value: TemplateConfig } | { readonly ok: false; readonly message: string } {
-  if (!isPlainObject(value)) {
-    return { ok: false, message: `Argument "${field}" must be a TemplateConfig object.` }
-  }
-  const mode = value.mode
-  if (mode === 'builtin') return { ok: true, value: { mode: 'builtin' } }
-  if (mode === 'disabled') return { ok: true, value: { mode: 'disabled' } }
-  if (mode === 'custom') {
-    if (typeof value.template !== 'string' || value.template.trim() === '') {
-      return { ok: false, message: `Argument "${field}.template" must be a non-empty string when mode is "custom".` }
+function parseWith<T>(raw: unknown, fn: (obj: Record<string, unknown>) => T): ParseResult<T> {
+  if (!isPlainObject(raw)) return { ok: false, code: 'invalid-input', message: 'Arguments must be an object.' }
+  try {
+    return { ok: true, value: fn(raw) }
+  } catch (error) {
+    return {
+      ok: false,
+      code: isContextContinuationError(error) ? error.code : 'invalid-input',
+      message: error instanceof Error ? error.message : String(error),
     }
-    return { ok: true, value: { mode: 'custom', template: value.template } }
   }
-  return { ok: false, message: `Argument "${field}.mode" must be "builtin", "disabled", or "custom".` }
+}
+
+/** Validate and narrow untrusted `context_records` arguments. */
+export function parseContextRecordsArgs(
+  raw: unknown,
+  options?: { readonly allowTemplatePath?: boolean },
+): ParseResult<ParsedContextRecordsArgs> {
+  return parseWith(raw, (obj) => {
+    switch (obj.action) {
+      case 'list':
+      case 'audit':
+        return { action: obj.action }
+      case 'create': {
+        const slug = optString(obj, 'slug')?.trim()
+        if (!slug) throw new ContextContinuationError('invalid-input', 'create requires a non-empty "slug".')
+        const templatePath = optString(obj, 'templatePath')
+        if (templatePath !== undefined && options?.allowTemplatePath !== true) {
+          throw new ContextContinuationError('invalid-input', '"templatePath" is not allowed in this context.')
+        }
+        return {
+          action: 'create',
+          slug,
+          title: optString(obj, 'title'),
+          date: optString(obj, 'date'),
+          placeholder: optBoolean(obj, 'placeholder'),
+          requireTemplate: optBoolean(obj, 'requireTemplate'),
+          templatePath,
+          dryRun: optBoolean(obj, 'dryRun'),
+        }
+      }
+      case 'establish': {
+        const task = optString(obj, 'task')?.trim()
+        if (!task) throw new ContextContinuationError('invalid-input', 'establish requires a non-empty "task".')
+        return { action: 'establish', task, dryRun: optBoolean(obj, 'dryRun') }
+      }
+      case 'archive': {
+        const task = optString(obj, 'task')?.trim()
+        if (!task) throw new ContextContinuationError('invalid-input', 'archive requires a non-empty "task".')
+        const force = optBoolean(obj, 'forcePlaceholder')
+        const longer = optBoolean(obj, 'longerThanUsualDeadbeef')
+        return {
+          action: 'archive',
+          task,
+          dropScratch: optBoolean(obj, 'dropScratch'),
+          forcePlaceholder: force === true || longer === true ? true : (force === false || longer === false ? false : undefined),
+          dryRun: optBoolean(obj, 'dryRun'),
+        }
+      }
+      default:
+        throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", or "audit".')
+    }
+  })
 }
 
 /** Validate and narrow untrusted `extractLinks` arguments. */
-export function parseExtractLinksArgs(
-  raw: unknown,
-): { readonly ok: true; readonly value: ParsedExtractLinksArgs } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string } {
-  if (!isPlainObject(raw)) {
-    return { ok: false, code: 'invalid-input', message: 'Arguments must be an object.' }
-  }
-  if (typeof raw.markdown !== 'string') {
-    return { ok: false, code: 'invalid-input', message: 'Missing required string argument "markdown".' }
-  }
-  const scope = parseScope(raw.scope)
-  if (!scope.ok) return { ok: false, code: 'invalid-input', message: scope.message }
-  if (raw.verifyOnDisk !== undefined && typeof raw.verifyOnDisk !== 'boolean') {
-    return { ok: false, code: 'invalid-input', message: 'Argument "verifyOnDisk" must be a boolean.' }
-  }
-  return {
-    ok: true,
-    value: {
-      markdown: raw.markdown,
-      ...(scope.value !== undefined ? { scope: scope.value } : {}),
-      ...(raw.verifyOnDisk !== undefined ? { verifyOnDisk: raw.verifyOnDisk } : {}),
-    },
-  }
+export function parseExtractLinksArgs(raw: unknown): ParseResult<ParsedExtractLinksArgs> {
+  return parseWith(raw, (obj) => {
+    if (typeof obj.markdown !== 'string') {
+      throw new ContextContinuationError('invalid-input', 'Missing required string argument "markdown".')
+    }
+    const scope = optScope(obj)
+    const verifyOnDisk = optBoolean(obj, 'verifyOnDisk')
+    return {
+      markdown: obj.markdown,
+      ...(scope !== undefined ? { scope } : {}),
+      ...(verifyOnDisk !== undefined ? { verifyOnDisk } : {}),
+    }
+  })
 }
 
 /** Validate and narrow untrusted `prepareHandoff` arguments. */
@@ -251,106 +309,65 @@ export function parseHandoffArgs(
     readonly allowedSources?: readonly HandoffSource['kind'][]
     readonly allowDelimitedPathsString?: boolean
   },
-): { readonly ok: true; readonly value: ParsedHandoffArgs } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string } {
-  if (!isPlainObject(raw)) {
-    return { ok: false, code: 'invalid-input', message: 'Arguments must be an object.' }
-  }
-  const allowedSources = options?.allowedSources ?? (['markdown', 'task', 'paths'] as const)
-  const allowedSet = new Set<HandoffSource['kind']>(allowedSources)
+): ParseResult<ParsedHandoffArgs> {
+  return parseWith(raw, (obj) => {
+    const allowedSources = options?.allowedSources ?? (['markdown', 'task', 'paths'] as const)
+    const allowedLabel = allowedSources.map(kind => `"${kind}"`).join(', ')
+    const scope = optScope(obj)
+    const locale = optString(obj, 'locale')
+    const openingTemplate = optString(obj, 'openingTemplate')
 
-  const scope = parseScope(raw.scope)
-  if (!scope.ok) return { ok: false, code: 'invalid-input', message: scope.message }
-
-  if (raw.locale !== undefined && typeof raw.locale !== 'string') {
-    return { ok: false, code: 'invalid-input', message: 'Argument "locale" must be a string.' }
-  }
-
-  const hasOpening = raw.opening !== undefined
-  const hasOpeningTemplate = raw.openingTemplate !== undefined
-  if (hasOpening && hasOpeningTemplate) {
-    return { ok: false, code: 'invalid-input', message: 'Specify at most one of "opening" or "openingTemplate".' }
-  }
-  let opening: TemplateConfig | undefined
-  if (hasOpening) {
-    const parsedOpening = parseTemplateConfigObject(raw.opening, 'opening')
-    if (!parsedOpening.ok) return { ok: false, code: 'invalid-input', message: parsedOpening.message }
-    opening = parsedOpening.value
-  } else if (hasOpeningTemplate) {
-    if (typeof raw.openingTemplate !== 'string') {
-      return { ok: false, code: 'invalid-input', message: 'Argument "openingTemplate" must be a string.' }
+    const candidates: HandoffSource[] = []
+    if (obj.markdown !== undefined) {
+      const markdown = optString(obj, 'markdown')!
+      candidates.push({ kind: 'markdown', markdown, ...(scope !== undefined ? { scope } : {}) })
     }
-    opening = templateConfigFromOptionalString(raw.openingTemplate)
-  }
-
-  const candidates: HandoffSource[] = []
-  if (raw.markdown !== undefined) {
-    if (typeof raw.markdown !== 'string') {
-      return { ok: false, code: 'invalid-input', message: 'Argument "markdown" must be a string.' }
+    if (obj.task !== undefined) {
+      const task = optString(obj, 'task')?.trim()
+      if (!task) throw new ContextContinuationError('invalid-input', 'handoff "task" must be a non-empty string.')
+      candidates.push({ kind: 'task', task })
     }
-    candidates.push({
-      kind: 'markdown',
-      markdown: raw.markdown,
-      ...(scope.value !== undefined ? { scope: scope.value } : {}),
-    })
-  }
-  if (raw.task !== undefined) {
-    if (typeof raw.task !== 'string' || raw.task.trim() === '') {
-      return { ok: false, code: 'invalid-input', message: 'handoff "task" must be a non-empty string.' }
-    }
-    candidates.push({ kind: 'task', task: raw.task.trim() })
-  }
-  if (raw.paths !== undefined) {
-    let list: string[]
-    if (Array.isArray(raw.paths)) {
-      if (raw.paths.length === 0 || !raw.paths.every(item => typeof item === 'string' && item.trim() !== '')) {
-        return { ok: false, code: 'invalid-input', message: 'handoff "paths" must be a non-empty string array.' }
+    if (obj.paths !== undefined) {
+      let paths: string[]
+      if (Array.isArray(obj.paths)) {
+        if (obj.paths.length === 0 || !obj.paths.every(item => typeof item === 'string' && item.trim() !== '')) {
+          throw new ContextContinuationError('invalid-input', 'handoff "paths" must be a non-empty string array.')
+        }
+        paths = obj.paths.map(item => (item as string).trim())
+      } else if (options?.allowDelimitedPathsString && typeof obj.paths === 'string') {
+        paths = obj.paths.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
+        if (paths.length === 0) throw new ContextContinuationError('invalid-input', 'handoff "paths" must contain at least one path.')
+      } else {
+        throw new ContextContinuationError('invalid-input', 'handoff "paths" must be a non-empty string array.')
       }
-      list = raw.paths.map(item => (item as string).trim())
-    } else if (options?.allowDelimitedPathsString && typeof raw.paths === 'string') {
-      list = raw.paths.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
-      if (list.length === 0) {
-        return { ok: false, code: 'invalid-input', message: 'handoff "paths" must contain at least one path.' }
-      }
-    } else {
-      return { ok: false, code: 'invalid-input', message: 'handoff "paths" must be a non-empty string array.' }
+      candidates.push({ kind: 'paths', paths })
     }
-    candidates.push({ kind: 'paths', paths: list })
-  }
 
-  const allowedLabel = allowedSources.map(kind => `"${kind}"`).join(', ')
-  if (candidates.length !== 1) {
-    return {
-      ok: false,
-      code: 'invalid-input',
-      message: `handoff requires exactly one of ${allowedLabel}.`,
+    if (candidates.length !== 1) {
+      throw new ContextContinuationError('invalid-input', `handoff requires exactly one of ${allowedLabel}.`)
     }
-  }
-  const source = candidates[0]!
-  if (!allowedSet.has(source.kind)) {
-    return {
-      ok: false,
-      code: 'invalid-input',
-      message: `handoff source "${source.kind}" is not allowed; expected one of ${allowedLabel}.`,
+    const source = candidates[0]!
+    if (!allowedSources.includes(source.kind)) {
+      throw new ContextContinuationError('invalid-input', `handoff source "${source.kind}" is not allowed; expected one of ${allowedLabel}.`)
     }
-  }
-
-  return {
-    ok: true,
-    value: {
+    return {
       source,
-      ...(opening !== undefined ? { opening } : {}),
-      ...(raw.locale !== undefined ? { locale: raw.locale } : {}),
-    },
+      ...(openingTemplate !== undefined ? { opening: templateConfigFromOptionalString(openingTemplate) } : {}),
+      ...(locale !== undefined ? { locale } : {}),
+    }
+  })
+}
+
+function nextStepForPlaceholderCreate(target: string, surface: 'tool' | 'cli', placeholderPath: string): string {
+  if (surface === 'cli') {
+    return `Keep ${placeholderPath} while exploring; run \`fbcc establish ${target}\` once confirmed, or \`fbcc archive ${target}\` to route into deadbeef/`
   }
+  return `Keep .deadbeef while exploring; call context_records {"action":"establish","task":${JSON.stringify(target)}} once active work is confirmed, or {"action":"archive","task":${JSON.stringify(target)}} to route an unestablished placeholder into deadbeef/.`
 }
 
 /** Format any structured service result into lines, stderr warnings, exit code, and combined text. */
 export function formatContextResult(result: ContextExecutionResult): FormattedContextOutput {
-  const finish = (
-    lines: readonly string[],
-    warnings: readonly string[] = [],
-    exitCode: 0 | 1 = 0,
-  ): FormattedContextOutput => ({
+  const finish = (lines: readonly string[], warnings: readonly string[] = [], exitCode: 0 | 1 = 0): FormattedContextOutput => ({
     lines,
     warnings,
     exitCode,
@@ -365,10 +382,8 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
     case 'handoff':
       return finish(result.promptText === '' ? [] : [result.promptText])
     case 'list': {
-      if (result.records.length === 0) {
-        return finish([`No active context records under ${result.contextDir}/.`])
-      }
-      const lines = [
+      if (result.records.length === 0) return finish([`No active context records under ${result.contextDir}/.`])
+      return finish([
         `Active records under ${result.contextDir}/:`,
         ...result.records.map((record) => {
           const flags = [
@@ -378,8 +393,7 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
           ].filter(Boolean).join(', ')
           return `- ${record.name}${flags ? ` [${flags}]` : ''} — ${record.title} (${record.files.length} file(s))`
         }),
-      ]
-      return finish(lines)
+      ])
     }
     case 'create': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
@@ -398,40 +412,31 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
     }
     case 'archive': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
-      const label = result.bucket === 'deadbeef' ? 'Archived placeholder' : 'Archived'
-      const lines = [`${prefix}${label} ${result.source} -> ${result.destination} (${result.bucket})`]
-      if (result.droppedScratchEntries.length > 0) {
-        lines.push(`${prefix}Dropped ${result.droppedScratchEntries.length} scratch entry(ies).`)
-      }
+      const lines = [`${prefix}${result.bucket === 'deadbeef' ? 'Archived placeholder' : 'Archived'} ${result.source} -> ${result.destination} (${result.bucket})`]
+      if (result.droppedScratchEntries.length > 0) lines.push(`${prefix}Dropped ${result.droppedScratchEntries.length} scratch entry(ies).`)
       const warnings = result.externalReferences.map(
         ref => `${prefix}warning: external reference to ${result.source} at ${ref.file}:${ref.line} (update to ${result.destination})`,
       )
       return finish(lines, warnings)
     }
     case 'audit': {
-      const warnings: string[] = []
-      for (const dup of result.duplicates) {
-        warnings.push(`duplicate: ${dup.taskDir} also exists at ${dup.archiveDir}`)
-      }
-      for (const item of result.nonEmptyScratch) {
-        warnings.push(`non-empty scratch: ${item.scratchDir} (${item.entries.length} entries: ${previewList(item.entries)})`)
-      }
-      for (const item of result.placeholders) {
-        const state = item.assessment.looksLikePlaceholder
-          ? `unestablished (${item.assessment.substantiveLines} line(s), ${item.assessment.substantiveChars} char(s) beyond template)`
-          : `established: ${item.assessment.reasons.join('; ')}`
-        warnings.push(`warning: placeholder ${item.taskDir} (${state})`)
-      }
+      const warnings = [
+        ...result.duplicates.map(dup => `duplicate: ${dup.taskDir} also exists at ${dup.archiveDir}`),
+        ...result.nonEmptyScratch.map(item => `non-empty scratch: ${item.scratchDir} (${item.entries.length} entries: ${previewList(item.entries)})`),
+        ...result.placeholders.map((item) => {
+          const state = item.assessment.looksLikePlaceholder
+            ? `unestablished (${item.assessment.substantiveLines} line(s), ${item.assessment.substantiveChars} char(s) beyond template)`
+            : `established: ${item.assessment.reasons.join('; ')}`
+          return `warning: placeholder ${item.taskDir} (${state})`
+        }),
+      ]
       if (result.duplicates.length > 0 || result.nonEmptyScratch.length > 0) {
-        warnings.push(
-          `audit failed (${result.contextDir}/): ${result.duplicates.length} duplicate(s), ${result.nonEmptyScratch.length} non-empty scratch dir(s), ${result.placeholders.length} placeholder warning(s)`,
-        )
+        warnings.push(`audit failed (${result.contextDir}/): ${result.duplicates.length} duplicate(s), ${result.nonEmptyScratch.length} non-empty scratch dir(s), ${result.placeholders.length} placeholder warning(s)`)
         return finish([], warnings, 1)
       }
       return finish(
         [`ok: 0 duplicate(s), 0 non-empty scratch dir(s), ${result.placeholders.length} placeholder warning(s) (${result.contextDir}/)`],
         warnings,
-        0,
       )
     }
   }
@@ -441,8 +446,13 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
 export function createContextContinuationService(
   configOrGetter: ContextServiceConfig | (() => ContextServiceConfig) = {},
 ): ContextContinuationService {
-  const readConfig = (): ContextServiceConfig =>
-    typeof configOrGetter === 'function' ? configOrGetter() : configOrGetter
+  const readConfig = (): ContextServiceConfig => (typeof configOrGetter === 'function' ? configOrGetter() : configOrGetter)
+  const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides) =>
+    resolveContextPaths({
+      rootDir: overrides?.rootDir ?? cfg.rootDir ?? process.cwd(),
+      contextDir: overrides?.contextDir ?? cfg.contextDir ?? DEFAULT_CONTEXT_DIR,
+      archiveRootDir: overrides?.archiveRootDir ?? cfg.archiveRootDir,
+    })
 
   return {
     getPrompt(overrides) {
@@ -453,78 +463,77 @@ export function createContextContinuationService(
         throw new ContextContinuationError('invalid-input', `Invalid context directory "${rawDir}": ${checked.reason}`)
       }
       const placeholderByDefault = overrides?.placeholderByDefault ?? (cfg.placeholderByDefault === true)
-      const prompt = resolvePromptText({
-        contextDir: checked.normalized,
-        placeholderByDefault,
-        prompt: overrides?.prompt ?? cfg.prompt,
-      })
       return {
         ok: true,
         action: 'prompt',
         contextDir: checked.normalized,
         placeholderByDefault,
-        prompt,
+        prompt: resolvePromptText({
+          contextDir: checked.normalized,
+          placeholderByDefault,
+          prompt: overrides?.prompt ?? cfg.prompt,
+        }),
       }
     },
 
     executeRecords(args, overrides) {
       const cfg = readConfig()
-      return executeContextRecords(args, {
-        rootDir: overrides?.rootDir ?? cfg.rootDir ?? process.cwd(),
-        contextDir: overrides?.contextDir ?? cfg.contextDir ?? DEFAULT_CONTEXT_DIR,
-        archiveRootDir: overrides?.archiveRootDir ?? cfg.archiveRootDir,
-        placeholderByDefault: overrides?.placeholderByDefault ?? (cfg.placeholderByDefault === true),
-        surface: cfg.surface ?? 'tool',
-      })
+      const paths = pathsFor(cfg, overrides)
+      const surface = cfg.surface ?? 'tool'
+      switch (args.action) {
+        case 'list':
+          return { ok: true, action: 'list', contextDir: paths.contextDir, records: listRecords(paths) }
+        case 'audit':
+          return { ok: true, action: 'audit', contextDir: paths.contextDir, ...auditRecords(paths) }
+        case 'create': {
+          const created = createRecord(paths, {
+            slug: args.slug,
+            title: args.title,
+            date: args.date,
+            placeholder: args.placeholder ?? overrides?.placeholderByDefault ?? (cfg.placeholderByDefault === true),
+            requireTemplate: args.requireTemplate,
+            templatePath: args.templatePath,
+            dryRun: args.dryRun,
+          })
+          return {
+            ok: true,
+            action: 'create',
+            contextDir: paths.contextDir,
+            ...created,
+            ...(created.placeholderPath !== undefined
+              ? { nextStep: nextStepForPlaceholderCreate(surface === 'cli' ? created.taskDir : created.name, surface, created.placeholderPath) }
+              : {}),
+          }
+        }
+        case 'establish':
+          return { ok: true, action: 'establish', contextDir: paths.contextDir, ...establishRecord(paths, args) }
+        case 'archive':
+          return { ok: true, action: 'archive', contextDir: paths.contextDir, ...archiveRecord(paths, args) }
+      }
     },
 
     extractLinks(args, overrides) {
-      const cfg = readConfig()
-      const rootDir = overrides?.rootDir ?? cfg.rootDir ?? process.cwd()
-      const contextDir = overrides?.contextDir ?? cfg.contextDir ?? DEFAULT_CONTEXT_DIR
+      const paths = pathsFor(readConfig(), overrides)
       const scope = args.scope ?? 'trailing'
-      const paths = resolveContextPaths({ rootDir, contextDir })
-      const targets = extractNodeContextTargets({
-        rootDir: paths.rootDir,
-        contextDir: paths.contextDir,
-        markdown: args.markdown,
-        scope,
-        verifyOnDisk: args.verifyOnDisk ?? true,
-      })
       return {
         ok: true,
         action: 'extract',
         contextDir: paths.contextDir,
         scope,
-        targets,
+        targets: extractTargets(paths, { markdown: args.markdown, scope, verifyOnDisk: args.verifyOnDisk ?? true }),
       }
     },
 
     prepareHandoff(args, overrides) {
       const cfg = readConfig()
-      const rootDir = overrides?.rootDir ?? cfg.rootDir ?? process.cwd()
-      const contextDir = overrides?.contextDir ?? cfg.contextDir ?? DEFAULT_CONTEXT_DIR
-      const opening = args.opening ?? cfg.opening
-      const locale = args.locale ?? cfg.locale
-      const base = {
-        rootDir,
-        contextDir,
-        ...(opening !== undefined ? { opening } : {}),
-        ...(locale !== undefined ? { locale } : {}),
-      }
-      const payload = args.source.kind === 'markdown'
-        ? resolveHandoffTarget({
-          ...base,
-          markdown: args.source.markdown,
-          scope: args.source.scope,
-        })
-        : args.source.kind === 'task'
-          ? resolveHandoffTarget({ ...base, task: args.source.task })
-          : resolveHandoffTarget({ ...base, paths: args.source.paths })
+      const paths = pathsFor(cfg, overrides)
       return {
         ok: true,
         action: 'handoff',
-        ...payload,
+        ...resolveHandoff(paths, args.source, {
+          opening: args.opening ?? cfg.opening,
+          locale: args.locale ?? cfg.locale,
+        }),
       }
     },
   }

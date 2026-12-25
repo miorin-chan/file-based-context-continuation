@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  ContextContinuationError,
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
   composeHandoffPayload,
@@ -13,10 +14,13 @@ import {
   formatContextMention,
   formatLocalDate,
   hasUserOverride,
+  httpStatusForContextErrorCode,
+  isPlainObject,
   matchContextTargets,
   normalizeContextDir,
   parseMarkdownPathTarget,
   parseRecordName,
+  previewList,
   promoteRecordReadmeStatus,
   renderDefaultRecordTemplate,
   renderRecordTemplate,
@@ -24,6 +28,7 @@ import {
   resolvePromptText,
   scanMarkdownLinkDestinations,
   templateConfigFromOptionalString,
+  toContextContinuationError,
   validateContextDir,
   validateRecordDate,
   validateRecordSlug,
@@ -234,4 +239,20 @@ test('pure lifecycle rules: naming, template rendering, promotion, and placehold
   assert.equal(established.looksLikePlaceholder, false)
   assert.equal(established.completedCheckboxes, 1)
   assert.equal(established.reasons.length, 3)
+
+  assert.equal(isPlainObject({}), true)
+  assert.equal(isPlainObject([]), false)
+  assert.equal(isPlainObject(null), false)
+  assert.equal(previewList(['a', 'b', 'c'], 2), 'a, b, +1 more')
+
+  assert.equal(httpStatusForContextErrorCode('not-found'), 404)
+  for (const code of ['already-exists', 'scratch-not-empty', 'placeholder-established'] as const) {
+    assert.equal(httpStatusForContextErrorCode(code), 409)
+  }
+  for (const code of ['invalid-input', 'missing-template', 'reserved-directory', 'outside-context', 'not-a-directory'] as const) {
+    assert.equal(httpStatusForContextErrorCode(code), 400)
+  }
+  assert.equal(toContextContinuationError(new Error('boom'), 'not-found').code, 'not-found')
+  const domain = new ContextContinuationError('outside-context', 'nope')
+  assert.equal(toContextContinuationError(domain, 'not-found'), domain)
 })

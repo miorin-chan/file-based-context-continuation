@@ -18,9 +18,10 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 and pure record lifecycle rules.
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
   `executeRecords`, `extractLinks`, `prepareHandoff`), dual-modal `formatContextResult`,
-  shared parameter schemas and parsers (`parseContextRecordsArgs`, `parseExtractLinksArgs`,
-  `parseHandoffArgs`), disk-verified `extractNodeContextTargets` and path-only `resolveHandoffTarget`,
-  plus the underlying record lifecycle primitives.
+  shared parameter schemas and parsers (`parseContextRecordsArgs`, `parseExtractLinksArgs`, `parseHandoffArgs`),
+  and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
+  escaping symlinks filtered).
 - `./mcp`: `createMcpServer`, `attachMcpStreams`, and `runMcpStdioServer` (supports both newline-delimited JSON
   and `Content-Length` framing).
 - `./cli` / `fbcc`: command-line and stdio MCP entrypoint.

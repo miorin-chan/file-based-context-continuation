@@ -16,8 +16,9 @@
   默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
 - `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` /
   `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态 `formatContextResult`、
-  共享 Schema 与解析器（`parseContextRecordsArgs`、`parseExtractLinksArgs`、`parseHandoffArgs`）、
-  带磁盘核验的 `extractNodeContextTargets` 与仅返回路径的 `resolveHandoffTarget`，以及底层记录生命周期原语。
+  共享 Schema 与解析器（`parseContextRecordsArgs`、`parseExtractLinksArgs`、`parseHandoffArgs`），
+  以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
+  `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：`createMcpServer`、`attachMcpStreams`、`runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
 - `./cli` / `fbcc`：命令行与 MCP 启动入口。
 

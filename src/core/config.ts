@@ -86,15 +86,20 @@ export type TemplateConfig =
   | { readonly mode: 'disabled' }
   | { readonly mode: 'custom'; readonly template: string }
 
+/** Narrow an unknown value to a non-null, non-array record. */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** Normalize an untrusted runtime value into a valid {@link TemplateConfig}. */
 export function normalizeTemplateConfig(raw: unknown): TemplateConfig {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     return { mode: 'builtin' }
   }
-  const mode = (raw as { readonly mode?: unknown }).mode
+  const mode = raw.mode
   if (mode === 'disabled') return { mode: 'disabled' }
   if (mode === 'custom') {
-    const template = (raw as { readonly template?: unknown }).template
+    const template = raw.template
     if (typeof template === 'string' && template.trim() !== '') {
       return { mode: 'custom', template }
     }
@@ -189,10 +194,7 @@ export function normalizeContextDir(raw: unknown): string {
 
 /** Check whether a user override layer explicitly sets `field`. */
 export function hasUserOverride(userLayer: unknown, field: keyof ContextContinuationConfig): boolean {
-  return typeof userLayer === 'object'
-    && userLayer !== null
-    && !Array.isArray(userLayer)
-    && Object.hasOwn(userLayer, field)
+  return isPlainObject(userLayer) && Object.hasOwn(userLayer, field)
 }
 
 /** Replace every literal `{{dir}}` token with the normalized context directory. */

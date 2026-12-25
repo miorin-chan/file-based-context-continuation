@@ -30,7 +30,7 @@
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA` / `parseExtractLinksArgs`、`CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA` / `parseHandoffArgs`）、带磁盘核验的 `extractNodeContextTargets` 与 `resolveHandoffTarget`，以及底层记录生命周期原语。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA` / `parseExtractLinksArgs`、`CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA` / `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
 | `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`，`content[0].text` 输出 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 Prompts（2 个，支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
 | `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
 
@@ -41,7 +41,7 @@
   外部绝对目录归档至 `<parent>/archive/<basename>/`（若直挂磁盘根目录则落入 `<contextDir>/_archive/`）。
   路径包含判定兼容 macOS `/var` ↔ `/private/var` 等符号链接前缀，同时保留用户书写拼写用于展示。
 - **严格目录边界、磁盘核验与只传路径**：
-  Node 层的 `extractNodeContextTargets` 与 `resolveHandoffTarget` 默认启用磁盘核验（`verifyOnDisk: true`，
+  `ContextContinuationService.extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（`verifyOnDisk: true`，
   CLI 可用 `--no-verify` 关闭），自动将漏写尾斜杠的目录链接升级为带尾斜杠的 `directory` 目标、
   过滤逃出 `contextDir` 的符号链接与指向普通文件的尾斜杠链接；
   按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`）而不再枚举子文件，且全程不读取或内联任何文件内容。
@@ -60,7 +60,7 @@
   `prompt`/`opening` 通过 `{ mode: 'builtin' | 'disabled' | 'custom', template? }` 明确区分三态，不再靠字符串比对）；
 `create` / `archive` 输出与报错均附带下一步指引，`establish` 与 `archive` 使用 `lstatSync` 拒绝符号链接记录目录。
 - **通用外部引用扫描**：
-  `findTaskReferences` 与 `auditTaskRecords` 共享单次批扫描 `findTaskReferencesBatch`（无占位目录时零扫描），
+  内部 `archiveRecord` 与 `auditRecords` 共享单次批扫描 `findTaskReferencesBatch`（无占位目录时零扫描），
   递归读取 `rootDir` 下的 `*.md` / `*.markdown` 并跳过符号链接、点目录、常见构建/缓存目录、
   `<rootDir>/.gitignore` 声明的无通配符目录、活跃 `contextDir` 与归档目录。
 - **MCP 边界**：仅声明 `tools` 与 `prompts` 能力（不提供 `resources/list` 或 `resources/read`）；
@@ -92,9 +92,9 @@
 
 | 原工作区脚本 | 本包替代入口 | 差异说明 |
 | --- | --- | --- |
-| `tools/task-new.mts` | `fbcc create <slug>` / `createTaskRecord` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
+| `tools/task-new.mts` | `fbcc create <slug>` / `service.executeRecords({ action: 'create', ... })` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
 | `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--longer-than-usual-deadbeef`（`forcePlaceholder` 别名）、`--audit`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描。 |
-| `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与 `assessPlaceholderTask`（`./node`） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
+| `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与内部 `assessPlaceholderTask`（由 `archive` / `audit` 调用） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
 
 `default-workspace` 已退役 `tools/task-*.mts`，并在 `AGENTS.local.md`、`tasks/README.md`
 与 `tasks/_template/README.md` 中直接调用完整入口 `node packages/file-based-context-continuation/dist/cli.js`（传
