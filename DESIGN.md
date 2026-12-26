@@ -30,7 +30,7 @@
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `executeRecordsAsync` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
 | `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），仅向模型暴露 1 个统一工具 `context_records`（`content[0].text` 输出 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
 | `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`、`archive`、`audit`、`mcp`。 |
 
@@ -54,12 +54,20 @@
   `ContextContinuationService.extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（`verifyOnDisk: true`，
   CLI 可用 `--no-verify` 关闭），自动将漏写尾斜杠的目录链接升级为带尾斜杠的 `directory` 目标、
   过滤逃出 `contextDir` 的符号链接与指向普通文件的尾斜杠链接；
-  按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`）而不再枚举子文件，且全程不读取或内联任何文件内容。
+  回复尾簇提取（`scope: 'trailing'`）允许跨越夹在引用块之间的单个无链接过渡行（冒号结尾引导语、
+  独立强调标签，或已带标题引用分区内的同级/子级小标题），避免偶发漏提紧邻的前序引用；
+  按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`），活跃记录优先，
+  未命中时支持回查 `<archiveBase>/<year>/` 正式归档（始终排除 `deadbeef/` 废稿与符号链接），
+  且全程不读取或内联任何文件内容。
+  回复链接提取仍严格限定于活跃 `contextDir`。
   所有领域错误统一抛出带稳定 `ContextErrorCode` 的 `ContextContinuationError`（`httpStatusForContextErrorCode`
   给出 HTTP 状态码映射），工具入口默认拒绝 `templatePath`（仅 CLI `--template` 开启 `allowTemplatePath: true`）。
-  所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
-  `archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
-  `matchContextTargets` 直接处理已解码路径，避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
+  `list` 输出同时携带 `archiveDir`、记录 `state`（`active` / `archived`）、完整 `taskDir` 与有效持久文件清单（`files`，
+  排除 `scratch/`），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，归档列表始终排除 `deadbeef/`）。
+`create` 在活跃 `contextDir` 下拦截跨日期同 `slug` 重复记录（已归档的同 `slug` 记录仍允许在新日期重建）。
+所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
+`archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
+`matchContextTargets` 直接处理已解码路径，避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
 - **零侵入模板与占位默认开关**：`<contextDir>/_template/README.md`（或显式 `templatePath`）存在时直接复用并
   支持 `{{title}}` / `{{date}}` / `{{slug}}` / `{{name}}` / `{{dir}}` / `{{status}}` 与中英文状态/日期行；
   缺省时使用内置精简英文模板，传 `--require-template` / `requireTemplate: true` 时严格报错。
@@ -69,10 +77,13 @@
   态机的内置规则（自定义非空提示词也可用 `{{lifecycle}}` 定位，未包含时自动追加；
   `prompt`/`opening` 通过 `{ mode: 'builtin' | 'disabled' | 'custom', template? }` 明确区分三态，不再靠字符串比对）；
 `create` / `archive` 输出与报错均附带下一步指引，`establish` 与 `archive` 使用 `lstatSync` 拒绝符号链接记录目录。
-- **通用外部引用扫描**：
-  内部 `archiveRecord` 与 `auditRecords` 共享单次批扫描 `findTaskReferencesBatch`（无占位目录时零扫描），
+- **通用外部引用扫描与异步非阻塞执行**：内部 `archiveRecord` / `auditRecords` 及其异步版
+  本 `archiveRecordAsync` / `auditRecordsAsync` 共享单次批扫描（无占位目录时零扫描），
   递归读取 `rootDir` 下的 `*.md` / `*.markdown` 并跳过符号链接、点目录、常见构建/缓存目录、
-  `<rootDir>/.gitignore` 声明的无通配符目录、活跃 `contextDir` 与归档目录。
+  逐级子树 `.gitignore`（在嵌套 `.git` 子仓库边界重置继承的 `anyDepth` 规则，
+  避免跨仓误漏）、活跃 `contextDir` 与归档目录。
+  异步接口（`service.executeRecordsAsync`）按 16 文件批读取并响应 `AbortSignal`，供 CLI、
+  宿主工具与同源路由使用，避免大工作区阻塞事件循环。
 - **MCP 边界**：仅声明 `tools` 与 `prompts` 能力（不提供 `resources/list` 或 `resources/read`）；
   `tools/call` 的业务错误以 `isError: true` 返回，不破坏传输层连接。
 

@@ -15,9 +15,9 @@
   点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
   默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
 - `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
-  / `executeRecords` / `extractLinks` / `prepareHandoff`）、`resolveEffectiveContextConfig`、
-  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
-  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
+  / `executeRecords` / `executeRecordsAsync` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、
+  `resolveEffectiveContextConfig`、`readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、
+  双模态 `formatContextResult`、共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
   `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：`createMcpServer`、`attachMcpStreams`、`runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
@@ -30,6 +30,7 @@ fbcc prompt --dir tasks --prompt "请把记录写在 {{dir}}/"
 fbcc create auth-flow --title "登录流程排查" --dir tasks --placeholder
 fbcc establish auth-flow --dir tasks
 fbcc list --dir tasks
+fbcc list --all --dir tasks
 fbcc extract reply.md --dir tasks --json
 fbcc extract reply.md --dir tasks --all --no-verify --json
 fbcc handoff --task auth-flow --dir tasks --locale zh
@@ -44,6 +45,7 @@ fbcc mcp --dir tasks --locale zh
 提取与交接参数：`--all`、`--no-verify`（纯语法 `extract`）、`--task <task>`、`--path <path>...`、`--stdin`。
 创建参数：`--require-template`、`--template <path>`、`--placeholder`、
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
+列表参数：`--archived`、`--all`、`--scope <active|archived|all>`（仅包含正式年份归档，始终排除 `deadbeef/`）。
 归档参数：`--drop-scratch`、`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
 工作区配置文件：`<rootDir>/.dsh/context-continuation.json` 支持相对 `contextDir`、

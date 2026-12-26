@@ -54,6 +54,36 @@ test('runCli wires flags, stdout/stderr routing, exit codes, and guards', async 
     assert.ok((await invoke(['archive', '--audit', '--dir', 'records'], root)).code === 1)
     assert.ok((await invoke(['archive', '--audit', 'alpha', '--dir', 'records'], root)).code === 1)
     assert.ok((await invoke(['archive', 'alpha', '--longer-than-usual-deadbeef', '--dir', 'records'], root)).code === 1)
+
+    // Archived listing flags and cross-archive handoff.
+    const arcRes = await invoke(['archive', 'opt-out', '--dir', 'records'], root)
+    assert.equal(arcRes.code, 0)
+    const listArchived = await invoke(['list', '--archived', '--dir', 'records', '--json'], root)
+    assert.equal(listArchived.code, 0)
+    assert.deepEqual(
+      (JSON.parse(listArchived.out) as { scope: string; archiveDir: string; records: { name: string; state: string }[] }),
+      {
+        ...(JSON.parse(listArchived.out) as object),
+        scope: 'archived',
+        archiveDir: 'archive/records',
+        records: (JSON.parse(listArchived.out) as { records: { name: string; state: string }[] }).records.map(r => ({ ...r })),
+      },
+    )
+    assert.deepEqual(
+      (JSON.parse(listArchived.out) as { records: { name: string; state: string }[] }).records.map(r => [r.name, r.state]),
+      [['2026-12-24-opt-out', 'archived']],
+    )
+    const listAll = await invoke(['list', '--all', '--dir', 'records'], root)
+    assert.equal(listAll.code, 0)
+    assert.ok(listAll.out.includes('archive: archive/records/') && listAll.out.includes('[archived') && listAll.out.includes('files: README.md'))
+    assert.ok((await invoke(['list', '--archived', '--all', '--dir', 'records'], root)).code === 1)
+    assert.ok((await invoke(['list', '--scope', 'bogus', '--dir', 'records'], root)).code === 1)
+    const handoffArchived = await invoke(['handoff', '--task', 'opt-out', '--dir', 'records', '--locale', 'en', '--json'], root)
+    assert.equal(handoffArchived.code, 0)
+    assert.deepEqual(
+      (JSON.parse(handoffArchived.out) as { targets: { kind: string; subpath: string }[] }).targets.map(t => ({ kind: t.kind, subpath: t.subpath })),
+      [{ kind: 'directory', subpath: '2026/2026-12-24-opt-out/' }],
+    )
     assert.ok((await invoke(['unknown-cmd'], root)).code === 1)
   } finally {
     rmSync(root, { recursive: true, force: true })

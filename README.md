@@ -16,8 +16,8 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
   prompt template expansion naming `context_records` / `fbcc`, 8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 and pure record lifecycle rules.
-- `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
-  `executeRecords`, `extractLinks`, `prepareHandoff`), `resolveEffectiveContextConfig`,
+- `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`, `executeRecords`,
+  `executeRecordsAsync`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `resolveEffectiveContextConfig`,
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
   shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`,
   `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
@@ -34,6 +34,7 @@ fbcc prompt --dir tasks --prompt "Keep records under {{dir}}/"
 fbcc create auth-flow --title "Auth flow review" --dir tasks --placeholder
 fbcc establish auth-flow --dir tasks
 fbcc list --dir tasks
+fbcc list --all --dir tasks
 fbcc extract reply.md --dir tasks --json
 fbcc extract reply.md --dir tasks --all --no-verify --json
 fbcc handoff --task auth-flow --dir tasks --locale en
@@ -49,6 +50,7 @@ Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
 `--task <task>`, `--path <path>...`, `--stdin`.
 Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 `--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
+List flags: `--archived`, `--all`, `--scope <active|archived|all>` (formal year buckets only; `deadbeef/` is excluded).
 Archive flags: `--drop-scratch`, `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).

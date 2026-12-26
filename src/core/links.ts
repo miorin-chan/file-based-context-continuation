@@ -573,13 +573,42 @@ export function matchContextTargets(params: {
   }))
 }
 
+const HEADING_LINE_RE = /^ {0,3}(#{1,6})[ \t]+\S/
+const THEMATIC_BREAK_RE = /^ {0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/
+const EMPHASIS_LABEL_RE = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_)$/u
+
+function singleLineHeadingLevel(block: string): number | undefined {
+  const trimmed = block.trim()
+  if (trimmed === '' || trimmed.includes('\n')) return undefined
+  const match = HEADING_LINE_RE.exec(trimmed)
+  return match !== null ? match[1]!.length : undefined
+}
+
+function isSingleLineLeadIn(block: string): boolean {
+  const trimmed = block.trim()
+  if (trimmed === '' || trimmed.includes('\n') || trimmed.length > 120) return false
+  if (THEMATIC_BREAK_RE.test(trimmed) || HEADING_LINE_RE.test(trimmed)) return false
+  const stripped = trimmed.replace(/[*_`]+$/u, '').trimEnd()
+  if (/[：:]$/u.test(stripped)) return true
+  return EMPHASIS_LABEL_RE.test(trimmed)
+}
+
+function blockOpeningHeadingLevel(blocks: readonly string[], index: number): number | undefined {
+  const firstLine = blocks[index]!.trimStart().split('\n', 1)[0] ?? ''
+  const inlineMatch = HEADING_LINE_RE.exec(firstLine)
+  if (inlineMatch !== null) return inlineMatch[1]!.length
+  return index > 0 ? singleLineHeadingLevel(blocks[index - 1]!) : undefined
+}
+
 /**
  * Match Markdown file or trailing-slash directory links in `markdown` that
  * point strictly inside `contextDir`, deduplicated in first-seen order.
  *
  * Defaults to `scope: 'trailing'`, which picks the final contiguous run of
- * prose blocks containing context links (skipping trailing non-linking text)
- * so incidental historical citations earlier in a reply stay out of handoffs.
+ * prose blocks containing context links (skipping trailing non-linking text and
+ * bridging single-line transition labels or sibling/child subheadings inside a
+ * headed citation section) so incidental historical citations earlier in a
+ * reply stay out of handoffs.
  */
 export function extractContextTargets(params: {
   readonly markdown: string
@@ -589,9 +618,9 @@ export function extractContextTargets(params: {
 }): readonly MatchedContextTarget[] {
   if (params.markdown === '') return []
   const { prose, refs } = stripFencesAndCollectRefs(params.markdown)
-  const rawTargetsInProse = (chunk: string): readonly string[] => {
+  const pathsFromDestinations = (destinations: readonly string[]): readonly string[] => {
     const out: string[] = []
-    for (const rawDest of scanProseDestinations(chunk, refs)) {
+    for (const rawDest of destinations) {
       const target = parseMarkdownPathTarget(rawDest)
       if (target !== undefined) out.push(target.path)
     }
@@ -600,7 +629,7 @@ export function extractContextTargets(params: {
 
   if ((params.scope ?? 'trailing') === 'all') {
     return matchContextTargets({
-      targetPaths: rawTargetsInProse(prose),
+      targetPaths: pathsFromDestinations(scanProseDestinations(prose, refs)),
       contextDir: params.contextDir,
       cwd: params.cwd,
     })
@@ -609,9 +638,11 @@ export function extractContextTargets(params: {
   const blocks = prose.split(/\n{2,}/)
   const blockPaths: (readonly string[])[] = []
   const blockHasMatch: boolean[] = []
+  const blockHasAnyLink: boolean[] = []
   let lastMatchIndex = -1
   for (let i = 0; i < blocks.length; i += 1) {
-    const paths = rawTargetsInProse(blocks[i]!)
+    const destinations = scanProseDestinations(blocks[i]!, refs)
+    const paths = pathsFromDestinations(destinations)
     const hasMatch = paths.length > 0 && matchContextTargets({
       targetPaths: paths,
       contextDir: params.contextDir,
@@ -619,13 +650,33 @@ export function extractContextTargets(params: {
     }).length > 0
     blockPaths.push(paths)
     blockHasMatch.push(hasMatch)
+    blockHasAnyLink.push(destinations.length > 0)
     if (hasMatch) lastMatchIndex = i
   }
   if (lastMatchIndex < 0) return []
 
   let firstMatchIndex = lastMatchIndex
-  while (firstMatchIndex > 0 && blockHasMatch[firstMatchIndex - 1]) {
-    firstMatchIndex -= 1
+  while (firstMatchIndex > 0) {
+    if (blockHasMatch[firstMatchIndex - 1]) {
+      firstMatchIndex -= 1
+      continue
+    }
+    if (firstMatchIndex >= 2 && blockHasMatch[firstMatchIndex - 2] && !blockHasAnyLink[firstMatchIndex - 1]) {
+      const bridge = blocks[firstMatchIndex - 1]!
+      if (isSingleLineLeadIn(bridge)) {
+        firstMatchIndex -= 2
+        continue
+      }
+      const bridgeHeading = singleLineHeadingLevel(bridge)
+      if (bridgeHeading !== undefined) {
+        const prevHeading = blockOpeningHeadingLevel(blocks, firstMatchIndex - 2)
+        if (prevHeading !== undefined && prevHeading <= bridgeHeading) {
+          firstMatchIndex -= 2
+          continue
+        }
+      }
+    }
+    break
   }
   const trailingPaths: string[] = []
   for (let i = firstMatchIndex; i <= lastMatchIndex; i += 1) {

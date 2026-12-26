@@ -184,6 +184,69 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     extractContextTargets({ markdown: narrative, contextDir: 'tasks', cwd: '/repo', scope: 'all' }).map(t => t.label),
     ['README.md', '2026-12-24-now/', 'plan.md'],
   )
+
+  // Trailing cluster bridges single-line colon lead-ins, emphasis labels, and sibling/child headings
+  // while still blocking prose paragraphs, link-bearing lead-ins, double gaps, and new higher headings.
+  const bridgedLeadIn = [
+    'Earlier [old](tasks/2026-01-01-old/README.md).',
+    'Applied changes and verified.',
+    'Main record: [README.md](tasks/2026-12-24-now/README.md).',
+    '详细数据见：',
+    '- [report.md](tasks/2026-12-24-now/report.md)',
+    '**补充材料**',
+    '- [notes.md](tasks/2026-12-24-now/notes.md)',
+    'Done.',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: bridgedLeadIn, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['README.md', 'report.md', 'notes.md'],
+  )
+  const bridgedHeadings = [
+    'Early body mention [old](tasks/2026-01-01-old/README.md).',
+    '## Related Context',
+    '- [a.md](tasks/2026-12-24-now/a.md)',
+    '### Details',
+    '- [b.md](tasks/2026-12-24-now/b.md)',
+    '### Follow-up',
+    '- [c.md](tasks/2026-12-24-now/c.md)',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: bridgedHeadings, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['a.md', 'b.md', 'c.md'],
+  )
+  const parentHeadingCut = [
+    '### Details',
+    '- [b.md](tasks/2026-12-24-now/b.md)',
+    '## Separate Section',
+    '- [c.md](tasks/2026-12-24-now/c.md)',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: parentHeadingCut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['c.md'],
+  )
+  const blockedBridges = [
+    'First [prev](tasks/2026-01-01-old/README.md).',
+    'This is an ordinary sentence explaining what changed.',
+    'Second [mid](tasks/2026-12-24-now/mid.md).',
+    'See [outside](docs/guide.md):',
+    'Third [after-link](tasks/2026-12-24-now/after-link.md).',
+    'Lead one:',
+    'Lead two:',
+    'Fourth [after-double](tasks/2026-12-24-now/after-double.md).',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: blockedBridges, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['after-double.md'],
+  )
+  const blockedHeadingCut = [
+    'Mentioned [old](tasks/2026-01-01-old/README.md) in the body.',
+    '### Related Context',
+    '- [final.md](tasks/2026-12-24-now/final.md)',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: blockedHeadingCut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['final.md'],
+  )
 })
 
 test('pure lifecycle rules: naming, template rendering, promotion, and placeholder thresholds', () => {
