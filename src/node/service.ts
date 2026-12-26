@@ -51,7 +51,7 @@ export type ContextRecordsAction = (typeof CONTEXT_RECORDS_ACTIONS)[number]
 
 /** Validated input union for `context_records`. */
 export type ParsedContextRecordsArgs =
-  | { readonly action: 'list'; readonly scope?: ListRecordsScope; readonly limit?: number }
+  | { readonly action: 'list'; readonly scope?: ListRecordsScope }
   | { readonly action: 'audit' }
   | {
     readonly action: 'create'
@@ -104,7 +104,6 @@ export type ContextRecordsExecutionResult =
     readonly archiveDir: string
     readonly scope: ListRecordsScope
     readonly records: readonly TaskRecordSummary[]
-    readonly truncatedArchived?: number
   }
   | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string; readonly nextStep?: string } & CreateTaskResult)
   | ({ readonly ok: true; readonly action: 'establish'; readonly contextDir: string } & EstablishTaskResult)
@@ -220,11 +219,6 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
       enum: LIST_RECORDS_SCOPES,
       description: 'Record listing scope for list: active (default), archived (formal year buckets, excluding deadbeef/), or all.',
     },
-    limit: {
-      type: 'integer',
-      minimum: 1,
-      description: 'Optional maximum number of most-recent archived records to include when scope is archived or all.',
-    },
     slug: { type: 'string', description: 'ASCII kebab-case slug without a YYYY-MM-DD prefix. Required for create.' },
     title: { type: 'string', description: 'Optional display title for create.' },
     date: { type: 'string', description: 'Optional YYYY-MM-DD calendar date for create (defaults to local today).' },
@@ -258,15 +252,6 @@ function optScope(obj: Record<string, unknown>): ExtractLinksScope | undefined {
   throw new ContextContinuationError('invalid-input', 'Argument "scope" must be "trailing" or "all".')
 }
 
-function optPositiveInt(obj: Record<string, unknown>, key: string): number | undefined {
-  const value = obj[key]
-  if (value === undefined) return undefined
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
-    throw new ContextContinuationError('invalid-input', `Argument "${key}" must be a positive integer.`)
-  }
-  return value
-}
-
 function optListScope(obj: Record<string, unknown>): ListRecordsScope | undefined {
   const value = obj.scope
   if (value === undefined) return undefined
@@ -288,7 +273,7 @@ function parseWith<T>(raw: unknown, fn: (obj: Record<string, unknown>) => T): Pa
 }
 
 const ALLOWED_KEYS_BY_ACTION: Readonly<Record<ContextRecordsAction, ReadonlySet<string>>> = {
-  list: new Set(['action', 'scope', 'limit']),
+  list: new Set(['action', 'scope']),
   audit: new Set(['action']),
   create: new Set(['action', 'slug', 'title', 'date', 'placeholder', 'requireTemplate', 'templatePath', 'dryRun']),
   establish: new Set(['action', 'task', 'dryRun']),
@@ -323,12 +308,7 @@ export function parseContextRecordsArgs(
     switch (action) {
       case 'list': {
         const scope = optListScope(obj)
-        const limit = optPositiveInt(obj, 'limit')
-        return {
-          action: 'list',
-          ...(scope !== undefined ? { scope } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        }
+        return scope === undefined ? { action: 'list' } : { action: 'list', scope }
       }
       case 'audit':
         return { action: 'audit' }
@@ -461,14 +441,10 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
         }
         return finish([`No active context records under ${result.contextDir}/ (archive: ${result.archiveDir}/).`])
       }
-      const shownArchived = result.records.filter(record => record.state === 'archived').length
-      const archivedNote = result.truncatedArchived !== undefined && result.truncatedArchived > 0
-        ? `showing ${shownArchived} of ${shownArchived + result.truncatedArchived}`
-        : undefined
       const header = result.scope === 'archived'
-        ? `Archived records under ${result.archiveDir}/${archivedNote !== undefined ? ` (${archivedNote})` : ''}:`
+        ? `Archived records under ${result.archiveDir}/:`
         : result.scope === 'all'
-          ? `Context records (active: ${result.contextDir}/, archive: ${result.archiveDir}/${archivedNote !== undefined ? `, ${archivedNote} archived` : ''}):`
+          ? `Context records (active: ${result.contextDir}/, archive: ${result.archiveDir}/):`
           : `Active records under ${result.contextDir}/ (archive: ${result.archiveDir}/):`
       return finish([
         header,
@@ -593,15 +569,13 @@ export function createContextContinuationService(
       switch (args.action) {
         case 'list': {
           const scope: ListRecordsScope = args.scope ?? 'active'
-          const { records, truncatedArchived } = await listRecords(paths, { scope, limit: args.limit, signal: options?.signal })
           return {
             ok: true,
             action: 'list',
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
-            records,
-            ...(truncatedArchived > 0 ? { truncatedArchived } : {}),
+            records: await listRecords(paths, { scope, signal: options?.signal }),
           }
         }
         case 'audit':

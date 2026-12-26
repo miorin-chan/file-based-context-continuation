@@ -507,8 +507,8 @@ function scanArchivedDirs(
 /** List active and/or formal archived dated records (always excluding `deadbeef/` discards). */
 export async function listRecords(
   paths: ResolvedContextPaths,
-  options?: { readonly scope?: ListRecordsScope; readonly limit?: number; readonly signal?: AbortSignal },
-): Promise<{ readonly records: readonly TaskRecordSummary[]; readonly truncatedArchived: number }> {
+  options?: { readonly scope?: ListRecordsScope; readonly signal?: AbortSignal },
+): Promise<readonly TaskRecordSummary[]> {
   options?.signal?.throwIfAborted()
   const scope: ListRecordsScope = options?.scope ?? 'active'
   const records: TaskRecordSummary[] = []
@@ -519,19 +519,13 @@ export async function listRecords(
       records.push(summarizeTaskDir(paths, join(paths.contextDirAbs, entry.name), entry.name, 'active'))
     }
   }
-  let truncatedArchived = 0
   if (scope === 'archived' || scope === 'all') {
-    const archivedDirs = scanArchivedDirs(paths)
-    const selected = options?.limit === undefined
-      ? archivedDirs
-      : (options.limit <= 0 ? [] : archivedDirs.slice(-options.limit))
-    truncatedArchived = archivedDirs.length - selected.length
-    for (const item of selected) {
+    for (const item of scanArchivedDirs(paths)) {
       options?.signal?.throwIfAborted()
       records.push(summarizeTaskDir(paths, item.absDir, item.name, 'archived'))
     }
   }
-  return { records, truncatedArchived }
+  return records
 }
 
 function findExistingArchive(paths: ResolvedContextPaths, year: string, name: string): string | undefined {
@@ -1146,22 +1140,32 @@ export async function auditRecords(
   return finalizeAudit(paths, candidates, refsByTask)
 }
 
-function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
+function verifyContextTargetPath(
+  paths: ResolvedContextPaths,
+  rawInput: string,
+  explicitDir: boolean,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly code: 'invalid-input' | 'outside-context' | 'not-a-directory'; readonly message: string } {
   const trimmed = rawInput.trim()
-  if (trimmed === '') throw new ContextContinuationError('invalid-input', 'Context path cannot be empty.')
-  const explicitDir = trimmed.endsWith('/') || trimmed.endsWith('\\')
+  if (trimmed === '') return { ok: false, code: 'invalid-input', message: 'Context path cannot be empty.' }
   const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
   const canonicalCandidate = canonicalizeNearest(candidate)
   if (!isInsidePath(paths.canonicalContextDirAbs, canonicalCandidate)) {
-    throw new ContextContinuationError('outside-context', `Path is outside context directory (${paths.contextRef}/): ${rawInput}`)
+    return { ok: false, code: 'outside-context', message: `Path is outside context directory (${paths.contextRef}/): ${rawInput}` }
   }
   const stat = existsSync(canonicalCandidate) ? statSync(canonicalCandidate) : undefined
   if (explicitDir && stat !== undefined && !stat.isDirectory()) {
-    throw new ContextContinuationError('not-a-directory', `Path is not a directory: ${rawInput}`)
+    return { ok: false, code: 'not-a-directory', message: `Path is not a directory: ${rawInput}` }
   }
   const isDirectory = explicitDir || (stat?.isDirectory() ?? false)
   const rel = toPosix(relative(paths.canonicalContextDirAbs, canonicalCandidate))
-  return `${toPosix(paths.contextDirAbs)}/${rel}${isDirectory ? '/' : ''}`
+  return { ok: true, path: `${toPosix(paths.contextDirAbs)}/${rel}${isDirectory ? '/' : ''}` }
+}
+
+function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
+  const trimmed = rawInput.trim()
+  const checked = verifyContextTargetPath(paths, rawInput, trimmed.endsWith('/') || trimmed.endsWith('\\'))
+  if (!checked.ok) throw new ContextContinuationError(checked.code, checked.message)
+  return checked.path
 }
 
 /**
@@ -1183,14 +1187,8 @@ export function extractTargets(
 
   const verifiedPaths: string[] = []
   for (const target of candidates) {
-    const candidate = isAbsoluteAny(target.path) ? resolve(target.path) : resolve(paths.rootDir, target.path)
-    const canonicalCandidate = canonicalizeNearest(candidate)
-    if (!isInsidePath(paths.canonicalContextDirAbs, canonicalCandidate)) continue
-    const stat = existsSync(canonicalCandidate) ? statSync(canonicalCandidate) : undefined
-    if (target.kind === 'directory' && stat !== undefined && !stat.isDirectory()) continue
-    const isDirectory = target.kind === 'directory' || (stat?.isDirectory() ?? false)
-    const rel = toPosix(relative(paths.canonicalContextDirAbs, canonicalCandidate))
-    verifiedPaths.push(`${toPosix(paths.contextDirAbs)}/${rel}${isDirectory ? '/' : ''}`)
+    const checked = verifyContextTargetPath(paths, target.path, target.kind === 'directory')
+    if (checked.ok) verifiedPaths.push(checked.path)
   }
   return matchContextTargets({ targetPaths: verifiedPaths, contextDir: paths.contextDir, cwd: paths.rootDir })
 }
@@ -1208,13 +1206,9 @@ export function resolveHandoff(
       break
     case 'task': {
       const located = resolveRecordTarget(paths, source.task, 'handoff')
-      const archived = located.state === 'archived'
-      const targetPath = archived
-        ? `${toPosix(located.absDir)}/`
-        : normalizeNodeTargetForMatch(paths, `${toPosix(located.absDir)}/`)
       targets = matchContextTargets({
-        targetPaths: [targetPath],
-        contextDir: archived ? paths.archiveBaseAbs : paths.contextDir,
+        targetPaths: [`${toPosix(located.absDir)}/`],
+        contextDir: located.state === 'archived' ? paths.archiveBaseAbs : paths.contextDir,
         cwd: paths.rootDir,
       })
       break

@@ -19,8 +19,7 @@
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
   共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
   `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
-  `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）；
-  `list` 支持正整数 `limit` 在读取文件前截断最近归档条目，发生截断时返回 `truncatedArchived`。
+  `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
 - `./cli` / `fbcc`：命令行与 MCP 启动入口。

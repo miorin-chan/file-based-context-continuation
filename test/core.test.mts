@@ -70,7 +70,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'Store in records/ and keep {{other}} literal (records).',
   )
   const active = resolvePromptText({})
-  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('read-only background') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
+  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = placeholder.split('\n').slice(2, 4).join('\n')

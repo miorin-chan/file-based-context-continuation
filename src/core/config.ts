@@ -21,31 +21,29 @@ export const PLACEHOLDER_LIFECYCLE_RULE = [
   '- Keep `.deadbeef` intact while an idea remains exploratory (brief notes only: <= 8 substantive lines / 400 chars, no checked items or extra files): call `establish` only once active work is confirmed (removing `.deadbeef` and promoting status), or call `archive` directly with `.deadbeef` intact to route unestablished ideas into `deadbeef/` (pass `forcePlaceholder: true` if an abandoned draft outgrew the heuristic limits; pass `dropScratch: true` when `scratch/` is non-empty).',
 ].join('\n')
 
+function composeBuiltinPrompt(lifecycleRule: string): string {
+  return [
+    'File-based context continuation (`{{dir}}/`):',
+    '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
+    lifecycleRule,
+    '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
+    '- Whenever an active record under `{{dir}}/` exists for the current task, cite the record directory (with a trailing `/`, e.g. `{{dir}}/YYYY-MM-DD-<slug>/`) or specific files inside `{{dir}}/` as Markdown links in a single trailing list at the end of your final response (without splitting across headings) so the user can continue in a fresh session directly from those paths.',
+  ].join('\n')
+}
+
 /**
  * Default system-prompt template injected into root conversations.
  * `{{dir}}` is expanded by {@link expandDirPlaceholder} so hosts can keep
  * template interpolation disabled and preserve arbitrary custom braces verbatim.
  */
-export const DEFAULT_PROMPT_TEMPLATE = [
-  'File-based context continuation (`{{dir}}/`):',
-  '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
-  ACTIVE_LIFECYCLE_RULE,
-  '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
-  '- Whenever an active record under `{{dir}}/` exists for the current task, cite the record directory (with a trailing `/`, e.g. `{{dir}}/YYYY-MM-DD-<slug>/`) or specific files inside `{{dir}}/` as Markdown links at the end of your final response so the user can continue in a fresh session directly from those paths.',
-].join('\n')
+export const DEFAULT_PROMPT_TEMPLATE = composeBuiltinPrompt(ACTIVE_LIFECYCLE_RULE)
 
 /**
  * Built-in prompt template used when `placeholderByDefault` is enabled,
  * guiding agents to start new sessions with a `.deadbeef` placeholder record
  * and promote (`establish`) it once confirmed for active work.
  */
-export const DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE = [
-  'File-based context continuation (`{{dir}}/`):',
-  '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
-  PLACEHOLDER_LIFECYCLE_RULE,
-  '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
-  '- Whenever an active record under `{{dir}}/` exists for the current task, cite the record directory (with a trailing `/`, e.g. `{{dir}}/YYYY-MM-DD-<slug>/`) or specific files inside `{{dir}}/` as Markdown links at the end of your final response so the user can continue in a fresh session directly from those paths.',
-].join('\n')
+export const DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE = composeBuiltinPrompt(PLACEHOLDER_LIFECYCLE_RULE)
 
 /** Return the built-in system-prompt template for the given placeholder mode. */
 export function builtinPromptTemplate(placeholderByDefault = false): string {

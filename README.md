@@ -21,10 +21,8 @@ and pure record lifecycle rules.
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
   shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`,
   `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
-  `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded
-  to trailing `/`, escaping symlinks filtered).
-  `list` accepts an optional positive integer `limit` to cap archived entries before scanning files
-  and sets `truncatedArchived` when older entries are omitted.
+  `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
+  escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
 - `./cli` / `fbcc`: command-line and stdio MCP entrypoint.

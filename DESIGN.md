@@ -55,8 +55,9 @@
   CLI 可用 `--no-verify` 关闭），自动将漏写尾斜杠的目录链接升级为带尾斜杠的 `directory` 目标、
   过滤逃出 `contextDir` 的符号链接与指向普通文件的尾斜杠链接；
   回复尾簇提取（`scope: 'trailing'`）仅允许跨越夹在引用块之间的单个无链接冒号引导行（不超过 80 字，
-  以 `:` 或 `：` 结尾，可带尾随强调符），所有 Markdown 标题与无冒号短句均作为边界切分，
-  避免误吸前序章节里的旧链接；按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`），活跃记录优先，
+  以 `:` 或 `：` 结尾，可带尾随强调符），所有 Markdown 标题与无冒号短句均作为边界切分；
+  内置提示词同步要求将待接续路径集中在回复末尾的单一列表中（不拆散在多个标题下），避免误吸或漏提。
+  按记录名交接时直接返回单个目录目标（`@/abs/.../<record>/`），活跃记录优先，
   未命中时支持回查 `<archiveBase>/<year>/` 正式归档（始终排除 `deadbeef/` 废稿与符号链接），
   统一沿用所见即所得的单一开场白配置（归档只读约束由系统提示词对会话开头的 `@` 引用统一说明），
   且全程不读取或内联任何文件内容。
@@ -67,8 +68,7 @@
   `archiveRootDir`（仅 MCP 工具入口开启 `allowPathOverrides: true` 且校验字符串类型）。
   `list` 输出同时携带 `archiveDir`、记录 `state`（`active` / `archived`）、完整 `taskDir` 与有效持久文件清单（`files`，
   排除 `scratch/`，文本摘要默认展示前 3 个文件名），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
-归档列表始终排除 `deadbeef/`）与可选正整数 `limit`（在读取 `README.md` 与遍历文件前截断为最近 `limit` 条正式归档；
-发生截断时在结果中返回 `truncatedArchived` 并在文本头注明 `showing X of Y`）。
+归档列表始终排除 `deadbeef/`）。
 `create` 在活跃 `contextDir` 下拦截跨日期同 `slug` 重复记录（已归档的同 `slug` 记录仍允许在新日期重建）。
 所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
 `archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
