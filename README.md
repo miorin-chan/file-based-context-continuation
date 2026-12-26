@@ -13,7 +13,7 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 
 - `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
   typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`), validation,
-  prompt template expansion naming `context_records` / `fbcc`, 8-locale default active and archived read-only openings,
+  prompt template expansion naming `context_records` / `fbcc`, 8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 and pure record lifecycle rules.
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
@@ -23,9 +23,9 @@ and pure record lifecycle rules.
   `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded
   to trailing `/`, escaping symlinks filtered).
-  Archived task handoffs set `archived: true` and select the localized read-only opening in built-in mode;
-  `list` accepts an optional positive integer `limit` to cap archived entries before scanning files.
-- `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized FIFO dispatch),
+  `list` accepts an optional positive integer `limit` to cap archived entries before scanning files
+  and sets `truncatedArchived` when older entries are omitted.
+- `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
 - `./cli` / `fbcc`: command-line and stdio MCP entrypoint.
 

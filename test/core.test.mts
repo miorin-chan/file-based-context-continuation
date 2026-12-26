@@ -2,11 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ContextContinuationError,
-  DEFAULT_ARCHIVED_OPENINGS,
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
   composeHandoffPayload,
-  defaultArchivedOpeningForLocale,
   defaultOpeningForLocale,
   evaluatePlaceholderContent,
   expandDirPlaceholder,
@@ -99,9 +97,6 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(defaultOpeningForLocale('zh-CN'), DEFAULT_OPENINGS.zh)
   assert.equal(defaultOpeningForLocale('fr_FR'), DEFAULT_OPENINGS.fr)
   assert.equal(defaultOpeningForLocale('unknown-xx'), DEFAULT_OPENINGS.en)
-  assert.equal(defaultArchivedOpeningForLocale('zh-CN'), DEFAULT_ARCHIVED_OPENINGS.zh)
-  assert.equal(defaultArchivedOpeningForLocale('fr_FR'), DEFAULT_ARCHIVED_OPENINGS.fr)
-  assert.equal(defaultArchivedOpeningForLocale('unknown-xx'), DEFAULT_ARCHIVED_OPENINGS.en)
   assert.equal(hasUserOverride(undefined, 'contextDir'), false)
   assert.equal(hasUserOverride({ contextDir: 'notes' }, 'contextDir'), true)
   assert.deepEqual(templateConfigFromOptionalString(undefined), { mode: 'builtin' })
@@ -118,18 +113,6 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(
     resolveOpeningText({ contextDir: 'notes', opening: { mode: 'custom', template: 'Go {{dir}}/' }, locale: 'zh' }),
     'Go notes/',
-  )
-  assert.equal(
-    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'builtin' }, locale: 'zh', archived: true }),
-    DEFAULT_ARCHIVED_OPENINGS.zh.replace('{{dir}}', 'notes'),
-  )
-  assert.equal(
-    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'disabled' }, locale: 'zh', archived: true }),
-    '',
-  )
-  assert.equal(
-    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'custom', template: 'Custom {{dir}}/' }, locale: 'zh', archived: true }),
-    'Custom notes/',
   )
 })
 
@@ -184,10 +167,6 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     composeHandoffPayload({ targets: targets.slice(0, 2), contextDir: 'tasks', opening: { mode: 'disabled' } }).promptText,
     '@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md',
   )
-  assert.equal('archived' in composeHandoffPayload({ targets: targets.slice(0, 1), contextDir: 'tasks', locale: 'en' }), false)
-  const archivedPayload = composeHandoffPayload({ targets: targets.slice(0, 1), contextDir: 'notes', locale: 'zh', archived: true })
-  assert.equal(archivedPayload.archived, true)
-  assert.equal(archivedPayload.openingText, DEFAULT_ARCHIVED_OPENINGS.zh.replace('{{dir}}', 'notes'))
   assert.equal(composeHandoffPayload({ targets: [] }).promptText, '')
 
   // Trailing cluster skips earlier incidental links and trailing sign-off prose.
@@ -206,113 +185,40 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     ['README.md', '2026-12-24-now/', 'plan.md'],
   )
 
-  // Trailing cluster bridges single-line colon lead-ins, emphasis labels, and sibling/child headings
-  // while still blocking prose paragraphs, link-bearing lead-ins, double gaps, and new higher headings.
+  // Trailing cluster bridges only single-line colon lead-ins (with optional emphasis markers).
   const bridgedLeadIn = [
     'Earlier [old](tasks/2026-01-01-old/README.md).',
     'Applied changes and verified.',
     'Main record: [README.md](tasks/2026-12-24-now/README.md).',
     '详细数据见：',
     '- [report.md](tasks/2026-12-24-now/report.md)',
-    '**补充材料**',
+    '**补充材料：**',
     '- [notes.md](tasks/2026-12-24-now/notes.md)',
+    '*See also:*',
+    '- [extra.md](tasks/2026-12-24-now/extra.md)',
     'Done.',
   ].join('\n\n')
   assert.deepEqual(
     extractContextTargets({ markdown: bridgedLeadIn, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['README.md', 'report.md', 'notes.md'],
+    ['README.md', 'report.md', 'notes.md', 'extra.md'],
   )
-  const bridgedHeadings = [
-    'Early body mention [old](tasks/2026-01-01-old/README.md).',
-    '## Related Context',
-    '- [a.md](tasks/2026-12-24-now/a.md)',
-    '### Details',
-    '- [b.md](tasks/2026-12-24-now/b.md)',
-    '### Follow-up',
-    '- [c.md](tasks/2026-12-24-now/c.md)',
-  ].join('\n\n')
-  assert.deepEqual(
-    extractContextTargets({ markdown: bridgedHeadings, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['a.md', 'b.md', 'c.md'],
-  )
-  const parentHeadingCut = [
-    '### Details',
-    '- [b.md](tasks/2026-12-24-now/b.md)',
-    '## Separate Section',
-    '- [c.md](tasks/2026-12-24-now/c.md)',
-  ].join('\n\n')
-  assert.deepEqual(
-    extractContextTargets({ markdown: parentHeadingCut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['c.md'],
-  )
-  const blockedBridges = [
-    'First [prev](tasks/2026-01-01-old/README.md).',
-    'This is an ordinary sentence explaining what changed.',
-    'Second [mid](tasks/2026-12-24-now/mid.md).',
-    'See [outside](docs/guide.md):',
-    'Third [after-link](tasks/2026-12-24-now/after-link.md).',
-    'Lead one:',
-    'Lead two:',
-    'Fourth [after-double](tasks/2026-12-24-now/after-double.md).',
-  ].join('\n\n')
-  assert.deepEqual(
-    extractContextTargets({ markdown: blockedBridges, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['after-double.md'],
-  )
-  const blockedHeadingCut = [
-    'Mentioned [old](tasks/2026-01-01-old/README.md) in the body.',
-    '### Related Context',
-    '- [final.md](tasks/2026-12-24-now/final.md)',
-  ].join('\n\n')
-  assert.deepEqual(
-    extractContextTargets({ markdown: blockedHeadingCut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['final.md'],
-  )
-  // Sibling top-level ## chapters, H1 boundaries, and unparented ### siblings must not bridge.
-  const siblingH2Cut = [
-    '## 背景回顾',
-    '之前在 [old](tasks/2026-01-01-old/) 遇到过类似问题。',
-    '## 本轮记录',
-    '已写入 [now](tasks/2026-12-26-now/)。',
-  ].join('\n\n')
-  assert.deepEqual(
-    extractContextTargets({ markdown: siblingH2Cut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['2026-12-26-now/'],
-  )
-  for (const h1Next of ['## 本轮记录', '### 本轮记录']) {
-    const h1Cut = [
-      '# 总结',
-      '参考 [old](tasks/2026-01-01-old/)。',
-      h1Next,
-      '已写入 [now](tasks/2026-12-26-now/)。',
-    ].join('\n\n')
+  // Headings and non-colon emphasis lines always break the trailing cluster.
+  for (const [label, md] of [
+    ['non-colon-bold', 'First [old](tasks/2026-01-01-old/README.md).\n\n**补充材料**\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+    ['italic-sentence', 'First [old](tasks/2026-01-01-old/README.md).\n\n*All checks passed.*\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+    ['nested-heading', '## Related Context\n\n- [old.md](tasks/2026-01-01-old/old.md)\n\n### Details\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+    ['h2-to-h3', '## 排查结论\n\n根因与 [old](tasks/2025-05-01-old/) 相同。\n\n### 本轮记录\n\n已写入 [now.md](tasks/2026-12-24-now/now.md)。'],
+    ['sibling-h2', '## 背景回顾\n\n参考 [old](tasks/2026-01-01-old/)。\n\n## 本轮记录\n\n已写入 [now.md](tasks/2026-12-24-now/now.md)。'],
+    ['sibling-h3', '### Details\n\n- [old.md](tasks/2026-01-01-old/old.md)\n\n### Follow-up\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+    ['h1-cut', '# 总结\n\n参考 [old](tasks/2026-01-01-old/)。\n\n## 本轮记录\n\n已写入 [now.md](tasks/2026-12-24-now/now.md)。'],
+    ['link-in-lead-in', 'First [old](tasks/2026-01-01-old/README.md).\n\nSee [outside](docs/guide.md):\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+    ['double-lead-in', 'First [old](tasks/2026-01-01-old/README.md).\n\nLead one:\n\nLead two:\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+    ['prose-gap', 'First [old](tasks/2026-01-01-old/README.md).\n\nAn ordinary sentence.\n\n- [now.md](tasks/2026-12-24-now/now.md)'],
+  ] as const) {
     assert.deepEqual(
-      extractContextTargets({ markdown: h1Cut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-      ['2026-12-26-now/'],
-      h1Next,
-    )
-  }
-  const unparentedH3Cut = [
-    '### Details',
-    '- [b.md](tasks/2026-12-24-now/b.md)',
-    '### Follow-up',
-    '- [c.md](tasks/2026-12-24-now/c.md)',
-  ].join('\n\n')
-  assert.deepEqual(
-    extractContextTargets({ markdown: unparentedH3Cut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
-    ['c.md'],
-  )
-  // Single-line italic sentences and period-terminated bold lines must not bridge.
-  for (const sentenceBridge of ['*All checks passed.*', '_Verified locally._', '**Done.**', '**已完成。**']) {
-    const blockedEmphasis = [
-      'Earlier [old](tasks/2026-01-01-old/README.md).',
-      sentenceBridge,
-      '- [now.md](tasks/2026-12-26-now/now.md)',
-    ].join('\n\n')
-    assert.deepEqual(
-      extractContextTargets({ markdown: blockedEmphasis, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+      extractContextTargets({ markdown: md, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
       ['now.md'],
-      sentenceBridge,
+      label,
     )
   }
 })

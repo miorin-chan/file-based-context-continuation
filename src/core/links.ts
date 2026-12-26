@@ -575,76 +575,13 @@ export function matchContextTargets(params: {
 
 const HEADING_LINE_RE = /^ {0,3}(#{1,6})[ \t]+\S/
 const THEMATIC_BREAK_RE = /^ {0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/
-const STRONG_LABEL_RE = /^(?:\*\*([^*\n]{1,40})\*\*|__([^_\n]{1,40})__)$/u
-const SENTENCE_END_RE = /[.。!！?？]$/u
 
-function singleLineHeadingLevel(block: string): number | undefined {
-  const trimmed = block.trim()
-  if (trimmed === '' || trimmed.includes('\n')) return undefined
-  const match = HEADING_LINE_RE.exec(trimmed)
-  return match !== null ? match[1]!.length : undefined
-}
-
-function isSingleLineLeadIn(block: string): boolean {
+function isColonLeadIn(block: string): boolean {
   const trimmed = block.trim()
   if (trimmed === '' || trimmed.includes('\n') || trimmed.length > 80) return false
   if (THEMATIC_BREAK_RE.test(trimmed) || HEADING_LINE_RE.test(trimmed)) return false
   const stripped = trimmed.replace(/[*_`]+$/u, '').trimEnd()
-  if (/[：:]$/u.test(stripped)) return true
-  const strongMatch = STRONG_LABEL_RE.exec(trimmed)
-  if (strongMatch === null) return false
-  const inner = (strongMatch[1] ?? strongMatch[2] ?? '').trim()
-  return inner !== '' && !SENTENCE_END_RE.test(inner)
-}
-
-function inlineHeadingLevel(block: string): number | undefined {
-  const firstLine = block.trimStart().split('\n', 1)[0] ?? ''
-  const match = HEADING_LINE_RE.exec(firstLine)
-  return match !== null ? match[1]!.length : undefined
-}
-
-function blockOpeningHeadingLevel(blocks: readonly string[], index: number): number | undefined {
-  const inline = inlineHeadingLevel(blocks[index]!)
-  if (inline !== undefined) return inline
-  return index > 0 ? singleLineHeadingLevel(blocks[index - 1]!) : undefined
-}
-
-function hasEnclosingSectionHeading(
-  blocks: readonly string[],
-  blockHasMatch: readonly boolean[],
-  fromIndex: number,
-  childLevel: number,
-): boolean {
-  for (let k = fromIndex; k >= 0; k -= 1) {
-    const block = blocks[k]!
-    const singleLevel = singleLineHeadingLevel(block)
-    const level = singleLevel ?? (blockHasMatch[k] ? inlineHeadingLevel(block) : undefined)
-    if (level !== undefined) {
-      if (level >= 2 && level < childLevel) return true
-      if (level === 1) return false
-      if (singleLevel !== undefined) continue
-    }
-    if (blockHasMatch[k] || isSingleLineLeadIn(block)) continue
-    return false
-  }
-  return false
-}
-
-function canBridgeHeading(
-  blocks: readonly string[],
-  blockHasMatch: readonly boolean[],
-  bridgeIndex: number,
-): boolean {
-  const bridgeHeading = singleLineHeadingLevel(blocks[bridgeIndex]!)
-  if (bridgeHeading === undefined || bridgeHeading < 3) return false
-  const prevIndex = bridgeIndex - 1
-  const prevHeading = blockOpeningHeadingLevel(blocks, prevIndex)
-  if (prevHeading === undefined || prevHeading < 2) return false
-  if (prevHeading < bridgeHeading) return true
-  if (prevHeading === bridgeHeading) {
-    return hasEnclosingSectionHeading(blocks, blockHasMatch, prevIndex, bridgeHeading)
-  }
-  return false
+  return /[：:]$/u.test(stripped)
 }
 
 /**
@@ -653,9 +590,8 @@ function canBridgeHeading(
  *
  * Defaults to `scope: 'trailing'`, which picks the final contiguous run of
  * prose blocks containing context links (skipping trailing non-linking text and
- * bridging single-line transition labels or sibling/child subheadings inside a
- * headed citation section) so incidental historical citations earlier in a
- * reply stay out of handoffs.
+ * bridging only single-line colon lead-ins ending in `:` or `：`) so
+ * incidental historical citations earlier in a reply stay out of handoffs.
  */
 export function extractContextTargets(params: {
   readonly markdown: string
@@ -708,12 +644,14 @@ export function extractContextTargets(params: {
       firstMatchIndex -= 1
       continue
     }
-    if (firstMatchIndex >= 2 && blockHasMatch[firstMatchIndex - 2] && !blockHasAnyLink[firstMatchIndex - 1]) {
-      const bridgeIndex = firstMatchIndex - 1
-      if (isSingleLineLeadIn(blocks[bridgeIndex]!) || canBridgeHeading(blocks, blockHasMatch, bridgeIndex)) {
-        firstMatchIndex -= 2
-        continue
-      }
+    if (
+      firstMatchIndex >= 2
+      && blockHasMatch[firstMatchIndex - 2]
+      && !blockHasAnyLink[firstMatchIndex - 1]
+      && isColonLeadIn(blocks[firstMatchIndex - 1]!)
+    ) {
+      firstMatchIndex -= 2
+      continue
     }
     break
   }

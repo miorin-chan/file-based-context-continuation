@@ -81,12 +81,11 @@ test('runCli wires flags, stdout/stderr routing, exit codes, and guards', async 
     const handoffArchived = await invoke(['handoff', '--task', 'opt-out', '--dir', 'records', '--locale', 'en', '--json'], root)
     assert.equal(handoffArchived.code, 0)
     const handoffArchivedJson = JSON.parse(handoffArchived.out) as {
-      archived?: boolean
       openingText: string
       targets: { kind: string; subpath: string }[]
     }
-    assert.equal(handoffArchivedJson.archived, true)
-    assert.ok(handoffArchivedJson.openingText.includes('read-only background') && handoffArchivedJson.openingText.includes('records/'))
+    assert.equal('archived' in handoffArchivedJson, false)
+    assert.ok(handoffArchivedJson.openingText.includes('Read the referenced context above'))
     assert.deepEqual(
       handoffArchivedJson.targets.map(t => ({ kind: t.kind, subpath: t.subpath })),
       [{ kind: 'directory', subpath: '2026/2026-12-24-opt-out/' }],

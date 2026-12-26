@@ -79,21 +79,26 @@ test('spawned `fbcc mcp` exposes unified tools and structured errors over newlin
     child.stderr.on('data', chunk => { stderr += chunk })
 
     for (const msg of [
-      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'establish', task: 'missing' } } },
-      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_extract_links', arguments: { markdown: '[a](notes/x)' } } },
-    ]) child.stdin.write(`${JSON.stringify(msg)}\n`)
+      '{not-json',
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'establish', task: 'missing' } } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_extract_links', arguments: { markdown: '[a](notes/x)' } } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }),
+    ]) child.stdin.write(`${msg}\n`)
     child.stdin.end()
 
     assert.equal(await new Promise<number | null>(resolveExit => child.once('exit', resolveExit)), 0, stderr)
-    const lines = stdout.trim().split('\n').map(line => JSON.parse(line) as { result?: Record<string, unknown>; error?: { code: number } })
+    const lines = stdout.trim().split('\n').map(line => JSON.parse(line) as { id: number | null; result?: Record<string, unknown>; error?: { code: number } })
+    assert.equal(lines[0]!.error?.code, -32700)
+    assert.deepEqual(lines.map(line => line.id), [null, 1, 2, 3, 4])
     assert.deepEqual(
-      (lines[0]!.result!.tools as { name: string }[]).map(tool => tool.name),
+      (lines[1]!.result!.tools as { name: string }[]).map(tool => tool.name),
       ['context_records'],
     )
-    assert.equal(lines[1]!.result!.isError, true)
-    assert.equal((lines[1]!.result!.structuredContent as { code: string }).code, 'not-found')
-    assert.equal(lines[2]!.error?.code, -32601)
+    assert.equal(lines[2]!.result!.isError, true)
+    assert.equal((lines[2]!.result!.structuredContent as { code: string }).code, 'not-found')
+    assert.equal(lines[3]!.error?.code, -32601)
+    assert.deepEqual(lines[4]!.result, {})
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

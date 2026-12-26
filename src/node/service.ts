@@ -104,6 +104,7 @@ export type ContextRecordsExecutionResult =
     readonly archiveDir: string
     readonly scope: ListRecordsScope
     readonly records: readonly TaskRecordSummary[]
+    readonly truncatedArchived?: number
   }
   | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string; readonly nextStep?: string } & CreateTaskResult)
   | ({ readonly ok: true; readonly action: 'establish'; readonly contextDir: string } & EstablishTaskResult)
@@ -286,20 +287,13 @@ function parseWith<T>(raw: unknown, fn: (obj: Record<string, unknown>) => T): Pa
   }
 }
 
-const CONTEXT_RECORDS_ALLOWED_KEYS = new Set([
-  'action',
-  'scope',
-  'limit',
-  'slug',
-  'title',
-  'date',
-  'placeholder',
-  'requireTemplate',
-  'task',
-  'dropScratch',
-  'forcePlaceholder',
-  'dryRun',
-])
+const ALLOWED_KEYS_BY_ACTION: Readonly<Record<ContextRecordsAction, ReadonlySet<string>>> = {
+  list: new Set(['action', 'scope', 'limit']),
+  audit: new Set(['action']),
+  create: new Set(['action', 'slug', 'title', 'date', 'placeholder', 'requireTemplate', 'templatePath', 'dryRun']),
+  establish: new Set(['action', 'task', 'dryRun']),
+  archive: new Set(['action', 'task', 'dropScratch', 'forcePlaceholder', 'dryRun']),
+}
 
 const CONTEXT_RECORDS_PATH_OVERRIDE_KEYS = new Set(['contextDir', 'archiveRootDir'])
 
@@ -309,13 +303,24 @@ export function parseContextRecordsArgs(
   options?: { readonly allowTemplatePath?: boolean; readonly allowPathOverrides?: boolean },
 ): ParseResult<ParsedContextRecordsArgs> {
   return parseWith(raw, (obj) => {
-    for (const key of Object.keys(obj)) {
-      if (CONTEXT_RECORDS_ALLOWED_KEYS.has(key)) continue
-      if (key === 'templatePath' && obj.action === 'create') continue
-      if (CONTEXT_RECORDS_PATH_OVERRIDE_KEYS.has(key) && options?.allowPathOverrides === true) continue
-      throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}".`)
+    if (typeof obj.action !== 'string' || !Object.hasOwn(ALLOWED_KEYS_BY_ACTION, obj.action)) {
+      throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", or "audit".')
     }
-    switch (obj.action) {
+    const action = obj.action as ContextRecordsAction
+    const allowedKeys = ALLOWED_KEYS_BY_ACTION[action]
+    for (const key of Object.keys(obj)) {
+      if (CONTEXT_RECORDS_PATH_OVERRIDE_KEYS.has(key)) {
+        if (options?.allowPathOverrides !== true) {
+          throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}".`)
+        }
+        optString(obj, key)
+        continue
+      }
+      if (!allowedKeys.has(key)) {
+        throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}" for action "${action}".`)
+      }
+    }
+    switch (action) {
       case 'list': {
         const scope = optListScope(obj)
         const limit = optPositiveInt(obj, 'limit')
@@ -456,10 +461,14 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
         }
         return finish([`No active context records under ${result.contextDir}/ (archive: ${result.archiveDir}/).`])
       }
+      const shownArchived = result.records.filter(record => record.state === 'archived').length
+      const archivedNote = result.truncatedArchived !== undefined && result.truncatedArchived > 0
+        ? `showing ${shownArchived} of ${shownArchived + result.truncatedArchived}`
+        : undefined
       const header = result.scope === 'archived'
-        ? `Archived records under ${result.archiveDir}/:`
+        ? `Archived records under ${result.archiveDir}/${archivedNote !== undefined ? ` (${archivedNote})` : ''}:`
         : result.scope === 'all'
-          ? `Context records (active: ${result.contextDir}/, archive: ${result.archiveDir}/):`
+          ? `Context records (active: ${result.contextDir}/, archive: ${result.archiveDir}/${archivedNote !== undefined ? `, ${archivedNote} archived` : ''}):`
           : `Active records under ${result.contextDir}/ (archive: ${result.archiveDir}/):`
       return finish([
         header,
@@ -584,13 +593,15 @@ export function createContextContinuationService(
       switch (args.action) {
         case 'list': {
           const scope: ListRecordsScope = args.scope ?? 'active'
+          const { records, truncatedArchived } = await listRecords(paths, { scope, limit: args.limit, signal: options?.signal })
           return {
             ok: true,
             action: 'list',
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
-            records: await listRecords(paths, { scope, limit: args.limit, signal: options?.signal }),
+            records,
+            ...(truncatedArchived > 0 ? { truncatedArchived } : {}),
           }
         }
         case 'audit':

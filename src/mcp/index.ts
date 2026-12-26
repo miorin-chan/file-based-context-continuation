@@ -338,12 +338,21 @@ export function attachMcpStreams(
       }, mode)
       return
     }
-    const response = await server.handleMessage(parsed)
+    let response: JsonRpcResponse | undefined
+    try {
+      response = await server.handleMessage(parsed)
+    } catch (error) {
+      response = {
+        jsonrpc: '2.0',
+        id: isPlainObject(parsed) && (typeof parsed.id === 'string' || typeof parsed.id === 'number') ? parsed.id : null,
+        error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+      }
+    }
     if (response !== undefined) writeFrame(output, response, mode)
   }
 
   const enqueueFrame = (rawText: string, mode: FramingMode): void => {
-    pending = pending.then(() => dispatchText(rawText, mode))
+    pending = pending.then(() => dispatchText(rawText, mode)).catch(() => undefined)
   }
 
   const drain = (): void => {

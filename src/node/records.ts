@@ -382,26 +382,6 @@ export function createRecord(
   }
 }
 
-async function existsAsync(absPath: string): Promise<boolean> {
-  try {
-    await lstat(absPath)
-    return true
-  } catch {
-    return false
-  }
-}
-
-async function readSortedDirAsync(dir: string) {
-  try {
-    return (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
-  } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
-      return []
-    }
-    throw error
-  }
-}
-
 function isExplicitPathInput(trimmed: string): boolean {
   return isAbsoluteAny(trimmed)
     || trimmed.includes('/')
@@ -439,75 +419,86 @@ function isDirectNonSymlinkDir(absDir: string, canonicalRootAbs: string): boolea
     && isInsidePath(canonicalRootAbs, canonicalizeNearest(absDir))
 }
 
-async function collectDurableFilesAsync(
+function collectTaskFiles(
   taskDir: string,
   currentDir: string,
+  options: { readonly skipDotfiles: boolean; readonly skipScratch: boolean },
   out: string[],
-  signal?: AbortSignal,
-): Promise<void> {
-  signal?.throwIfAborted()
-  for (const entry of await readSortedDirAsync(currentDir)) {
-    if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
-    if (currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
+): void {
+  for (const entry of readSortedDir(currentDir)) {
+    if (entry.name === '.DS_Store') continue
+    if (options.skipDotfiles && (entry.isSymbolicLink() || entry.name.startsWith('.'))) continue
+    if (options.skipScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
     const full = join(currentDir, entry.name)
-    if (entry.isDirectory()) await collectDurableFilesAsync(taskDir, full, out, signal)
-    else if (entry.isFile()) out.push(toPosix(relative(taskDir, full)))
+    if (entry.isDirectory()) {
+      if (!entry.isSymbolicLink()) collectTaskFiles(taskDir, full, options, out)
+    } else if (!options.skipDotfiles || entry.isFile()) {
+      const rel = toPosix(relative(taskDir, full))
+      if (options.skipDotfiles || (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER)) {
+        out.push(rel)
+      }
+    }
   }
 }
 
-async function summarizeTaskDirAsync(
+function summarizeTaskDir(
   paths: ResolvedContextPaths,
   taskAbs: string,
   name: string,
   state: 'active' | 'archived',
-  signal?: AbortSignal,
-): Promise<TaskRecordSummary> {
-  signal?.throwIfAborted()
+): TaskRecordSummary {
   const files: string[] = []
-  await collectDurableFilesAsync(taskAbs, taskAbs, files, signal)
+  collectTaskFiles(taskAbs, taskAbs, { skipDotfiles: true, skipScratch: true }, files)
   files.sort((a, b) => (a === TEMPLATE_FILE_NAME ? -1 : b === TEMPLATE_FILE_NAME ? 1 : a.localeCompare(b)))
   const readmeAbs = join(taskAbs, TEMPLATE_FILE_NAME)
-  let readmeText: string | undefined
-  try {
-    if ((await stat(readmeAbs)).isFile()) readmeText = await readFile(readmeAbs, 'utf8')
-  } catch {
-    readmeText = undefined
-  }
-  const meta = readmeText !== undefined ? extractRecordReadmeMeta(readmeText, name) : { title: name }
+  const hasReadme = existsSync(readmeAbs) && statSync(readmeAbs).isFile()
+  const meta = hasReadme ? extractRecordReadmeMeta(readFileSync(readmeAbs, 'utf8'), name) : { title: name }
   const scratchAbs = join(taskAbs, SCRATCH_DIR_NAME)
-  let scratchEntries = 0
-  try {
-    if ((await stat(scratchAbs)).isDirectory()) scratchEntries = (await readdir(scratchAbs)).length
-  } catch {
-    scratchEntries = 0
-  }
+  const scratchEntries = existsSync(scratchAbs) && statSync(scratchAbs).isDirectory() ? readdirSync(scratchAbs).length : 0
   return {
     name,
     title: meta.title,
     ...(meta.status === undefined ? {} : { status: meta.status }),
     state,
     taskDir: displayPath(paths, taskAbs),
-    ...(readmeText !== undefined ? { readmePath: displayPath(paths, readmeAbs) } : {}),
+    ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
     files,
-    hasPlaceholder: await existsAsync(join(taskAbs, PLACEHOLDER_MARKER)),
+    hasPlaceholder: existsSync(join(taskAbs, PLACEHOLDER_MARKER)),
     scratchEntries,
   }
 }
 
-function listFormalArchivedDirs(
+interface ScannedArchiveEntry {
+  readonly name: string
+  readonly year?: string
+  readonly slug?: string
+  readonly absDir: string
+  readonly archiveDir: string
+}
+
+function scanArchivedDirs(
   paths: ResolvedContextPaths,
-): readonly { readonly name: string; readonly year: string; readonly slug: string; readonly absDir: string }[] {
-  const entries: { name: string; year: string; slug: string; absDir: string }[] = []
+  options?: { readonly includeDeadbeef?: boolean },
+): readonly ScannedArchiveEntry[] {
+  const includeDeadbeef = options?.includeDeadbeef === true
+  const entries: ScannedArchiveEntry[] = []
   for (const bucketEntry of readSortedDir(paths.archiveBaseAbs)) {
-    if (!bucketEntry.isDirectory() || bucketEntry.isSymbolicLink() || !YEAR_PATTERN.test(bucketEntry.name)) continue
+    if (!bucketEntry.isDirectory() || bucketEntry.isSymbolicLink()) continue
+    if (!YEAR_PATTERN.test(bucketEntry.name) && !(includeDeadbeef && bucketEntry.name === DEADBEEF_ARCHIVE_DIR)) continue
     const bucketAbs = join(paths.archiveBaseAbs, bucketEntry.name)
+    if (!isInsidePath(paths.canonicalArchiveBaseAbs, canonicalizeNearest(bucketAbs))) continue
     for (const taskEntry of readSortedDir(bucketAbs)) {
       if (!taskEntry.isDirectory() || taskEntry.isSymbolicLink()) continue
       const parsed = parseRecordName(taskEntry.name)
-      if (parsed === undefined || parsed.year !== bucketEntry.name) continue
+      if (!includeDeadbeef && (parsed === undefined || parsed.year !== bucketEntry.name)) continue
       const absDir = join(bucketAbs, taskEntry.name)
       if (!isInsidePath(paths.canonicalArchiveBaseAbs, canonicalizeNearest(absDir))) continue
-      entries.push({ name: parsed.name, year: parsed.year, slug: parsed.slug, absDir })
+      entries.push({
+        name: taskEntry.name,
+        ...(parsed !== undefined ? { year: parsed.year, slug: parsed.slug } : {}),
+        absDir,
+        archiveDir: displayPath(paths, absDir),
+      })
     }
   }
   return entries.sort((a, b) => a.name.localeCompare(b.name))
@@ -517,43 +508,30 @@ function listFormalArchivedDirs(
 export async function listRecords(
   paths: ResolvedContextPaths,
   options?: { readonly scope?: ListRecordsScope; readonly limit?: number; readonly signal?: AbortSignal },
-): Promise<readonly TaskRecordSummary[]> {
+): Promise<{ readonly records: readonly TaskRecordSummary[]; readonly truncatedArchived: number }> {
   options?.signal?.throwIfAborted()
   const scope: ListRecordsScope = options?.scope ?? 'active'
   const records: TaskRecordSummary[] = []
   if (scope === 'active' || scope === 'all') {
-    for (const entry of await readSortedDirAsync(paths.contextDirAbs)) {
+    for (const entry of readSortedDir(paths.contextDirAbs)) {
+      options?.signal?.throwIfAborted()
       if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
-      records.push(await summarizeTaskDirAsync(paths, join(paths.contextDirAbs, entry.name), entry.name, 'active', options?.signal))
+      records.push(summarizeTaskDir(paths, join(paths.contextDirAbs, entry.name), entry.name, 'active'))
     }
   }
+  let truncatedArchived = 0
   if (scope === 'archived' || scope === 'all') {
-    const archivedDirs = listFormalArchivedDirs(paths)
+    const archivedDirs = scanArchivedDirs(paths)
     const selected = options?.limit === undefined
       ? archivedDirs
       : (options.limit <= 0 ? [] : archivedDirs.slice(-options.limit))
+    truncatedArchived = archivedDirs.length - selected.length
     for (const item of selected) {
-      records.push(await summarizeTaskDirAsync(paths, item.absDir, item.name, 'archived', options?.signal))
+      options?.signal?.throwIfAborted()
+      records.push(summarizeTaskDir(paths, item.absDir, item.name, 'archived'))
     }
   }
-  return records
-}
-
-function listArchivedEntries(paths: ResolvedContextPaths): readonly { readonly name: string; readonly archiveDir: string }[] {
-  const entries: { name: string; archiveDir: string }[] = []
-  for (const bucketEntry of readSortedDir(paths.archiveBaseAbs)) {
-    if (!bucketEntry.isDirectory()) continue
-    if (!YEAR_PATTERN.test(bucketEntry.name) && bucketEntry.name !== DEADBEEF_ARCHIVE_DIR) continue
-    for (const taskEntry of readSortedDir(join(paths.archiveBaseAbs, bucketEntry.name))) {
-      if (taskEntry.isDirectory()) {
-        entries.push({
-          name: taskEntry.name,
-          archiveDir: displayPath(paths, join(paths.archiveBaseAbs, bucketEntry.name, taskEntry.name)),
-        })
-      }
-    }
-  }
-  return entries
+  return { records, truncatedArchived }
 }
 
 function findExistingArchive(paths: ResolvedContextPaths, year: string, name: string): string | undefined {
@@ -564,64 +542,123 @@ function findExistingArchive(paths: ResolvedContextPaths, year: string, name: st
   return undefined
 }
 
-function resolveTaskDirInput(
+function resolveRecordTarget(
   paths: ResolvedContextPaths,
-  taskInput: string,
-): { readonly name: string; readonly year: string; readonly absDir: string } {
-  const trimmed = taskInput.trim()
-  if (trimmed === '') throw new ContextContinuationError('invalid-input', 'Task identifier cannot be empty.')
+  rawInput: string,
+  mode: 'active-slot',
+): { readonly name: string; readonly year: string; readonly absDir: string; readonly state: 'active' }
+function resolveRecordTarget(
+  paths: ResolvedContextPaths,
+  rawInput: string,
+  mode: 'handoff',
+): { readonly name: string; readonly year: string; readonly absDir: string; readonly state: 'active' | 'archived' }
+function resolveRecordTarget(
+  paths: ResolvedContextPaths,
+  rawInput: string,
+  mode: 'active-slot' | 'handoff',
+): { readonly name: string; readonly year: string; readonly absDir: string; readonly state: 'active' | 'archived' } {
+  const trimmed = rawInput.trim()
+  const notFound = () => new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
+  if (trimmed === '') {
+    throw mode === 'handoff'
+      ? notFound()
+      : new ContextContinuationError('invalid-input', 'Task identifier cannot be empty.')
+  }
 
   if (!isExplicitPathInput(trimmed)) {
     if (RESERVED_RECORD_DIRS.has(trimmed)) {
-      throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${trimmed}`)
+      throw mode === 'handoff'
+        ? notFound()
+        : new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${trimmed}`)
     }
     const parsed = parseRecordName(trimmed)
     if (parsed !== undefined) {
-      return { name: parsed.name, year: parsed.year, absDir: resolve(paths.contextDirAbs, parsed.name) }
+      const activeAbs = resolve(paths.contextDirAbs, parsed.name)
+      if (mode === 'active-slot' || isDirectNonSymlinkDir(activeAbs, paths.canonicalContextDirAbs)) {
+        return { name: parsed.name, year: parsed.year, absDir: activeAbs, state: 'active' }
+      }
+      const yearAbs = resolve(paths.archiveBaseAbs, parsed.year)
+      const archivedAbs = resolve(yearAbs, parsed.name)
+      if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
+        return { name: parsed.name, year: parsed.year, absDir: archivedAbs, state: 'archived' }
+      }
+      throw notFound()
     }
-    if (/^\d{4}-\d{2}-\d{2}-/.test(trimmed)) {
+    if (mode === 'active-slot' && /^\d{4}-\d{2}-\d{2}-/.test(trimmed)) {
       throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${trimmed}`)
     }
     if (SLUG_TOKEN_PATTERN.test(trimmed)) {
       const activeMatches = findActiveMatchesBySlug(paths, trimmed)
       if (activeMatches.length === 1) {
         const hit = activeMatches[0]!
-        return { name: hit.name, year: hit.year, absDir: resolve(paths.contextDirAbs, hit.name) }
+        return { name: hit.name, year: hit.year, absDir: resolve(paths.contextDirAbs, hit.name), state: 'active' }
       }
       if (activeMatches.length > 1) {
         throw new ContextContinuationError('invalid-input', `Ambiguous task slug "${trimmed}": matches ${activeMatches.map(item => item.name).join(', ')}`)
       }
-      const archivedMatches = listArchivedEntries(paths)
-        .filter(entry => parseRecordName(entry.name)?.slug === trimmed)
-        .map(entry => entry.archiveDir)
-      if (archivedMatches.length === 1) {
-        throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (already archived at ${archivedMatches[0]})`)
+      const archivedMatches = scanArchivedDirs(paths, { includeDeadbeef: mode === 'active-slot' })
+        .filter(entry => entry.slug === trimmed)
+      if (mode === 'handoff') {
+        if (archivedMatches.length === 1) {
+          const hit = archivedMatches[0]!
+          return { name: hit.name, year: hit.year!, absDir: hit.absDir, state: 'archived' }
+        }
+        if (archivedMatches.length > 1) {
+          throw new ContextContinuationError('invalid-input', `Ambiguous archived task slug "${trimmed}": matches ${archivedMatches.map(item => item.name).join(', ')}`)
+        }
+      } else {
+        if (archivedMatches.length === 1) {
+          throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (already archived at ${archivedMatches[0]!.archiveDir})`)
+        }
+        if (archivedMatches.length > 1) {
+          throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (archived at: ${archivedMatches.map(item => item.archiveDir).join(', ')})`)
+        }
+        throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}"`)
       }
-      if (archivedMatches.length > 1) {
-        throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}" (archived at: ${archivedMatches.join(', ')})`)
-      }
-      throw new ContextContinuationError('not-found', `Task directory does not exist under ${paths.contextRef}/ for slug "${trimmed}"`)
     }
-    throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case> or an active slug: ${trimmed}`)
+    throw mode === 'handoff'
+      ? notFound()
+      : new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case> or an active slug: ${trimmed}`)
   }
 
   const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
   const underContext = relativeUnderRoot(paths.contextDirAbs, paths.canonicalContextDirAbs, candidate)
-  if (underContext === undefined || underContext.rel.includes(sep) || underContext.rel.includes('/')) {
-    throw new ContextContinuationError('outside-context', `Task path must be a direct subdirectory of ${paths.contextRef}/: ${taskInput}`)
+  if (underContext !== undefined && !underContext.rel.includes(sep) && !underContext.rel.includes('/')) {
+    if (RESERVED_RECORD_DIRS.has(underContext.rel)) {
+      if (mode === 'active-slot') {
+        throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${underContext.rel}`)
+      }
+    } else {
+      const parsed = parseRecordName(underContext.rel)
+      if (parsed !== undefined) {
+        const activeAbs = underContext.lexical ? candidate : resolve(paths.contextDirAbs, parsed.name)
+        if (mode === 'active-slot' || isDirectNonSymlinkDir(activeAbs, paths.canonicalContextDirAbs)) {
+          return { name: parsed.name, year: parsed.year, absDir: activeAbs, state: 'active' }
+        }
+      } else if (mode === 'active-slot') {
+        throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${underContext.rel}`)
+      }
+    }
+  } else if (mode === 'active-slot') {
+    throw new ContextContinuationError('outside-context', `Task path must be a direct subdirectory of ${paths.contextRef}/: ${rawInput}`)
   }
-  if (RESERVED_RECORD_DIRS.has(underContext.rel)) {
-    throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${underContext.rel}`)
+
+  const underArchive = relativeUnderRoot(paths.archiveBaseAbs, paths.canonicalArchiveBaseAbs, candidate)
+  if (underArchive !== undefined) {
+    const segments = toPosix(underArchive.rel).split('/')
+    if (segments.length === 2 && YEAR_PATTERN.test(segments[0]!)) {
+      const year = segments[0]!
+      const parsed = parseRecordName(segments[1]!)
+      if (parsed !== undefined && parsed.year === year) {
+        const yearAbs = resolve(paths.archiveBaseAbs, year)
+        const archivedAbs = underArchive.lexical ? candidate : resolve(yearAbs, parsed.name)
+        if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
+          return { name: parsed.name, year: parsed.year, absDir: archivedAbs, state: 'archived' }
+        }
+      }
+    }
   }
-  const parsed = parseRecordName(underContext.rel)
-  if (parsed === undefined) {
-    throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${underContext.rel}`)
-  }
-  return {
-    name: parsed.name,
-    year: parsed.year,
-    absDir: underContext.lexical ? candidate : resolve(paths.contextDirAbs, parsed.name),
-  }
+  throw notFound()
 }
 
 /** Promote an active `.deadbeef` placeholder record to an established record. */
@@ -629,7 +666,7 @@ export function establishRecord(
   paths: ResolvedContextPaths,
   params: { readonly task: string; readonly dryRun?: boolean },
 ): EstablishTaskResult {
-  const { name, absDir } = resolveTaskDirInput(paths, params.task)
+  const { name, absDir } = resolveRecordTarget(paths, params.task, 'active-slot')
   const sourceRel = displayPath(paths, absDir)
   if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
     throw new ContextContinuationError('not-found', `Task directory does not exist: ${sourceRel}`)
@@ -754,6 +791,15 @@ function shouldSkipScanFile(name: string, resolvedFull: string, rules: ScopedGit
   return rules.rootedFiles.has(resolvedFull) || rules.anyDepthFiles.has(name)
 }
 
+async function hasGitMarker(dirAbs: string): Promise<boolean> {
+  try {
+    await lstat(join(dirAbs, '.git'))
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function collectMarkdownFiles(
   rootDir: string,
   dir: string,
@@ -763,9 +809,16 @@ async function collectMarkdownFiles(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted()
-  const entries = await readSortedDirAsync(dir)
-  if (entries.length === 0) return
-  const isNestedRepo = dir !== rootDir && await existsAsync(join(dir, '.git'))
+  let entries
+  try {
+    entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+      return
+    }
+    throw error
+  }
+  const isNestedRepo = dir !== rootDir && await hasGitMarker(dir)
   const rules = await readScopedGitignore(dir, parentRules, isNestedRepo)
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue
@@ -909,20 +962,6 @@ async function findTaskReferencesBatch(
   return results
 }
 
-function collectExtraFiles(taskDir: string, currentDir: string, ignoreScratch: boolean, out: string[]): void {
-  for (const entry of readSortedDir(currentDir)) {
-    if (entry.name === '.DS_Store') continue
-    if (ignoreScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
-    const full = join(currentDir, entry.name)
-    const rel = toPosix(relative(taskDir, full))
-    if (entry.isDirectory()) {
-      if (!entry.isSymbolicLink()) collectExtraFiles(taskDir, full, ignoreScratch, out)
-    } else if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER) {
-      out.push(rel)
-    }
-  }
-}
-
 function assessPlaceholderTask(
   contextDirAbs: string,
   absTaskDir: string,
@@ -930,7 +969,7 @@ function assessPlaceholderTask(
   ignoreScratch = false,
 ): PlaceholderAssessment {
   const extraFiles: string[] = []
-  collectExtraFiles(absTaskDir, absTaskDir, ignoreScratch, extraFiles)
+  collectTaskFiles(absTaskDir, absTaskDir, { skipDotfiles: false, skipScratch: ignoreScratch }, extraFiles)
   const templatePath = resolve(contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
   const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   return evaluatePlaceholderContent({
@@ -958,7 +997,7 @@ interface ArchiveParams {
 }
 
 function prepareArchive(paths: ResolvedContextPaths, params: ArchiveParams): ArchivePreparation {
-  const { name, year, absDir } = resolveTaskDirInput(paths, params.task)
+  const { name, year, absDir } = resolveRecordTarget(paths, params.task, 'active-slot')
   const sourceRel = displayPath(paths, absDir)
 
   if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
@@ -1059,7 +1098,7 @@ interface AuditCandidates {
 }
 
 function collectAuditCandidates(paths: ResolvedContextPaths): AuditCandidates {
-  const archivedByName = new Map(listArchivedEntries(paths).map(entry => [entry.name, entry.archiveDir]))
+  const archivedByName = new Map(scanArchivedDirs(paths, { includeDeadbeef: true }).map(entry => [entry.name, entry.archiveDir]))
   const duplicates: { name: string; taskDir: string; archiveDir: string }[] = []
   const nonEmptyScratch: { name: string; scratchDir: string; entries: string[] }[] = []
   const placeholderDirs: { name: string; taskAbs: string; taskRel: string }[] = []
@@ -1105,80 +1144,6 @@ export async function auditRecords(
   const refsByTask = await findTaskReferencesBatch(paths, candidates.placeholderDirs.map(item => item.name), signal)
   signal?.throwIfAborted()
   return finalizeAudit(paths, candidates, refsByTask)
-}
-
-function locateHandoffTaskDir(
-  paths: ResolvedContextPaths,
-  taskQuery: string,
-): { readonly name: string; readonly absDir: string; readonly state: 'active' | 'archived' } {
-  const trimmed = taskQuery.trim()
-  const notFound = () => new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
-  if (trimmed === '') throw notFound()
-
-  if (!isExplicitPathInput(trimmed)) {
-    if (RESERVED_RECORD_DIRS.has(trimmed)) throw notFound()
-    const parsed = parseRecordName(trimmed)
-    if (parsed !== undefined) {
-      const activeAbs = resolve(paths.contextDirAbs, parsed.name)
-      if (isDirectNonSymlinkDir(activeAbs, paths.canonicalContextDirAbs)) {
-        return { name: parsed.name, absDir: activeAbs, state: 'active' }
-      }
-      const yearAbs = resolve(paths.archiveBaseAbs, parsed.year)
-      const archivedAbs = resolve(yearAbs, parsed.name)
-      if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
-        return { name: parsed.name, absDir: archivedAbs, state: 'archived' }
-      }
-      throw notFound()
-    }
-    if (SLUG_TOKEN_PATTERN.test(trimmed)) {
-      const activeMatches = findActiveMatchesBySlug(paths, trimmed)
-      if (activeMatches.length === 1) {
-        const hit = activeMatches[0]!
-        return { name: hit.name, absDir: resolve(paths.contextDirAbs, hit.name), state: 'active' }
-      }
-      if (activeMatches.length > 1) {
-        throw new ContextContinuationError('invalid-input', `Ambiguous task slug "${trimmed}": matches ${activeMatches.map(item => item.name).join(', ')}`)
-      }
-      const archivedMatches = listFormalArchivedDirs(paths).filter(item => item.slug === trimmed)
-      if (archivedMatches.length === 1) {
-        const hit = archivedMatches[0]!
-        return { name: hit.name, absDir: hit.absDir, state: 'archived' }
-      }
-      if (archivedMatches.length > 1) {
-        throw new ContextContinuationError('invalid-input', `Ambiguous archived task slug "${trimmed}": matches ${archivedMatches.map(item => item.name).join(', ')}`)
-      }
-    }
-    throw notFound()
-  }
-
-  const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
-  const underContext = relativeUnderRoot(paths.contextDirAbs, paths.canonicalContextDirAbs, candidate)
-  if (underContext !== undefined && !underContext.rel.includes(sep) && !underContext.rel.includes('/') && !RESERVED_RECORD_DIRS.has(underContext.rel)) {
-    const parsed = parseRecordName(underContext.rel)
-    if (parsed !== undefined) {
-      const activeAbs = underContext.lexical ? candidate : resolve(paths.contextDirAbs, parsed.name)
-      if (isDirectNonSymlinkDir(activeAbs, paths.canonicalContextDirAbs)) {
-        return { name: parsed.name, absDir: activeAbs, state: 'active' }
-      }
-    }
-  }
-
-  const underArchive = relativeUnderRoot(paths.archiveBaseAbs, paths.canonicalArchiveBaseAbs, candidate)
-  if (underArchive !== undefined) {
-    const segments = toPosix(underArchive.rel).split('/')
-    if (segments.length === 2 && YEAR_PATTERN.test(segments[0]!)) {
-      const year = segments[0]!
-      const parsed = parseRecordName(segments[1]!)
-      if (parsed !== undefined && parsed.year === year) {
-        const yearAbs = resolve(paths.archiveBaseAbs, year)
-        const archivedAbs = underArchive.lexical ? candidate : resolve(yearAbs, parsed.name)
-        if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
-          return { name: parsed.name, absDir: archivedAbs, state: 'archived' }
-        }
-      }
-    }
-  }
-  throw notFound()
 }
 
 function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
@@ -1237,14 +1202,13 @@ export function resolveHandoff(
   defaults: { readonly opening?: TemplateConfig; readonly locale?: string },
 ): HandoffPayload {
   let targets: readonly MatchedContextTarget[]
-  let archived = false
   switch (source.kind) {
     case 'markdown':
       targets = extractTargets(paths, { markdown: source.markdown, scope: source.scope, verifyOnDisk: true })
       break
     case 'task': {
-      const located = locateHandoffTaskDir(paths, source.task)
-      archived = located.state === 'archived'
+      const located = resolveRecordTarget(paths, source.task, 'handoff')
+      const archived = located.state === 'archived'
       const targetPath = archived
         ? `${toPosix(located.absDir)}/`
         : normalizeNodeTargetForMatch(paths, `${toPosix(located.absDir)}/`)
@@ -1271,6 +1235,5 @@ export function resolveHandoff(
     contextDir: paths.contextDir,
     opening: defaults.opening,
     locale: defaults.locale,
-    archived,
   })
 }

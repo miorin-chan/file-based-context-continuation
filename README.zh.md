@@ -12,17 +12,16 @@
 - `@miorin/file-based-context-continuation` / `./core`：
   零 Node/DOM/React 依赖的类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、
   领域错误 `ContextContinuationError` / `ContextErrorCode`（含 `httpStatusForContextErrorCode`）、目录校验、
-  点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白（含归档只读默认开场白）、
-  Markdown 尾簇/全文链接提取（`extractContextTargets`，默认 `scope: 'trailing'`）、
-  `composeHandoffPayload` 与纯生命周期规则。
+  点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
+  默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
 - `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步
   `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、`resolveEffectiveContextConfig`、
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
   共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
   `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）；
-  归档任务交接附带 `archived: true` 并切换为只读开场白；`list` 支持正整数 `limit` 在读取文件前截断最近归档条目。
-- `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发）、
+  `list` 支持正整数 `limit` 在读取文件前截断最近归档条目，发生截断时返回 `truncatedArchived`。
+- `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
 - `./cli` / `fbcc`：命令行与 MCP 启动入口。
 

@@ -272,6 +272,12 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 'other' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', archiveRootDir: 'old' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 'other', archiveRootDir: 'old' }, { allowPathOverrides: true }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 123 }, { allowPathOverrides: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', archiveRootDir: true }, { allowPathOverrides: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', dropScratch: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'archive', task: 'x', limit: 5 }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'establish', task: 'x', slug: 'y' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'audit', task: 'x' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'all', limit: 20 }).ok, true)
     for (const badLimit of [0, -1, 1.5, '2']) {
       assert.equal(parseContextRecordsArgs({ action: 'list', limit: badLimit }).ok, false, String(badLimit))
@@ -431,12 +437,12 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
     const archivedText = formatContextResult(listArchived).text
     assert.ok(archivedText.includes('archive/tasks/') && archivedText.includes('[archived') && archivedText.includes('files: README.md, a.md, b.md, +1 more'))
 
-    // Reply extraction still rejects archive/tasks links; task handoff accepts formal archives with read-only opening.
+    // Reply extraction still rejects archive/tasks links; task handoff accepts formal archives using the unified opening.
     assert.deepEqual(svc.extractLinks({ markdown: `[arc](archive/tasks/2026/${first.name}/)` }).targets, [])
     const bySlug = svc.prepareHandoff({ source: { kind: 'task', task: 'roadmap' } })
     assert.equal(bySlug.targets[0]?.path, `${root}/archive/tasks/2026/${first.name}/`)
-    assert.equal(bySlug.archived, true)
-    assert.ok(bySlug.openingText.includes('read-only background') && bySlug.openingText.includes('tasks/'))
+    assert.equal('archived' in bySlug, false)
+    assert.ok(bySlug.openingText.includes('Read the referenced context above'))
     const byName = svc.prepareHandoff({ source: { kind: 'task', task: first.name } })
     assert.equal(byName.targets[0]?.subpath, `2026/${first.name}/`)
     const byPath = svc.prepareHandoff({ source: { kind: 'task', task: `archive/tasks/2026/${first.name}` } })
@@ -482,13 +488,17 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
 
     const limitedAll = await svc.executeRecords({ action: 'list', scope: 'all', limit: 2 })
     assert.ok(limitedAll.action === 'list')
+    assert.equal(limitedAll.truncatedArchived, 1)
     assert.deepEqual(limitedAll.records.map(r => [r.name, r.state]), [
       [second.name, 'active'],
       [third.name, 'archived'],
       [fourth.name, 'archived'],
     ])
+    assert.ok(formatContextResult(limitedAll).text.includes('showing 2 of 3 archived'))
     const limitedArchived = await svc.executeRecords({ action: 'list', scope: 'archived', limit: 1 })
     assert.ok(limitedArchived.action === 'list')
+    assert.equal(limitedArchived.truncatedArchived, 2)
+    assert.ok(formatContextResult(limitedArchived).text.includes('showing 1 of 3'))
     assert.deepEqual(limitedArchived.records.map(r => [r.name, r.state]), [[fourth.name, 'archived']])
 
     // Ambiguous formal archived slugs are rejected after both are archived.
