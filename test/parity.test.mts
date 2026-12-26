@@ -38,19 +38,19 @@ test('service, CLI --json, and MCP emit identical structured envelopes for the s
 
     const svc = createContextContinuationService({ rootDir: roots.service, contextDir: 'records', placeholderByDefault: true, locale: 'en' })
     const mcp = createMcpServer({ rootDir: roots.mcp, contextDir: 'records', placeholderByDefault: true, locale: 'en' })
-    const mcpCall = (name: string, args: Record<string, unknown>) => {
-      const res = mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })!
+    const mcpCall = async (name: string, args: Record<string, unknown>) => {
+      const res = (await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }))!
       return res.result as { content: { text: string }[]; structuredContent: Record<string, unknown> }
     }
 
     const svcPrompt = svc.getPrompt()
     assert.deepEqual((await cliJson(['prompt', '--dir', 'records', '--placeholder-by-default'], roots.cli)).json, svcPrompt)
-    const mcpPrompt = mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'context-continuation-instructions' } })!
+    const mcpPrompt = (await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'context-continuation-instructions' } }))!
     assert.equal((mcpPrompt.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text, svcPrompt.prompt)
 
-    const svcCreate = svc.executeRecords({ action: 'create', slug: 'flow', date: '2026-12-24' })
+    const svcCreate = await svc.executeRecords({ action: 'create', slug: 'flow', date: '2026-12-24' })
     const cliCreate = await cliJson(['create', 'flow', '--date', '2026-12-24', '--dir', 'records', '--placeholder-by-default'], roots.cli)
-    const mcpCreate = mcpCall('context_records', { action: 'create', slug: 'flow', date: '2026-12-24' })
+    const mcpCreate = await mcpCall('context_records', { action: 'create', slug: 'flow', date: '2026-12-24' })
     assert.deepEqual(stripSurface(cliCreate.json, roots.cli), stripSurface(svcCreate, roots.service))
     assert.deepEqual(mcpCreate.structuredContent, svcCreate)
     assert.equal(mcpCreate.content[0]!.text, formatContextResult(svcCreate).text)
@@ -65,7 +65,7 @@ test('service, CLI --json, and MCP emit identical structured envelopes for the s
 
     const svcHandoff = svc.prepareHandoff({ source: { kind: 'markdown', markdown } })
     const cliHandoff = await cliJson(['handoff', '--stdin', '--dir', 'records', '--locale', 'en'], roots.cli, markdown)
-    const mcpHandoffPrompt = mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { markdown } } })!
+    const mcpHandoffPrompt = (await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { markdown } } }))!
     assert.deepEqual(stripSurface(cliHandoff.json, roots.cli), stripSurface(svcHandoff, roots.service))
     assert.equal(
       (mcpHandoffPrompt.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text.replaceAll(roots.mcp, '<ROOT>'),
@@ -85,7 +85,7 @@ test('service, CLI --json, and MCP emit identical structured envelopes for the s
     const wsMcp = createMcpServer({ rootDir: roots.mcp })
     const wsSvcPrompt = wsSvc.getPrompt()
     assert.deepEqual((await cliJson(['prompt'], roots.cli)).json, wsSvcPrompt)
-    const wsMcpPrompt = wsMcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'context-continuation-instructions' } })!
+    const wsMcpPrompt = (await wsMcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'context-continuation-instructions' } }))!
     assert.equal((wsMcpPrompt.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text, wsSvcPrompt.prompt)
   } finally {
     rmSync(base, { recursive: true, force: true })

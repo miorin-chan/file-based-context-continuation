@@ -13,11 +13,11 @@ export const DEFAULT_CONTEXT_DIR = 'tasks'
 export const WORKSPACE_CONFIG_RELATIVE_PATH = '.dsh/context-continuation.json'
 
 /** Built-in lifecycle rule for active-record-by-default mode. */
-export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`), reuse an existing record when continuing that task (including paths referenced with `@` at session start), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
+export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`), reuse an existing record when continuing that task (including active `{{dir}}/` paths referenced with `@` at session start; treat archived references as read-only background and `create` a new record under `{{dir}}/` for follow-up work), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
 
 /** Built-in lifecycle rules for `.deadbeef` placeholder-by-default mode. */
 export const PLACEHOLDER_LIFECYCLE_RULE = [
-  '- Manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`) and reuse an existing record when continuing that task (including paths referenced with `@` at session start). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
+  '- Manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check active records first (`list`) and reuse an existing record when continuing that task (including active `{{dir}}/` paths referenced with `@` at session start; treat archived references as read-only background and `create` a new record under `{{dir}}/` for follow-up work). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
   '- Keep `.deadbeef` intact while an idea remains exploratory (brief notes only: <= 8 substantive lines / 400 chars, no checked items or extra files): call `establish` only once active work is confirmed (removing `.deadbeef` and promoting status), or call `archive` directly with `.deadbeef` intact to route unestablished ideas into `deadbeef/` (pass `forcePlaceholder: true` if an abandoned draft outgrew the heuristic limits; pass `dropScratch: true` when `scratch/` is non-empty).',
 ].join('\n')
 
@@ -70,17 +70,38 @@ export const DEFAULT_OPENINGS: Readonly<Record<SupportedLocale, string>> = {
   ru: 'Сначала прочитайте указанный выше контекст, чтобы принять цель, подтверждённые решения и оставшиеся шаги, затем продолжите работу.',
 }
 
-/** Resolve the default opening prompt for a BCP-47 locale tag, falling back to English. */
-export function defaultOpeningForLocale(locale?: string): string {
+/** Localized default opening prompts inserted after prefilled archived `@path` references (`{{dir}}` is expanded). */
+export const DEFAULT_ARCHIVED_OPENINGS: Readonly<Record<SupportedLocale, string>> = {
+  en: 'Read the archived context above as read-only background to pick up the goal and confirmed decisions; create a new record under {{dir}}/ for new progress instead of modifying the archive in place.',
+  zh: '先将上述已归档记录作为只读背景阅读，承接其中的目标与已确认结论；如需继续推进并记录新进展，请在 {{dir}}/ 下新建记录，不要原地改写归档目录。',
+  ja: '上記のアーカイブ済み記録を読み取り専用の背景として確認し、目標と確定事項を引き継いでください。新しい進捗を記録する場合はアーカイブを直接書き換えず、{{dir}}/ に新規記録を作成してください。',
+  de: 'Lesen Sie den oben referenzierten archivierten Kontext als schreibgeschützten Hintergrund, um Ziel und bestätigte Entscheidungen aufzunehmen; legen Sie für neue Fortschritte einen neuen Eintrag unter {{dir}}/ an, statt das Archiv direkt zu ändern.',
+  es: 'Lea primero el contexto archivado anterior como referencia de solo lectura para retomar el objetivo y las decisiones confirmadas; si hay nuevos avances, cree un nuevo registro en {{dir}}/ en lugar de modificar el archivo.',
+  fr: 'Lisez d’abord le contexte archivé ci-dessus comme référence en lecture seule pour reprendre l’objectif et les décisions confirmées ; pour consigner de nouvelles avancées, créez une nouvelle note sous {{dir}}/ sans modifier l’archive sur place.',
+  pt: 'Leia primeiro o contexto arquivado acima como referência somente leitura para retomar o objetivo e as decisões confirmadas; ao registrar novos avanços, crie um novo registro em {{dir}}/ em vez de editar o arquivo no local.',
+  ru: 'Сначала прочитайте указанную выше архивную запись как справочный контекст только для чтения; для фиксации нового прогресса создайте новую запись в {{dir}}/, не изменяя архив на месте.',
+}
+
+function lookupLocalizedString(table: Readonly<Record<SupportedLocale, string>>, locale?: string): string {
   if (typeof locale === 'string' && locale.trim() !== '') {
     const normalized = locale.trim().toLowerCase().replaceAll('_', '-')
     const exact = SUPPORTED_LOCALES.find(code => code === normalized)
-    if (exact !== undefined) return DEFAULT_OPENINGS[exact]
+    if (exact !== undefined) return table[exact]
     const primary = normalized.split('-', 1)[0]
     const matched = SUPPORTED_LOCALES.find(code => code === primary)
-    if (matched !== undefined) return DEFAULT_OPENINGS[matched]
+    if (matched !== undefined) return table[matched]
   }
-  return DEFAULT_OPENINGS.en
+  return table.en
+}
+
+/** Resolve the default opening prompt for a BCP-47 locale tag, falling back to English. */
+export function defaultOpeningForLocale(locale?: string): string {
+  return lookupLocalizedString(DEFAULT_OPENINGS, locale)
+}
+
+/** Resolve the default read-only opening prompt for archived handoffs (`{{dir}}` placeholder preserved). */
+export function defaultArchivedOpeningForLocale(locale?: string): string {
+  return lookupLocalizedString(DEFAULT_ARCHIVED_OPENINGS, locale)
 }
 
 /** Three-state template configuration distinguishing built-in, disabled, and custom text. */
@@ -417,6 +438,7 @@ export function resolveOpeningText(params: {
   readonly opening?: unknown
   readonly locale?: string
   readonly localizedDefaultOpening?: string
+  readonly archived?: boolean
 }): string {
   const dir = normalizeContextDir(params.contextDir)
   const openingCfg = normalizeTemplateConfig(params.opening)
@@ -424,7 +446,8 @@ export function resolveOpeningText(params: {
     case 'disabled':
       return ''
     case 'builtin': {
-      const raw = params.localizedDefaultOpening ?? defaultOpeningForLocale(params.locale)
+      const raw = params.localizedDefaultOpening
+        ?? (params.archived ? defaultArchivedOpeningForLocale(params.locale) : defaultOpeningForLocale(params.locale))
       return raw.trim() === '' ? '' : expandDirPlaceholder(raw, dir).trim()
     }
     case 'custom':

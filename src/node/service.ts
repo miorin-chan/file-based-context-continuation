@@ -25,9 +25,7 @@ import type { ExtractLinksScope, MatchedContextTarget } from '../core/links.js'
 import {
   LIST_RECORDS_SCOPES,
   archiveRecord,
-  archiveRecordAsync,
   auditRecords,
-  auditRecordsAsync,
   createRecord,
   establishRecord,
   extractTargets,
@@ -53,7 +51,7 @@ export type ContextRecordsAction = (typeof CONTEXT_RECORDS_ACTIONS)[number]
 
 /** Validated input union for `context_records`. */
 export type ParsedContextRecordsArgs =
-  | { readonly action: 'list'; readonly scope?: ListRecordsScope }
+  | { readonly action: 'list'; readonly scope?: ListRecordsScope; readonly limit?: number }
   | { readonly action: 'audit' }
   | {
     readonly action: 'create'
@@ -196,8 +194,7 @@ export function resolveEffectiveContextConfig(params: {
 /** Unified four-operation application interface over Node filesystem primitives. */
 export interface ContextContinuationService {
   getPrompt(overrides?: PromptOverrides): PromptExecutionResult
-  executeRecords(args: ParsedContextRecordsArgs, overrides?: RecordsOverrides): ContextRecordsExecutionResult
-  executeRecordsAsync(
+  executeRecords(
     args: ParsedContextRecordsArgs,
     overrides?: RecordsOverrides,
     options?: { readonly signal?: AbortSignal },
@@ -221,6 +218,11 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
       type: 'string',
       enum: LIST_RECORDS_SCOPES,
       description: 'Record listing scope for list: active (default), archived (formal year buckets, excluding deadbeef/), or all.',
+    },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Optional maximum number of most-recent archived records to include when scope is archived or all.',
     },
     slug: { type: 'string', description: 'ASCII kebab-case slug without a YYYY-MM-DD prefix. Required for create.' },
     title: { type: 'string', description: 'Optional display title for create.' },
@@ -255,6 +257,15 @@ function optScope(obj: Record<string, unknown>): ExtractLinksScope | undefined {
   throw new ContextContinuationError('invalid-input', 'Argument "scope" must be "trailing" or "all".')
 }
 
+function optPositiveInt(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new ContextContinuationError('invalid-input', `Argument "${key}" must be a positive integer.`)
+  }
+  return value
+}
+
 function optListScope(obj: Record<string, unknown>): ListRecordsScope | undefined {
   const value = obj.scope
   if (value === undefined) return undefined
@@ -278,35 +289,41 @@ function parseWith<T>(raw: unknown, fn: (obj: Record<string, unknown>) => T): Pa
 const CONTEXT_RECORDS_ALLOWED_KEYS = new Set([
   'action',
   'scope',
+  'limit',
   'slug',
   'title',
   'date',
   'placeholder',
   'requireTemplate',
-  'templatePath',
   'task',
   'dropScratch',
   'forcePlaceholder',
   'dryRun',
-  'contextDir',
-  'archiveRootDir',
 ])
+
+const CONTEXT_RECORDS_PATH_OVERRIDE_KEYS = new Set(['contextDir', 'archiveRootDir'])
 
 /** Validate and narrow untrusted `context_records` arguments. */
 export function parseContextRecordsArgs(
   raw: unknown,
-  options?: { readonly allowTemplatePath?: boolean },
+  options?: { readonly allowTemplatePath?: boolean; readonly allowPathOverrides?: boolean },
 ): ParseResult<ParsedContextRecordsArgs> {
   return parseWith(raw, (obj) => {
     for (const key of Object.keys(obj)) {
-      if (!CONTEXT_RECORDS_ALLOWED_KEYS.has(key)) {
-        throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}".`)
-      }
+      if (CONTEXT_RECORDS_ALLOWED_KEYS.has(key)) continue
+      if (key === 'templatePath' && obj.action === 'create') continue
+      if (CONTEXT_RECORDS_PATH_OVERRIDE_KEYS.has(key) && options?.allowPathOverrides === true) continue
+      throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}".`)
     }
     switch (obj.action) {
       case 'list': {
         const scope = optListScope(obj)
-        return scope === undefined ? { action: 'list' } : { action: 'list', scope }
+        const limit = optPositiveInt(obj, 'limit')
+        return {
+          action: 'list',
+          ...(scope !== undefined ? { scope } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        }
       }
       case 'audit':
         return { action: 'audit' }
@@ -453,7 +470,7 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
             record.hasPlaceholder ? 'placeholder' : '',
             record.scratchEntries > 0 ? `scratch=${record.scratchEntries}` : '',
           ].filter(Boolean).join(', ')
-          const filesSummary = record.files.length === 0 ? '0 files' : `files: ${previewList(record.files, 6)}`
+          const filesSummary = record.files.length === 0 ? '0 files' : `files: ${previewList(record.files, 3)}`
           return `- ${record.taskDir}${flags ? ` [${flags}]` : ''} — ${record.title} (${filesSummary})`
         }),
       ])
@@ -559,52 +576,7 @@ export function createContextContinuationService(
       }
     },
 
-    executeRecords(args, overrides) {
-      const cfg = readConfig()
-      const { paths, effective } = pathsFor(cfg, overrides)
-      const surface = cfg.surface ?? 'tool'
-      switch (args.action) {
-        case 'list': {
-          const scope: ListRecordsScope = args.scope ?? 'active'
-          return {
-            ok: true,
-            action: 'list',
-            contextDir: paths.contextDir,
-            archiveDir: paths.archiveBaseRef,
-            scope,
-            records: listRecords(paths, { scope }),
-          }
-        }
-        case 'audit':
-          return { ok: true, action: 'audit', contextDir: paths.contextDir, ...auditRecords(paths) }
-        case 'create': {
-          const created = createRecord(paths, {
-            slug: args.slug,
-            title: args.title,
-            date: args.date,
-            placeholder: args.placeholder ?? effective.placeholderByDefault,
-            requireTemplate: args.requireTemplate ?? effective.requireTemplate,
-            templatePath: args.templatePath,
-            dryRun: args.dryRun,
-          })
-          return {
-            ok: true,
-            action: 'create',
-            contextDir: paths.contextDir,
-            ...created,
-            ...(created.placeholderPath !== undefined
-              ? { nextStep: nextStepForPlaceholderCreate(surface === 'cli' ? created.taskDir : created.name, surface, created.placeholderPath) }
-              : {}),
-          }
-        }
-        case 'establish':
-          return { ok: true, action: 'establish', contextDir: paths.contextDir, ...establishRecord(paths, args) }
-        case 'archive':
-          return { ok: true, action: 'archive', contextDir: paths.contextDir, ...archiveRecord(paths, args) }
-      }
-    },
-
-    async executeRecordsAsync(args, overrides, options) {
+    async executeRecords(args, overrides, options) {
       options?.signal?.throwIfAborted()
       const cfg = readConfig()
       const { paths, effective } = pathsFor(cfg, overrides)
@@ -618,11 +590,11 @@ export function createContextContinuationService(
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
-            records: listRecords(paths, { scope }),
+            records: await listRecords(paths, { scope, limit: args.limit, signal: options?.signal }),
           }
         }
         case 'audit':
-          return { ok: true, action: 'audit', contextDir: paths.contextDir, ...await auditRecordsAsync(paths, options?.signal) }
+          return { ok: true, action: 'audit', contextDir: paths.contextDir, ...await auditRecords(paths, options?.signal) }
         case 'create': {
           const created = createRecord(paths, {
             slug: args.slug,
@@ -646,7 +618,7 @@ export function createContextContinuationService(
         case 'establish':
           return { ok: true, action: 'establish', contextDir: paths.contextDir, ...establishRecord(paths, args) }
         case 'archive':
-          return { ok: true, action: 'archive', contextDir: paths.contextDir, ...await archiveRecordAsync(paths, args, options?.signal) }
+          return { ok: true, action: 'archive', contextDir: paths.contextDir, ...await archiveRecord(paths, args, options?.signal) }
       }
     },
 

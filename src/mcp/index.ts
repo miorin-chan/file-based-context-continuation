@@ -69,9 +69,9 @@ export interface McpServerOptions {
   readonly defaultOverrides?: McpOverrideOptions
 }
 
-/** Pure MCP JSON-RPC dispatcher returned by {@link createMcpServer}. */
+/** Async MCP JSON-RPC dispatcher returned by {@link createMcpServer}. */
 export interface McpServer {
-  handleMessage(message: unknown): JsonRpcResponse | undefined
+  handleMessage(message: unknown): Promise<JsonRpcResponse | undefined>
 }
 
 class RpcError extends Error {
@@ -160,7 +160,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     surface: 'tool',
   })
 
-  function callTool(name: string, args: Record<string, unknown>) {
+  async function callTool(name: string, args: Record<string, unknown>) {
     const contextDir = checkedOptionalString(args, 'contextDir') ?? options.defaultOverrides?.contextDir
     const baseOverrides = {
       ...(contextDir !== undefined ? { contextDir } : {}),
@@ -174,9 +174,9 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     switch (name) {
       case 'context_records': {
         const archiveRootDir = checkedOptionalString(args, 'archiveRootDir') ?? options.defaultOverrides?.archiveRootDir
-        const parsed = parseContextRecordsArgs(args)
+        const parsed = parseContextRecordsArgs(args, { allowPathOverrides: true })
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(service.executeRecords(parsed.value, { ...baseOverrides, archiveRootDir }))
+        return toolSuccess(await service.executeRecords(parsed.value, { ...baseOverrides, archiveRootDir }))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)
@@ -222,7 +222,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   }
 
   return {
-    handleMessage(raw: unknown): JsonRpcResponse | undefined {
+    async handleMessage(raw: unknown): Promise<JsonRpcResponse | undefined> {
       if (!isPlainObject(raw)) {
         return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request.' } }
       }
@@ -262,7 +262,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             const toolName = requiredString(params, 'name')
             const toolArgs = asRecord(params.arguments)
             try {
-              return { jsonrpc: '2.0', id, result: callTool(toolName, toolArgs) }
+              return { jsonrpc: '2.0', id, result: await callTool(toolName, toolArgs) }
             } catch (error) {
               if (error instanceof RpcError && error.code === -32601) throw error
               const domainError = toContextContinuationError(error)
@@ -323,8 +323,9 @@ export function attachMcpStreams(
   const server = createMcpServer(options)
   let buffer = Buffer.alloc(0)
   let lastFraming: FramingMode = 'newline'
+  let pending = Promise.resolve()
 
-  const dispatchText = (rawText: string, mode: FramingMode): void => {
+  const dispatchText = async (rawText: string, mode: FramingMode): Promise<void> => {
     lastFraming = mode
     let parsed: unknown
     try {
@@ -337,8 +338,12 @@ export function attachMcpStreams(
       }, mode)
       return
     }
-    const response = server.handleMessage(parsed)
+    const response = await server.handleMessage(parsed)
     if (response !== undefined) writeFrame(output, response, mode)
+  }
+
+  const enqueueFrame = (rawText: string, mode: FramingMode): void => {
+    pending = pending.then(() => dispatchText(rawText, mode))
   }
 
   const drain = (): void => {
@@ -363,7 +368,7 @@ export function attachMcpStreams(
         if (buffer.length < bodyStart + length) return
         const body = buffer.subarray(bodyStart, bodyStart + length).toString('utf8')
         buffer = buffer.subarray(bodyStart + length)
-        dispatchText(body, 'content-length')
+        enqueueFrame(body, 'content-length')
         continue
       }
 
@@ -372,7 +377,7 @@ export function attachMcpStreams(
       const line = buffer.subarray(0, nlIdx).toString('utf8').trim()
       buffer = buffer.subarray(nlIdx + 1)
       if (line === '') continue
-      dispatchText(line, 'newline')
+      enqueueFrame(line, 'newline')
     }
   }
 
@@ -386,10 +391,10 @@ export function attachMcpStreams(
       const leftover = buffer.toString('utf8').trim()
       buffer = Buffer.alloc(0)
       if (leftover !== '' && !/^content-length:/i.test(leftover)) {
-        dispatchText(leftover, 'newline')
+        enqueueFrame(leftover, 'newline')
       }
       input.off('data', onData)
-      done()
+      void pending.finally(done)
     }
     input.on('data', onData)
     input.once('end', onEnd)

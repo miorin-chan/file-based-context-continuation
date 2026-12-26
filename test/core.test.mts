@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ContextContinuationError,
+  DEFAULT_ARCHIVED_OPENINGS,
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
   composeHandoffPayload,
+  defaultArchivedOpeningForLocale,
   defaultOpeningForLocale,
   evaluatePlaceholderContent,
   expandDirPlaceholder,
@@ -70,11 +72,11 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'Store in records/ and keep {{other}} literal (records).',
   )
   const active = resolvePromptText({})
-  assert.ok(active.includes('tasks/') && active.includes('context_records') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
+  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('read-only background') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = placeholder.split('\n').slice(2, 4).join('\n')
-  assert.ok(placeholder.includes('.deadbeef') && placeholder.includes('context_records'))
+  assert.ok(placeholder.includes('.deadbeef') && placeholder.includes('context_records') && placeholder.includes('read-only background'))
   // Custom template identical to built-in text stays custom (appends lifecycle rather than swapping templates).
   assert.equal(
     resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: DEFAULT_PROMPT_TEMPLATE } }),
@@ -97,6 +99,9 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(defaultOpeningForLocale('zh-CN'), DEFAULT_OPENINGS.zh)
   assert.equal(defaultOpeningForLocale('fr_FR'), DEFAULT_OPENINGS.fr)
   assert.equal(defaultOpeningForLocale('unknown-xx'), DEFAULT_OPENINGS.en)
+  assert.equal(defaultArchivedOpeningForLocale('zh-CN'), DEFAULT_ARCHIVED_OPENINGS.zh)
+  assert.equal(defaultArchivedOpeningForLocale('fr_FR'), DEFAULT_ARCHIVED_OPENINGS.fr)
+  assert.equal(defaultArchivedOpeningForLocale('unknown-xx'), DEFAULT_ARCHIVED_OPENINGS.en)
   assert.equal(hasUserOverride(undefined, 'contextDir'), false)
   assert.equal(hasUserOverride({ contextDir: 'notes' }, 'contextDir'), true)
   assert.deepEqual(templateConfigFromOptionalString(undefined), { mode: 'builtin' })
@@ -113,6 +118,18 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(
     resolveOpeningText({ contextDir: 'notes', opening: { mode: 'custom', template: 'Go {{dir}}/' }, locale: 'zh' }),
     'Go notes/',
+  )
+  assert.equal(
+    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'builtin' }, locale: 'zh', archived: true }),
+    DEFAULT_ARCHIVED_OPENINGS.zh.replace('{{dir}}', 'notes'),
+  )
+  assert.equal(
+    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'disabled' }, locale: 'zh', archived: true }),
+    '',
+  )
+  assert.equal(
+    resolveOpeningText({ contextDir: 'notes', opening: { mode: 'custom', template: 'Custom {{dir}}/' }, locale: 'zh', archived: true }),
+    'Custom notes/',
   )
 })
 
@@ -167,6 +184,10 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     composeHandoffPayload({ targets: targets.slice(0, 2), contextDir: 'tasks', opening: { mode: 'disabled' } }).promptText,
     '@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md',
   )
+  assert.equal('archived' in composeHandoffPayload({ targets: targets.slice(0, 1), contextDir: 'tasks', locale: 'en' }), false)
+  const archivedPayload = composeHandoffPayload({ targets: targets.slice(0, 1), contextDir: 'notes', locale: 'zh', archived: true })
+  assert.equal(archivedPayload.archived, true)
+  assert.equal(archivedPayload.openingText, DEFAULT_ARCHIVED_OPENINGS.zh.replace('{{dir}}', 'notes'))
   assert.equal(composeHandoffPayload({ targets: [] }).promptText, '')
 
   // Trailing cluster skips earlier incidental links and trailing sign-off prose.
@@ -247,6 +268,53 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     extractContextTargets({ markdown: blockedHeadingCut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
     ['final.md'],
   )
+  // Sibling top-level ## chapters, H1 boundaries, and unparented ### siblings must not bridge.
+  const siblingH2Cut = [
+    '## 背景回顾',
+    '之前在 [old](tasks/2026-01-01-old/) 遇到过类似问题。',
+    '## 本轮记录',
+    '已写入 [now](tasks/2026-12-26-now/)。',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: siblingH2Cut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['2026-12-26-now/'],
+  )
+  for (const h1Next of ['## 本轮记录', '### 本轮记录']) {
+    const h1Cut = [
+      '# 总结',
+      '参考 [old](tasks/2026-01-01-old/)。',
+      h1Next,
+      '已写入 [now](tasks/2026-12-26-now/)。',
+    ].join('\n\n')
+    assert.deepEqual(
+      extractContextTargets({ markdown: h1Cut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+      ['2026-12-26-now/'],
+      h1Next,
+    )
+  }
+  const unparentedH3Cut = [
+    '### Details',
+    '- [b.md](tasks/2026-12-24-now/b.md)',
+    '### Follow-up',
+    '- [c.md](tasks/2026-12-24-now/c.md)',
+  ].join('\n\n')
+  assert.deepEqual(
+    extractContextTargets({ markdown: unparentedH3Cut, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+    ['c.md'],
+  )
+  // Single-line italic sentences and period-terminated bold lines must not bridge.
+  for (const sentenceBridge of ['*All checks passed.*', '_Verified locally._', '**Done.**', '**已完成。**']) {
+    const blockedEmphasis = [
+      'Earlier [old](tasks/2026-01-01-old/README.md).',
+      sentenceBridge,
+      '- [now.md](tasks/2026-12-26-now/now.md)',
+    ].join('\n\n')
+    assert.deepEqual(
+      extractContextTargets({ markdown: blockedEmphasis, contextDir: 'tasks', cwd: '/repo' }).map(t => t.label),
+      ['now.md'],
+      sentenceBridge,
+    )
+  }
 })
 
 test('pure lifecycle rules: naming, template rendering, promotion, and placeholder thresholds', () => {

@@ -24,7 +24,7 @@ import {
   validateContextDir,
   type TemplateConfig,
 } from '../core/config.js'
-import { ContextContinuationError, isContextContinuationError } from '../core/errors.js'
+import { ContextContinuationError } from '../core/errors.js'
 import { composeHandoffPayload, type HandoffPayload } from '../core/handoff.js'
 import {
   DEADBEEF_ARCHIVE_DIR,
@@ -333,10 +333,7 @@ export function createRecord(
   if (existsSync(absTaskDir)) {
     throw new ContextContinuationError('already-exists', `Task directory already exists: ${displayPath(paths, absTaskDir)}. Reuse it or choose another slug.`)
   }
-  const activeSameSlug = readSortedDir(paths.contextDirAbs)
-    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
-    .map(entry => parseRecordName(entry.name))
-    .filter((item): item is NonNullable<typeof item> => item !== undefined && item.slug === slug)
+  const activeSameSlug = findActiveMatchesBySlug(paths, slug)
   if (activeSameSlug.length > 0) {
     const existing = activeSameSlug
       .map(item => displayPath(paths, resolve(paths.contextDirAbs, item.name)))
@@ -385,39 +382,114 @@ export function createRecord(
   }
 }
 
-function collectDurableFiles(taskDir: string, currentDir: string, out: string[]): void {
-  for (const entry of readSortedDir(currentDir)) {
+async function existsAsync(absPath: string): Promise<boolean> {
+  try {
+    await lstat(absPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function readSortedDirAsync(dir: string) {
+  try {
+    return (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+      return []
+    }
+    throw error
+  }
+}
+
+function isExplicitPathInput(trimmed: string): boolean {
+  return isAbsoluteAny(trimmed)
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || trimmed === '.'
+    || trimmed === '..'
+}
+
+function relativeUnderRoot(
+  rootAbs: string,
+  canonicalRootAbs: string,
+  candidateAbs: string,
+): { readonly rel: string; readonly lexical: boolean } | undefined {
+  const lexicalRel = relative(rootAbs, candidateAbs)
+  if (lexicalRel !== '' && !lexicalRel.startsWith('..') && !isAbsolute(lexicalRel)) {
+    return { rel: lexicalRel, lexical: true }
+  }
+  const canonicalRel = relative(canonicalRootAbs, canonicalizeNearest(candidateAbs))
+  if (canonicalRel !== '' && !canonicalRel.startsWith('..') && !isAbsolute(canonicalRel)) {
+    return { rel: canonicalRel, lexical: false }
+  }
+  return undefined
+}
+
+function findActiveMatchesBySlug(paths: ResolvedContextPaths, slug: string) {
+  return readSortedDir(paths.contextDirAbs)
+    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
+    .map(entry => parseRecordName(entry.name))
+    .filter((item): item is NonNullable<typeof item> => item !== undefined && item.slug === slug)
+}
+
+function isDirectNonSymlinkDir(absDir: string, canonicalRootAbs: string): boolean {
+  return existsSync(absDir)
+    && lstatSync(absDir).isDirectory()
+    && isInsidePath(canonicalRootAbs, canonicalizeNearest(absDir))
+}
+
+async function collectDurableFilesAsync(
+  taskDir: string,
+  currentDir: string,
+  out: string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted()
+  for (const entry of await readSortedDirAsync(currentDir)) {
     if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
     if (currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
     const full = join(currentDir, entry.name)
-    if (entry.isDirectory()) collectDurableFiles(taskDir, full, out)
+    if (entry.isDirectory()) await collectDurableFilesAsync(taskDir, full, out, signal)
     else if (entry.isFile()) out.push(toPosix(relative(taskDir, full)))
   }
 }
 
-function summarizeTaskDir(
+async function summarizeTaskDirAsync(
   paths: ResolvedContextPaths,
   taskAbs: string,
   name: string,
   state: 'active' | 'archived',
-): TaskRecordSummary {
+  signal?: AbortSignal,
+): Promise<TaskRecordSummary> {
+  signal?.throwIfAborted()
   const files: string[] = []
-  collectDurableFiles(taskAbs, taskAbs, files)
+  await collectDurableFilesAsync(taskAbs, taskAbs, files, signal)
   files.sort((a, b) => (a === TEMPLATE_FILE_NAME ? -1 : b === TEMPLATE_FILE_NAME ? 1 : a.localeCompare(b)))
   const readmeAbs = join(taskAbs, TEMPLATE_FILE_NAME)
-  const hasReadme = existsSync(readmeAbs) && statSync(readmeAbs).isFile()
-  const meta = hasReadme ? extractRecordReadmeMeta(readFileSync(readmeAbs, 'utf8'), name) : { title: name }
+  let readmeText: string | undefined
+  try {
+    if ((await stat(readmeAbs)).isFile()) readmeText = await readFile(readmeAbs, 'utf8')
+  } catch {
+    readmeText = undefined
+  }
+  const meta = readmeText !== undefined ? extractRecordReadmeMeta(readmeText, name) : { title: name }
   const scratchAbs = join(taskAbs, SCRATCH_DIR_NAME)
-  const scratchEntries = existsSync(scratchAbs) && statSync(scratchAbs).isDirectory() ? readdirSync(scratchAbs).length : 0
+  let scratchEntries = 0
+  try {
+    if ((await stat(scratchAbs)).isDirectory()) scratchEntries = (await readdir(scratchAbs)).length
+  } catch {
+    scratchEntries = 0
+  }
   return {
     name,
     title: meta.title,
     ...(meta.status === undefined ? {} : { status: meta.status }),
     state,
     taskDir: displayPath(paths, taskAbs),
-    ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
+    ...(readmeText !== undefined ? { readmePath: displayPath(paths, readmeAbs) } : {}),
     files,
-    hasPlaceholder: existsSync(join(taskAbs, PLACEHOLDER_MARKER)),
+    hasPlaceholder: await existsAsync(join(taskAbs, PLACEHOLDER_MARKER)),
     scratchEntries,
   }
 }
@@ -442,21 +514,26 @@ function listFormalArchivedDirs(
 }
 
 /** List active and/or formal archived dated records (always excluding `deadbeef/` discards). */
-export function listRecords(
+export async function listRecords(
   paths: ResolvedContextPaths,
-  options?: { readonly scope?: ListRecordsScope },
-): readonly TaskRecordSummary[] {
+  options?: { readonly scope?: ListRecordsScope; readonly limit?: number; readonly signal?: AbortSignal },
+): Promise<readonly TaskRecordSummary[]> {
+  options?.signal?.throwIfAborted()
   const scope: ListRecordsScope = options?.scope ?? 'active'
   const records: TaskRecordSummary[] = []
   if (scope === 'active' || scope === 'all') {
-    for (const entry of readSortedDir(paths.contextDirAbs)) {
+    for (const entry of await readSortedDirAsync(paths.contextDirAbs)) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
-      records.push(summarizeTaskDir(paths, join(paths.contextDirAbs, entry.name), entry.name, 'active'))
+      records.push(await summarizeTaskDirAsync(paths, join(paths.contextDirAbs, entry.name), entry.name, 'active', options?.signal))
     }
   }
   if (scope === 'archived' || scope === 'all') {
-    for (const item of listFormalArchivedDirs(paths)) {
-      records.push(summarizeTaskDir(paths, item.absDir, item.name, 'archived'))
+    const archivedDirs = listFormalArchivedDirs(paths)
+    const selected = options?.limit === undefined
+      ? archivedDirs
+      : (options.limit <= 0 ? [] : archivedDirs.slice(-options.limit))
+    for (const item of selected) {
+      records.push(await summarizeTaskDirAsync(paths, item.absDir, item.name, 'archived', options?.signal))
     }
   }
   return records
@@ -494,13 +571,7 @@ function resolveTaskDirInput(
   const trimmed = taskInput.trim()
   if (trimmed === '') throw new ContextContinuationError('invalid-input', 'Task identifier cannot be empty.')
 
-  const isExplicitPath = isAbsoluteAny(trimmed)
-    || trimmed.includes('/')
-    || trimmed.includes('\\')
-    || trimmed === '.'
-    || trimmed === '..'
-
-  if (!isExplicitPath) {
+  if (!isExplicitPathInput(trimmed)) {
     if (RESERVED_RECORD_DIRS.has(trimmed)) {
       throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${trimmed}`)
     }
@@ -512,10 +583,7 @@ function resolveTaskDirInput(
       throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${trimmed}`)
     }
     if (SLUG_TOKEN_PATTERN.test(trimmed)) {
-      const activeMatches = readSortedDir(paths.contextDirAbs)
-        .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
-        .map(entry => parseRecordName(entry.name))
-        .filter((item): item is NonNullable<typeof item> => item !== undefined && item.slug === trimmed)
+      const activeMatches = findActiveMatchesBySlug(paths, trimmed)
       if (activeMatches.length === 1) {
         const hit = activeMatches[0]!
         return { name: hit.name, year: hit.year, absDir: resolve(paths.contextDirAbs, hit.name) }
@@ -538,24 +606,21 @@ function resolveTaskDirInput(
   }
 
   const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
-  const lexicalRel = relative(paths.contextDirAbs, candidate)
-  const canonicalRel = relative(paths.canonicalContextDirAbs, canonicalizeNearest(candidate))
-  const useLexical = lexicalRel !== '' && !lexicalRel.startsWith('..') && !isAbsolute(lexicalRel)
-  const rel = useLexical ? lexicalRel : canonicalRel
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep) || rel.includes('/')) {
+  const underContext = relativeUnderRoot(paths.contextDirAbs, paths.canonicalContextDirAbs, candidate)
+  if (underContext === undefined || underContext.rel.includes(sep) || underContext.rel.includes('/')) {
     throw new ContextContinuationError('outside-context', `Task path must be a direct subdirectory of ${paths.contextRef}/: ${taskInput}`)
   }
-  if (RESERVED_RECORD_DIRS.has(rel)) {
-    throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${rel}`)
+  if (RESERVED_RECORD_DIRS.has(underContext.rel)) {
+    throw new ContextContinuationError('reserved-directory', `Cannot archive reserved directory: ${paths.contextRef}/${underContext.rel}`)
   }
-  const parsed = parseRecordName(rel)
+  const parsed = parseRecordName(underContext.rel)
   if (parsed === undefined) {
-    throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${rel}`)
+    throw new ContextContinuationError('invalid-input', `Task directory name must match YYYY-MM-DD-<kebab-case>: ${underContext.rel}`)
   }
   return {
     name: parsed.name,
     year: parsed.year,
-    absDir: useLexical ? candidate : resolve(paths.contextDirAbs, parsed.name),
+    absDir: underContext.lexical ? candidate : resolve(paths.contextDirAbs, parsed.name),
   }
 }
 
@@ -658,15 +723,7 @@ function mergeGitignoreRules(
   }
 }
 
-function readScopedGitignore(dirAbs: string, parent: ScopedGitignoreRules, isNestedRepo: boolean): ScopedGitignoreRules {
-  const gitignorePath = join(dirAbs, '.gitignore')
-  const local = existsSync(gitignorePath) && statSync(gitignorePath).isFile()
-    ? parseGitignoreRules(dirAbs, readFileSync(gitignorePath, 'utf8'))
-    : EMPTY_GITIGNORE_RULES
-  return mergeGitignoreRules(parent, local, isNestedRepo)
-}
-
-async function readScopedGitignoreAsync(
+async function readScopedGitignore(
   dirAbs: string,
   parent: ScopedGitignoreRules,
   isNestedRepo: boolean,
@@ -680,15 +737,6 @@ async function readScopedGitignoreAsync(
     local = EMPTY_GITIGNORE_RULES
   }
   return mergeGitignoreRules(parent, local, isNestedRepo)
-}
-
-async function hasGitMarkerAsync(dirAbs: string): Promise<boolean> {
-  try {
-    await lstat(join(dirAbs, '.git'))
-    return true
-  } catch {
-    return false
-  }
 }
 
 function shouldSkipScanDir(
@@ -706,30 +754,7 @@ function shouldSkipScanFile(name: string, resolvedFull: string, rules: ScopedGit
   return rules.rootedFiles.has(resolvedFull) || rules.anyDepthFiles.has(name)
 }
 
-function collectMarkdownFiles(
-  rootDir: string,
-  dir: string,
-  skipDirs: ReadonlySet<string>,
-  parentRules: ScopedGitignoreRules,
-  out: string[],
-): void {
-  const isNestedRepo = dir !== rootDir && existsSync(join(dir, '.git'))
-  const rules = readScopedGitignore(dir, parentRules, isNestedRepo)
-  for (const entry of readSortedDir(dir)) {
-    if (entry.isSymbolicLink()) continue
-    const full = join(dir, entry.name)
-    const resolvedFull = resolve(full)
-    if (entry.isDirectory()) {
-      if (!shouldSkipScanDir(entry.name, resolvedFull, skipDirs, rules)) {
-        collectMarkdownFiles(rootDir, full, skipDirs, rules, out)
-      }
-    } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name) && !shouldSkipScanFile(entry.name, resolvedFull, rules)) {
-      out.push(full)
-    }
-  }
-}
-
-async function collectMarkdownFilesAsync(
+async function collectMarkdownFiles(
   rootDir: string,
   dir: string,
   skipDirs: ReadonlySet<string>,
@@ -738,24 +763,17 @@ async function collectMarkdownFilesAsync(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted()
-  let entries
-  try {
-    entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
-  } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
-      return
-    }
-    throw error
-  }
-  const isNestedRepo = dir !== rootDir && await hasGitMarkerAsync(dir)
-  const rules = await readScopedGitignoreAsync(dir, parentRules, isNestedRepo)
+  const entries = await readSortedDirAsync(dir)
+  if (entries.length === 0) return
+  const isNestedRepo = dir !== rootDir && await existsAsync(join(dir, '.git'))
+  const rules = await readScopedGitignore(dir, parentRules, isNestedRepo)
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue
     const full = join(dir, entry.name)
     const resolvedFull = resolve(full)
     if (entry.isDirectory()) {
       if (!shouldSkipScanDir(entry.name, resolvedFull, skipDirs, rules)) {
-        await collectMarkdownFilesAsync(rootDir, full, skipDirs, rules, out, signal)
+        await collectMarkdownFiles(rootDir, full, skipDirs, rules, out, signal)
       }
     } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name) && !shouldSkipScanFile(entry.name, resolvedFull, rules)) {
       out.push(full)
@@ -870,21 +888,7 @@ function scanMarkdownFileText(
   }
 }
 
-function findTaskReferencesBatch(
-  paths: ResolvedContextPaths,
-  taskNames: readonly string[],
-): ReadonlyMap<string, readonly ExternalTaskReference[]> {
-  if (taskNames.length === 0) return new Map()
-  const { results, skipDirs, targets } = prepareReferenceScan(paths, taskNames)
-  const files: string[] = []
-  collectMarkdownFiles(paths.rootDir, paths.rootDir, skipDirs, EMPTY_GITIGNORE_RULES, files)
-  for (const file of files) {
-    scanMarkdownFileText(paths, file, readFileSync(file, 'utf8'), targets)
-  }
-  return results
-}
-
-async function findTaskReferencesBatchAsync(
+async function findTaskReferencesBatch(
   paths: ResolvedContextPaths,
   taskNames: readonly string[],
   signal?: AbortSignal,
@@ -893,7 +897,7 @@ async function findTaskReferencesBatchAsync(
   if (taskNames.length === 0) return new Map()
   const { results, skipDirs, targets } = prepareReferenceScan(paths, taskNames)
   const files: string[] = []
-  await collectMarkdownFilesAsync(paths.rootDir, paths.rootDir, skipDirs, EMPTY_GITIGNORE_RULES, files, signal)
+  await collectMarkdownFiles(paths.rootDir, paths.rootDir, skipDirs, EMPTY_GITIGNORE_RULES, files, signal)
   for (let i = 0; i < files.length; i += ASYNC_READ_BATCH_SIZE) {
     signal?.throwIfAborted()
     const batch = files.slice(i, i + ASYNC_READ_BATCH_SIZE)
@@ -1036,21 +1040,14 @@ function finalizeArchive(
 }
 
 /** Atomically archive an active record directory into `<archiveBase>/<year|deadbeef>/<name>`. */
-export function archiveRecord(paths: ResolvedContextPaths, params: ArchiveParams): ArchiveTaskResult {
-  const prep = prepareArchive(paths, params)
-  const externalReferences = findTaskReferencesBatch(paths, [prep.name]).get(prep.name) ?? []
-  return finalizeArchive(paths, prep, externalReferences, params)
-}
-
-/** Async counterpart to {@link archiveRecord} using non-blocking reference scanning. */
-export async function archiveRecordAsync(
+export async function archiveRecord(
   paths: ResolvedContextPaths,
   params: ArchiveParams,
   signal?: AbortSignal,
 ): Promise<ArchiveTaskResult> {
   signal?.throwIfAborted()
   const prep = prepareArchive(paths, params)
-  const externalReferences = (await findTaskReferencesBatchAsync(paths, [prep.name], signal)).get(prep.name) ?? []
+  const externalReferences = (await findTaskReferencesBatch(paths, [prep.name], signal)).get(prep.name) ?? []
   signal?.throwIfAborted()
   return finalizeArchive(paths, prep, externalReferences, params)
 }
@@ -1099,28 +1096,15 @@ function finalizeAudit(
 }
 
 /** Audit active and archived record directories for duplicates, leftover scratch files, and placeholders. */
-export function auditRecords(paths: ResolvedContextPaths): AuditReport {
-  const candidates = collectAuditCandidates(paths)
-  const refsByTask = findTaskReferencesBatch(paths, candidates.placeholderDirs.map(item => item.name))
-  return finalizeAudit(paths, candidates, refsByTask)
-}
-
-/** Async counterpart to {@link auditRecords} using non-blocking reference scanning. */
-export async function auditRecordsAsync(
+export async function auditRecords(
   paths: ResolvedContextPaths,
   signal?: AbortSignal,
 ): Promise<AuditReport> {
   signal?.throwIfAborted()
   const candidates = collectAuditCandidates(paths)
-  const refsByTask = await findTaskReferencesBatchAsync(paths, candidates.placeholderDirs.map(item => item.name), signal)
+  const refsByTask = await findTaskReferencesBatch(paths, candidates.placeholderDirs.map(item => item.name), signal)
   signal?.throwIfAborted()
   return finalizeAudit(paths, candidates, refsByTask)
-}
-
-function isDirectNonSymlinkDir(absDir: string, canonicalRootAbs: string): boolean {
-  return existsSync(absDir)
-    && lstatSync(absDir).isDirectory()
-    && isInsidePath(canonicalRootAbs, canonicalizeNearest(absDir))
 }
 
 function locateHandoffTaskDir(
@@ -1128,20 +1112,11 @@ function locateHandoffTaskDir(
   taskQuery: string,
 ): { readonly name: string; readonly absDir: string; readonly state: 'active' | 'archived' } {
   const trimmed = taskQuery.trim()
-  if (trimmed === '') {
-    throw new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
-  }
+  const notFound = () => new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
+  if (trimmed === '') throw notFound()
 
-  const isExplicitPath = isAbsoluteAny(trimmed)
-    || trimmed.includes('/')
-    || trimmed.includes('\\')
-    || trimmed === '.'
-    || trimmed === '..'
-
-  if (!isExplicitPath) {
-    if (RESERVED_RECORD_DIRS.has(trimmed)) {
-      throw new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
-    }
+  if (!isExplicitPathInput(trimmed)) {
+    if (RESERVED_RECORD_DIRS.has(trimmed)) throw notFound()
     const parsed = parseRecordName(trimmed)
     if (parsed !== undefined) {
       const activeAbs = resolve(paths.contextDirAbs, parsed.name)
@@ -1153,13 +1128,10 @@ function locateHandoffTaskDir(
       if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
         return { name: parsed.name, absDir: archivedAbs, state: 'archived' }
       }
-      throw new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
+      throw notFound()
     }
     if (SLUG_TOKEN_PATTERN.test(trimmed)) {
-      const activeMatches = readSortedDir(paths.contextDirAbs)
-        .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
-        .map(entry => parseRecordName(entry.name))
-        .filter((item): item is NonNullable<typeof item> => item !== undefined && item.slug === trimmed)
+      const activeMatches = findActiveMatchesBySlug(paths, trimmed)
       if (activeMatches.length === 1) {
         const hit = activeMatches[0]!
         return { name: hit.name, absDir: resolve(paths.contextDirAbs, hit.name), state: 'active' }
@@ -1176,38 +1148,37 @@ function locateHandoffTaskDir(
         throw new ContextContinuationError('invalid-input', `Ambiguous archived task slug "${trimmed}": matches ${archivedMatches.map(item => item.name).join(', ')}`)
       }
     }
-    throw new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
+    throw notFound()
   }
 
   const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
-  try {
-    const active = resolveTaskDirInput(paths, trimmed)
-    if (isDirectNonSymlinkDir(active.absDir, paths.canonicalContextDirAbs)) {
-      return { name: active.name, absDir: active.absDir, state: 'active' }
-    }
-  } catch (error) {
-    if (isContextContinuationError(error) && error.code === 'invalid-input' && /Ambiguous task slug/.test(error.message)) {
-      throw error
-    }
-  }
-
-  const lexicalArchiveRel = relative(paths.archiveBaseAbs, candidate)
-  const canonicalArchiveRel = relative(paths.canonicalArchiveBaseAbs, canonicalizeNearest(candidate))
-  const useArchiveLexical = lexicalArchiveRel !== '' && !lexicalArchiveRel.startsWith('..') && !isAbsolute(lexicalArchiveRel)
-  const archiveRel = toPosix(useArchiveLexical ? lexicalArchiveRel : canonicalArchiveRel)
-  const segments = archiveRel.split('/')
-  if (segments.length === 2 && YEAR_PATTERN.test(segments[0]!)) {
-    const year = segments[0]!
-    const parsed = parseRecordName(segments[1]!)
-    if (parsed !== undefined && parsed.year === year) {
-      const yearAbs = resolve(paths.archiveBaseAbs, year)
-      const archivedAbs = useArchiveLexical ? candidate : resolve(yearAbs, parsed.name)
-      if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
-        return { name: parsed.name, absDir: archivedAbs, state: 'archived' }
+  const underContext = relativeUnderRoot(paths.contextDirAbs, paths.canonicalContextDirAbs, candidate)
+  if (underContext !== undefined && !underContext.rel.includes(sep) && !underContext.rel.includes('/') && !RESERVED_RECORD_DIRS.has(underContext.rel)) {
+    const parsed = parseRecordName(underContext.rel)
+    if (parsed !== undefined) {
+      const activeAbs = underContext.lexical ? candidate : resolve(paths.contextDirAbs, parsed.name)
+      if (isDirectNonSymlinkDir(activeAbs, paths.canonicalContextDirAbs)) {
+        return { name: parsed.name, absDir: activeAbs, state: 'active' }
       }
     }
   }
-  throw new ContextContinuationError('not-found', `Task record not found under ${paths.contextRef}/ or ${paths.archiveBaseRef}/: ${trimmed}`)
+
+  const underArchive = relativeUnderRoot(paths.archiveBaseAbs, paths.canonicalArchiveBaseAbs, candidate)
+  if (underArchive !== undefined) {
+    const segments = toPosix(underArchive.rel).split('/')
+    if (segments.length === 2 && YEAR_PATTERN.test(segments[0]!)) {
+      const year = segments[0]!
+      const parsed = parseRecordName(segments[1]!)
+      if (parsed !== undefined && parsed.year === year) {
+        const yearAbs = resolve(paths.archiveBaseAbs, year)
+        const archivedAbs = underArchive.lexical ? candidate : resolve(yearAbs, parsed.name)
+        if (isDirectNonSymlinkDir(yearAbs, paths.canonicalArchiveBaseAbs) && isDirectNonSymlinkDir(archivedAbs, paths.canonicalArchiveBaseAbs)) {
+          return { name: parsed.name, absDir: archivedAbs, state: 'archived' }
+        }
+      }
+    }
+  }
+  throw notFound()
 }
 
 function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
@@ -1266,18 +1237,20 @@ export function resolveHandoff(
   defaults: { readonly opening?: TemplateConfig; readonly locale?: string },
 ): HandoffPayload {
   let targets: readonly MatchedContextTarget[]
+  let archived = false
   switch (source.kind) {
     case 'markdown':
       targets = extractTargets(paths, { markdown: source.markdown, scope: source.scope, verifyOnDisk: true })
       break
     case 'task': {
       const located = locateHandoffTaskDir(paths, source.task)
-      const targetPath = located.state === 'archived'
+      archived = located.state === 'archived'
+      const targetPath = archived
         ? `${toPosix(located.absDir)}/`
         : normalizeNodeTargetForMatch(paths, `${toPosix(located.absDir)}/`)
       targets = matchContextTargets({
         targetPaths: [targetPath],
-        contextDir: located.state === 'archived' ? paths.archiveBaseAbs : paths.contextDir,
+        contextDir: archived ? paths.archiveBaseAbs : paths.contextDir,
         cwd: paths.rootDir,
       })
       break
@@ -1298,5 +1271,6 @@ export function resolveHandoff(
     contextDir: paths.contextDir,
     opening: defaults.opening,
     locale: defaults.locale,
+    archived,
   })
 }

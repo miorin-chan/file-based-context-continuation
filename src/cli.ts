@@ -17,7 +17,6 @@ import type { HandoffSource } from './node/records.js'
 import {
   createContextContinuationService,
   formatContextResult,
-  parseContextRecordsArgs,
   type ContextExecutionResult,
 } from './node/service.js'
 
@@ -38,7 +37,7 @@ const USAGE = [
   '  handoff [<task-or-md-file>] [--task <t>] [--path <p>...] [--stdin] Build @path mentions and opening prompt',
   '  create <slug> [--title <t>] [--placeholder]           Create a dated task record directory',
   '  establish <task> [--dry-run]                          Promote a .deadbeef placeholder to active',
-  '  list [--archived | --all | --scope <active|archived|all>] List active or formal archived dated records',
+  '  list [--archived | --all]                             List active or formal archived dated records',
   '  archive <task> [--drop-scratch]                       Archive an active task directory',
   '  audit                                                 Check duplicates, scratch/, and placeholders',
   '  mcp [--locale <lang>]                                 Run the zero-dependency stdio MCP server',
@@ -142,7 +141,6 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         stdin: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
         archived: { type: 'boolean', default: false },
-        scope: { type: 'string' },
         'no-verify': { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         placeholder: { type: 'boolean', default: false },
@@ -236,7 +234,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc create <slug> [--title <title>] [--date YYYY-MM-DD] [--placeholder] [--require-template] [--template <path>]')
         }
         return emitCliResult(
-          await service.executeRecordsAsync({
+          await service.executeRecords({
             action: 'create',
             slug: positionals[0]!,
             title: asString(values.title),
@@ -257,7 +255,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc establish <task> [--dry-run]')
         }
         return emitCliResult(
-          await service.executeRecordsAsync({ action: 'establish', task: positionals[0]!, dryRun: Boolean(values['dry-run']) }, cliOverrides),
+          await service.executeRecords({ action: 'establish', task: positionals[0]!, dryRun: Boolean(values['dry-run']) }, cliOverrides),
           asJson,
           stdout,
           stderr,
@@ -265,20 +263,16 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'list': {
-        const chosenScopes = [
-          values.archived ? 'archived' : undefined,
-          values.all ? 'all' : undefined,
-          asString(values.scope),
-        ].filter((item): item is string => item !== undefined)
-        if (chosenScopes.length > 1) {
-          throw new ContextContinuationError('invalid-input', 'Specify at most one of --archived, --all, or --scope.')
+        if (values.archived && values.all) {
+          throw new ContextContinuationError('invalid-input', 'Specify at most one of --archived or --all.')
         }
-        const parsedList = parseContextRecordsArgs({
-          action: 'list',
-          ...(chosenScopes.length === 1 ? { scope: chosenScopes[0]! } : {}),
-        })
-        if (!parsedList.ok) throw new ContextContinuationError(parsedList.code, parsedList.message)
-        return emitCliResult(await service.executeRecordsAsync(parsedList.value, cliOverrides), asJson, stdout, stderr)
+        const listScope = values.archived ? 'archived' : values.all ? 'all' : undefined
+        return emitCliResult(
+          await service.executeRecords(listScope !== undefined ? { action: 'list', scope: listScope } : { action: 'list' }, cliOverrides),
+          asJson,
+          stdout,
+          stderr,
+        )
       }
 
       case 'archive': {
@@ -286,7 +280,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--dry-run]')
         }
         return emitCliResult(
-          await service.executeRecordsAsync({
+          await service.executeRecords({
             action: 'archive',
             task: positionals[0]!,
             dropScratch: Boolean(values['drop-scratch']),
@@ -300,7 +294,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       }
 
       case 'audit':
-        return emitCliResult(await service.executeRecordsAsync({ action: 'audit' }, cliOverrides), asJson, stdout, stderr)
+        return emitCliResult(await service.executeRecords({ action: 'audit' }, cliOverrides), asJson, stdout, stderr)
 
       case 'mcp':
         await attachMcpStreams(stdin, stdout, {

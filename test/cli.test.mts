@@ -77,11 +77,18 @@ test('runCli wires flags, stdout/stderr routing, exit codes, and guards', async 
     assert.equal(listAll.code, 0)
     assert.ok(listAll.out.includes('archive: archive/records/') && listAll.out.includes('[archived') && listAll.out.includes('files: README.md'))
     assert.ok((await invoke(['list', '--archived', '--all', '--dir', 'records'], root)).code === 1)
-    assert.ok((await invoke(['list', '--scope', 'bogus', '--dir', 'records'], root)).code === 1)
+    assert.ok((await invoke(['list', '--scope', 'archived', '--dir', 'records'], root)).code === 1)
     const handoffArchived = await invoke(['handoff', '--task', 'opt-out', '--dir', 'records', '--locale', 'en', '--json'], root)
     assert.equal(handoffArchived.code, 0)
+    const handoffArchivedJson = JSON.parse(handoffArchived.out) as {
+      archived?: boolean
+      openingText: string
+      targets: { kind: string; subpath: string }[]
+    }
+    assert.equal(handoffArchivedJson.archived, true)
+    assert.ok(handoffArchivedJson.openingText.includes('read-only background') && handoffArchivedJson.openingText.includes('records/'))
     assert.deepEqual(
-      (JSON.parse(handoffArchived.out) as { targets: { kind: string; subpath: string }[] }).targets.map(t => ({ kind: t.kind, subpath: t.subpath })),
+      handoffArchivedJson.targets.map(t => ({ kind: t.kind, subpath: t.subpath })),
       [{ kind: 'directory', subpath: '2026/2026-12-24-opt-out/' }],
     )
     assert.ok((await invoke(['unknown-cmd'], root)).code === 1)

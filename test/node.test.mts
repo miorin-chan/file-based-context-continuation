@@ -21,10 +21,10 @@ import {
 
 const ZH_TEMPLATE = '# <任务名>\n\n- 状态：占位 / 进行中 / 待确认 / 已完成\n- 开始日期：YYYY-MM-DD\n\n## 完成标准\n\n- [ ]\n'
 
-function withTemp(fn: (root: string) => void, prefix = 'fbcc-node-') {
+async function withTemp(fn: (root: string) => void | Promise<void>, prefix = 'fbcc-node-') {
   const root = mkdtempSync(join(tmpdir(), prefix))
   try {
-    fn(root)
+    await fn(root)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -39,11 +39,20 @@ function assertError(fn: () => unknown, code: ContextErrorCode, pattern?: RegExp
   })
 }
 
-test('service lifecycle covers templates, dryRun, collisions, promotion, and typed errors', () => {
-  withTemp((root) => {
+async function assertErrorAsync(fn: () => Promise<unknown>, code: ContextErrorCode, pattern?: RegExp) {
+  await assert.rejects(fn, (error: unknown) => {
+    assert.ok(error instanceof ContextContinuationError, `Expected ContextContinuationError, got ${String(error)}`)
+    assert.equal(error.code, code)
+    if (pattern) assert.match(error.message, pattern)
+    return true
+  })
+}
+
+test('service lifecycle covers templates, dryRun, collisions, promotion, and typed errors', async () => {
+  await withTemp(async (root) => {
     const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks' })
     assertError(() => svc.getPrompt({ contextDir: '../bad' }), 'invalid-input')
-    assertError(
+    await assertErrorAsync(
       () => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-24', requireTemplate: true }),
       'missing-template',
       /Task template is missing/,
@@ -53,115 +62,115 @@ test('service lifecycle covers templates, dryRun, collisions, promotion, and typ
     mkdirSync(join(root, 'tasks', '_template'), { recursive: true })
     writeFileSync(join(root, 'tasks', '_template', 'README.md'), ZH_TEMPLATE, 'utf8')
 
-    const dry = svc.executeRecords({ action: 'create', slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true, dryRun: true })
+    const dry = await svc.executeRecords({ action: 'create', slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true, dryRun: true })
     assert.ok(dry.action === 'create' && !existsSync(join(root, dry.taskDir)))
     assert.equal(dry.placeholderPath, `tasks/2026-12-24-alpha/${PLACEHOLDER_MARKER}`)
 
-    const created = svc.executeRecords({ action: 'create', slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true })
+    const created = await svc.executeRecords({ action: 'create', slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true })
     assert.ok(created.action === 'create' && created.nextStep?.includes('context_records'))
     assert.equal(readFileSync(join(root, created.placeholderPath!), 'utf8'), '')
     assert.match(readFileSync(join(root, created.readmePath), 'utf8'), /^# 示例任务\n- 状态：占位\n- 开始日期：2026-12-24$/m)
 
     const customTpl = join(root, 'custom-tpl.md')
     writeFileSync(customTpl, '# {{title}}\n- Status: {{status}}\n- Dir: {{dir}}\n', 'utf8')
-    const fromCustom = svc.executeRecords({ action: 'create', slug: 'beta', date: '2026-12-24', templatePath: customTpl }, { contextDir: 'notes' })
+    const fromCustom = await svc.executeRecords({ action: 'create', slug: 'beta', date: '2026-12-24', templatePath: customTpl }, { contextDir: 'notes' })
     assert.ok(fromCustom.action === 'create')
     assert.equal(readFileSync(join(root, fromCustom.readmePath), 'utf8'), '# beta\n- Status: in-progress\n- Dir: notes\n')
 
-    assertError(() => svc.executeRecords({ action: 'create', slug: 'alpha', date: '2026-12-24' }), 'already-exists', /already exists/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'alpha', date: '2026-12-24' }), 'already-exists', /already exists/)
     mkdirSync(join(root, 'archive', 'tasks', 'deadbeef', '2026-12-24-binned'), { recursive: true })
-    assertError(() => svc.executeRecords({ action: 'create', slug: 'binned', date: '2026-12-24' }), 'already-exists', /Archived task already exists/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'binned', date: '2026-12-24' }), 'already-exists', /Archived task already exists/)
 
-    const dryEst = svc.executeRecords({ action: 'establish', task: 'alpha', dryRun: true })
+    const dryEst = await svc.executeRecords({ action: 'establish', task: 'alpha', dryRun: true })
     assert.ok(dryEst.action === 'establish' && dryEst.hadPlaceholder && dryEst.updatedStatus)
     assert.equal(existsSync(join(root, created.placeholderPath!)), true)
 
-    const est = svc.executeRecords({ action: 'establish', task: 'alpha' })
+    const est = await svc.executeRecords({ action: 'establish', task: 'alpha' })
     assert.ok(est.action === 'establish' && est.hadPlaceholder && !existsSync(join(root, created.placeholderPath!)))
     assert.match(readFileSync(join(root, created.readmePath), 'utf8'), /^- 状态：进行中$/m)
 
-    const again = svc.executeRecords({ action: 'establish', task: created.name })
+    const again = await svc.executeRecords({ action: 'establish', task: created.name })
     assert.ok(again.action === 'establish' && !again.hadPlaceholder && !again.updatedStatus)
-    assertError(() => svc.executeRecords({ action: 'establish', task: 'missing' }), 'not-found', /does not exist/)
-    assertError(() => svc.executeRecords({ action: 'establish', task: 'Bad_Slug' }), 'invalid-input', /YYYY-MM-DD/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'establish', task: 'missing' }), 'not-found', /does not exist/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'establish', task: 'Bad_Slug' }), 'invalid-input', /YYYY-MM-DD/)
   })
 })
 
-test('service archive and audit enforce deadbeef, scratch, reserved, duplicate, and .gitignore rules', () => {
-  withTemp((root) => withTemp((outside) => {
+test('service archive and audit enforce deadbeef, scratch, reserved, duplicate, and .gitignore rules', async () => {
+  await withTemp(async (root) => withTemp(async (outside) => {
     mkdirSync(join(root, 'tasks', '_template'), { recursive: true })
     writeFileSync(join(root, 'tasks', '_template', 'README.md'), ZH_TEMPLATE, 'utf8')
     const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks', placeholderByDefault: true })
 
-    const light = svc.executeRecords({ action: 'create', slug: 'light-stub', title: '顺手记', date: '2026-12-21' })
+    const light = await svc.executeRecords({ action: 'create', slug: 'light-stub', title: '顺手记', date: '2026-12-21' })
     assert.ok(light.action === 'create')
-    const archivedLight = svc.executeRecords({ action: 'archive', task: light.taskDir })
+    const archivedLight = await svc.executeRecords({ action: 'archive', task: light.taskDir })
     assert.ok(archivedLight.action === 'archive' && archivedLight.bucket === 'deadbeef')
     assert.equal(archivedLight.destination, `archive/tasks/deadbeef/${light.name}`)
     assert.equal(existsSync(join(root, archivedLight.destination, PLACEHOLDER_MARKER)), true)
 
-    const heavy = svc.executeRecords({ action: 'create', slug: 'heavy-stub', date: '2026-12-21' })
+    const heavy = await svc.executeRecords({ action: 'create', slug: 'heavy-stub', date: '2026-12-21' })
     assert.ok(heavy.action === 'create')
     mkdirSync(join(root, heavy.taskDir, 'evidence'), { recursive: true })
     writeFileSync(join(root, heavy.taskDir, 'evidence', 'note.txt'), 'ok\n', 'utf8')
-    assertError(() => svc.executeRecords({ action: 'archive', task: heavy.taskDir }), 'placeholder-established', /extra files present[\s\S]*establish/)
-    const forced = svc.executeRecords({ action: 'archive', task: heavy.taskDir, forcePlaceholder: true })
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: heavy.taskDir }), 'placeholder-established', /extra files present[\s\S]*establish/)
+    const forced = await svc.executeRecords({ action: 'archive', task: heavy.taskDir, forcePlaceholder: true })
     assert.ok(forced.action === 'archive' && forced.bucket === 'deadbeef' && forced.forcedPlaceholder)
 
-    const active = svc.executeRecords({ action: 'create', slug: 'feature', date: '2026-12-24', placeholder: false })
+    const active = await svc.executeRecords({ action: 'create', slug: 'feature', date: '2026-12-24', placeholder: false })
     assert.ok(active.action === 'create')
     mkdirSync(join(root, active.taskDir, 'scratch'), { recursive: true })
     writeFileSync(join(root, active.taskDir, 'scratch', 'temp.log'), 'noise', 'utf8')
     writeFileSync(join(root, 'README.md'), `See tasks/${active.name}/README.md\nArchive: archive/tasks/2026/${active.name}/README.md\n`, 'utf8')
-    assertError(() => svc.executeRecords({ action: 'archive', task: active.name }), 'scratch-not-empty', /Non-empty scratch/)
-    const dryArc = svc.executeRecords({ action: 'archive', task: active.name, dropScratch: true, dryRun: true })
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: active.name }), 'scratch-not-empty', /Non-empty scratch/)
+    const dryArc = await svc.executeRecords({ action: 'archive', task: active.name, dropScratch: true, dryRun: true })
     assert.ok(dryArc.action === 'archive' && existsSync(join(root, active.taskDir)))
     assert.deepEqual(dryArc.droppedScratchEntries, ['temp.log'])
 
-    const dupStub = svc.executeRecords({ action: 'create', slug: 'dup-stub', date: '2026-12-21' })
+    const dupStub = await svc.executeRecords({ action: 'create', slug: 'dup-stub', date: '2026-12-21' })
     assert.ok(dupStub.action === 'create')
     mkdirSync(join(root, 'archive', 'tasks', 'deadbeef', dupStub.name), { recursive: true })
-    const report = svc.executeRecords({ action: 'audit' })
+    const report = await svc.executeRecords({ action: 'audit' })
     assert.ok(report.action === 'audit')
     assert.equal(report.duplicates.length, 1)
     assert.equal(report.nonEmptyScratch.length, 1)
     assert.equal(report.placeholders.length, 1)
 
-    const archivedActive = svc.executeRecords({ action: 'archive', task: active.taskDir, dropScratch: true })
+    const archivedActive = await svc.executeRecords({ action: 'archive', task: active.taskDir, dropScratch: true })
     assert.ok(archivedActive.action === 'archive' && archivedActive.bucket === 'formal')
     assert.deepEqual(archivedActive.externalReferences, [{ file: 'README.md', line: 1 }])
     assert.equal(existsSync(join(root, archivedActive.destination, 'scratch')), false)
 
-    assertError(() => svc.executeRecords({ action: 'archive', task: 'tasks/_template' }), 'reserved-directory', /reserved directory/)
-    assertError(() => svc.executeRecords({ action: 'archive', task: 'tasks/_archive' }), 'reserved-directory', /reserved directory/)
-    assertError(() => svc.executeRecords({ action: 'archive', task: 'tasks/not-dated' }), 'invalid-input', /YYYY-MM-DD/)
-    assertError(() => svc.executeRecords({ action: 'archive', task: join(outside, 'other') }), 'outside-context')
-    assertError(() => svc.executeRecords({ action: 'archive', task: active.taskDir }), 'not-found', /already archived/)
-    assertError(() => svc.executeRecords({ action: 'archive', task: 'feature' }), 'not-found', /already archived/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: 'tasks/_template' }), 'reserved-directory', /reserved directory/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: 'tasks/_archive' }), 'reserved-directory', /reserved directory/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: 'tasks/not-dated' }), 'invalid-input', /YYYY-MM-DD/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: join(outside, 'other') }), 'outside-context')
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: active.taskDir }), 'not-found', /already archived/)
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: 'feature' }), 'not-found', /already archived/)
 
     // .gitignore excludes ignored directories from reference scans; batched audit handles multiple placeholders.
     writeFileSync(join(root, '.gitignore'), 'ignored-out/\n/root-only/\n', 'utf8')
     mkdirSync(join(root, 'ignored-out'), { recursive: true })
     mkdirSync(join(root, 'root-only'), { recursive: true })
     mkdirSync(join(root, 'sub', 'root-only'), { recursive: true })
-    const stubTwo = svc.executeRecords({ action: 'create', slug: 'second-stub', date: '2026-12-24' })
+    const stubTwo = await svc.executeRecords({ action: 'create', slug: 'second-stub', date: '2026-12-24' })
     assert.ok(stubTwo.action === 'create')
     writeFileSync(join(root, 'ignored-out', 'noise.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
     writeFileSync(join(root, 'root-only', 'noise.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
     writeFileSync(join(root, 'sub', 'root-only', 'hit.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
-    const dryStubTwo = svc.executeRecords({ action: 'archive', task: stubTwo.name, forcePlaceholder: true, dryRun: true })
+    const dryStubTwo = await svc.executeRecords({ action: 'archive', task: stubTwo.name, forcePlaceholder: true, dryRun: true })
     assert.ok(dryStubTwo.action === 'archive')
     assert.deepEqual(dryStubTwo.externalReferences, [{ file: 'sub/root-only/hit.md', line: 1 }])
-    const multiAudit = svc.executeRecords({ action: 'audit' })
+    const multiAudit = await svc.executeRecords({ action: 'audit' })
     assert.ok(multiAudit.action === 'audit' && multiAudit.placeholders.length === 2)
     assert.equal(multiAudit.placeholders.find(p => p.name === stubTwo.name)?.assessment.looksLikePlaceholder, false)
   }, 'fbcc-node-out-'))
 })
 
-test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink containment, and parsers', () => {
-  withTemp((root) => withTemp((externalBase) => {
+test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink containment, and parsers', async () => {
+  await withTemp(async (root) => withTemp(async (externalBase) => {
     const nestedSvc = createContextContinuationService({ rootDir: root, contextDir: 'docs/context', archiveRootDir: 'old' })
-    const nested = nestedSvc.executeRecords({ action: 'create', slug: 'nested-demo', date: '2026-12-24' })
+    const nested = await nestedSvc.executeRecords({ action: 'create', slug: 'nested-demo', date: '2026-12-24' })
     assert.ok(nested.action === 'create')
     mkdirSync(join(root, 'docs', 'guides'), { recursive: true })
     mkdirSync(join(root, 'src', 'feature'), { recursive: true })
@@ -172,7 +181,7 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     )
     writeFileSync(join(root, 'src', 'feature', 'NOTES.md'), '[t](../../docs/context/2026-12-24-nested-demo/)\n', 'utf8')
     writeFileSync(join(root, 'docs', 'guides', 'ref.md'), '[r]: ../context/2026-12-24-nested-demo/README.md\n', 'utf8')
-    const nestedArc = nestedSvc.executeRecords({ action: 'archive', task: nested.name })
+    const nestedArc = await nestedSvc.executeRecords({ action: 'archive', task: nested.name })
     assert.ok(nestedArc.action === 'archive')
     assert.equal(nestedArc.destination, 'old/docs/context/2026/2026-12-24-nested-demo')
     assert.deepEqual(nestedArc.externalReferences, [
@@ -187,14 +196,14 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     assert.equal(extPaths.archiveBaseAbs, join(externalBase, 'archive', 'shared-context'))
 
     const extSvc = createContextContinuationService({ rootDir: root, contextDir: externalCtx, locale: 'en' })
-    const ext = extSvc.executeRecords({ action: 'create', slug: 'ext-work', date: '2026-12-24' })
+    const ext = await extSvc.executeRecords({ action: 'create', slug: 'ext-work', date: '2026-12-24' })
     assert.ok(ext.action === 'create')
     writeFileSync(join(externalCtx, ext.name, '100%-coverage.md'), '# 100%\n', 'utf8')
     writeFileSync(join(externalBase, 'secret.txt'), 'secret', 'utf8')
     symlinkSync(join(externalBase, 'secret.txt'), join(externalCtx, ext.name, 'escape.md'))
     writeFileSync(join(root, 'README.md'), `[ext](${join(externalCtx, ext.name, 'README.md')})\n`, 'utf8')
 
-    const extList = extSvc.executeRecords({ action: 'list' })
+    const extList = await extSvc.executeRecords({ action: 'list' })
     assert.ok(extList.action === 'list')
     assert.deepEqual(extList.records[0]!.files, ['README.md', '100%-coverage.md'])
 
@@ -234,15 +243,15 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     assertError(() => extSvc.prepareHandoff({ source: { kind: 'paths', paths: [join(externalCtx, ext.name, 'escape.md')] } }), 'outside-context')
     assertError(() => extSvc.prepareHandoff({ source: { kind: 'paths', paths: [`${join(externalCtx, ext.name, 'README.md')}/`] } }), 'not-a-directory')
 
-    const extArchived = extSvc.executeRecords({ action: 'archive', task: ext.name })
+    const extArchived = await extSvc.executeRecords({ action: 'archive', task: ext.name })
     assert.ok(extArchived.action === 'archive' && extArchived.externalReferences.length === 1)
     assert.equal(existsSync(join(externalBase, 'archive', 'shared-context', '2026', ext.name, '100%-coverage.md')), true)
 
     mkdirSync(join(externalBase, 'external-task'), { recursive: true })
     writeFileSync(join(externalBase, 'external-task', 'README.md'), '# External\n', 'utf8')
     symlinkSync(join(externalBase, 'external-task'), join(externalCtx, '2026-12-24-symlinked'))
-    assertError(() => extSvc.executeRecords({ action: 'establish', task: '2026-12-24-symlinked' }), 'not-found')
-    assertError(() => extSvc.executeRecords({ action: 'archive', task: '2026-12-24-symlinked' }), 'not-found')
+    await assertErrorAsync(() => extSvc.executeRecords({ action: 'establish', task: '2026-12-24-symlinked' }), 'not-found')
+    await assertErrorAsync(() => extSvc.executeRecords({ action: 'archive', task: '2026-12-24-symlinked' }), 'not-found')
     assertError(() => extSvc.prepareHandoff({ source: { kind: 'task', task: '2026-12-24-symlinked' } }), 'not-found')
 
     const realRoot = join(root, 'real-ws')
@@ -259,6 +268,14 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     // Untrusted JSON parser boundaries.
     assert.equal(parseContextRecordsArgs({ action: 'create', slug: 'x', templatePath: '/tmp/t.md' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'create', slug: 'x', templatePath: '/tmp/t.md' }, { allowTemplatePath: true }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'list', templatePath: '/tmp/t.md' }, { allowTemplatePath: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 'other' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', archiveRootDir: 'old' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 'other', archiveRootDir: 'old' }, { allowPathOverrides: true }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'all', limit: 20 }).ok, true)
+    for (const badLimit of [0, -1, 1.5, '2']) {
+      assert.equal(parseContextRecordsArgs({ action: 'list', limit: badLimit }).ok, false, String(badLimit))
+    }
     const explicitForce = parseContextRecordsArgs({ action: 'archive', task: 'x', forcePlaceholder: true })
     assert.ok(explicitForce.ok && explicitForce.value.action === 'archive' && explicitForce.value.forcePlaceholder === true)
     const legacyKey = parseContextRecordsArgs({ action: 'archive', task: 'x', longerThanUsualDeadbeef: true })
@@ -273,8 +290,8 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
   }, 'fbcc-ext-'))
 })
 
-test('workspace config file caches by mtime/size, unlinks when empty, ignores bad fields, and layers precedence', () => {
-  withTemp((root) => {
+test('workspace config file caches by mtime/size, unlinks when empty, ignores bad fields, and layers precedence', async () => {
+  await withTemp(async (root) => {
     const file = workspaceContextConfigPath(root)
     assert.deepEqual(readWorkspaceContextConfig(root), {})
 
@@ -320,8 +337,8 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     assert.ok(promptRes.prompt.includes('Global prompt for records') && promptRes.prompt.includes('.deadbeef'))
 
     // Workspace requireTemplate blocks create without template; explicit override wins.
-    assertError(() => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-25' }), 'missing-template')
-    const explicit = svc.executeRecords(
+    await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-25' }), 'missing-template')
+    const explicit = await svc.executeRecords(
       { action: 'create', slug: 'ok', date: '2026-12-25', requireTemplate: false, placeholder: false },
       { contextDir: 'override-dir' },
     )
@@ -348,16 +365,18 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
   }, 'fbcc-ws-cfg-')
 })
 
-test('phase 2: list structural cues, archived handoff, cross-date active slug guard, and nested async .gitignore scan', async () => {
+test('list structural cues, archived handoff read-only opening, archived limit, cross-date slug guard, and nested .gitignore scan', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-phase2-'))
   try {
     const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks', locale: 'en' })
-    const first = svc.executeRecords({ action: 'create', slug: 'roadmap', title: 'Roadmap V1', date: '2026-12-20' })
+    const first = await svc.executeRecords({ action: 'create', slug: 'roadmap', title: 'Roadmap V1', date: '2026-12-20' })
     assert.ok(first.action === 'create')
     writeFileSync(join(root, first.taskDir, 'notes.md'), '# Notes\n', 'utf8')
+    writeFileSync(join(root, first.taskDir, 'a.md'), '# A\n', 'utf8')
+    writeFileSync(join(root, first.taskDir, 'b.md'), '# B\n', 'utf8')
 
     // Cross-date duplicate active slug is rejected.
-    assertError(
+    await assertErrorAsync(
       () => svc.executeRecords({ action: 'create', slug: 'roadmap', date: '2026-12-26' }),
       'already-exists',
       /Active task with slug "roadmap" already exists/,
@@ -379,41 +398,45 @@ test('phase 2: list structural cues, archived handoff, cross-date active slug gu
     mkdirSync(join(root, 'packages', 'pkg-b', 'cache-md'), { recursive: true })
     writeFileSync(join(root, 'packages', 'pkg-b', 'cache-md', 'hit-b.md'), `tasks/${first.name}/README.md\n`, 'utf8')
 
-    const syncDry = svc.executeRecords({ action: 'archive', task: first.name, dryRun: true })
-    const asyncDry = await svc.executeRecordsAsync({ action: 'archive', task: first.name, dryRun: true })
-    assert.ok(syncDry.action === 'archive' && asyncDry.action === 'archive')
-    assert.deepEqual(syncDry.externalReferences, [
+    const dryArchive = await svc.executeRecords({ action: 'archive', task: first.name, dryRun: true })
+    assert.ok(dryArchive.action === 'archive')
+    assert.deepEqual(dryArchive.externalReferences, [
       { file: 'packages/pkg-a/root-skip/hit-a.md', line: 1 },
       { file: 'packages/pkg-b/cache-md/hit-b.md', line: 1 },
     ])
-    assert.deepEqual(asyncDry.externalReferences, syncDry.externalReferences)
 
     const aborted = new AbortController()
     aborted.abort()
     await assert.rejects(
-      () => svc.executeRecordsAsync({ action: 'audit' }, undefined, { signal: aborted.signal }),
+      () => svc.executeRecords({ action: 'audit' }, undefined, { signal: aborted.signal }),
+      (error: unknown) => error instanceof Error && error.name === 'AbortError',
+    )
+    await assert.rejects(
+      () => svc.executeRecords({ action: 'list' }, undefined, { signal: aborted.signal }),
       (error: unknown) => error instanceof Error && error.name === 'AbortError',
     )
 
-    // Archive first record, create a discarded deadbeef stub, and create a new active record with the same slug on a later date.
-    const archivedFirst = await svc.executeRecordsAsync({ action: 'archive', task: first.name })
+    // Archive first record, create a discarded deadbeef stub, and create more archived records for limit testing.
+    const archivedFirst = await svc.executeRecords({ action: 'archive', task: first.name })
     assert.ok(archivedFirst.action === 'archive' && archivedFirst.bucket === 'formal')
-    const deadStub = svc.executeRecords({ action: 'create', slug: 'discarded', date: '2026-12-21', placeholder: true })
+    const deadStub = await svc.executeRecords({ action: 'create', slug: 'discarded', date: '2026-12-21', placeholder: true })
     assert.ok(deadStub.action === 'create')
-    const archivedDead = svc.executeRecords({ action: 'archive', task: deadStub.name })
+    const archivedDead = await svc.executeRecords({ action: 'archive', task: deadStub.name })
     assert.ok(archivedDead.action === 'archive' && archivedDead.bucket === 'deadbeef')
 
-    // List structural cues: active / archived / all (always omitting deadbeef/).
-    const listArchived = svc.executeRecords({ action: 'list', scope: 'archived' })
+    // List structural cues: active / archived / all (always omitting deadbeef/), capping file preview at 3.
+    const listArchived = await svc.executeRecords({ action: 'list', scope: 'archived' })
     assert.ok(listArchived.action === 'list' && listArchived.archiveDir === 'archive/tasks' && listArchived.scope === 'archived')
     assert.deepEqual(listArchived.records.map(r => [r.name, r.state]), [[first.name, 'archived']])
     const archivedText = formatContextResult(listArchived).text
-    assert.ok(archivedText.includes('archive/tasks/') && archivedText.includes('[archived') && archivedText.includes('files: README.md, notes.md'))
+    assert.ok(archivedText.includes('archive/tasks/') && archivedText.includes('[archived') && archivedText.includes('files: README.md, a.md, b.md, +1 more'))
 
-    // Reply extraction still rejects archive/tasks links; task handoff accepts formal archives (and rejects deadbeef/).
+    // Reply extraction still rejects archive/tasks links; task handoff accepts formal archives with read-only opening.
     assert.deepEqual(svc.extractLinks({ markdown: `[arc](archive/tasks/2026/${first.name}/)` }).targets, [])
     const bySlug = svc.prepareHandoff({ source: { kind: 'task', task: 'roadmap' } })
     assert.equal(bySlug.targets[0]?.path, `${root}/archive/tasks/2026/${first.name}/`)
+    assert.equal(bySlug.archived, true)
+    assert.ok(bySlug.openingText.includes('read-only background') && bySlug.openingText.includes('tasks/'))
     const byName = svc.prepareHandoff({ source: { kind: 'task', task: first.name } })
     assert.equal(byName.targets[0]?.subpath, `2026/${first.name}/`)
     const byPath = svc.prepareHandoff({ source: { kind: 'task', task: `archive/tasks/2026/${first.name}` } })
@@ -431,9 +454,9 @@ test('phase 2: list structural cues, archived handoff, cross-date active slug gu
     }
 
     // Creating the same slug on a new date succeeds once prior record is archived; active wins handoff lookup.
-    const second = svc.executeRecords({ action: 'create', slug: 'roadmap', title: 'Roadmap V2', date: '2026-12-26' })
+    const second = await svc.executeRecords({ action: 'create', slug: 'roadmap', title: 'Roadmap V2', date: '2026-12-26' })
     assert.ok(second.action === 'create')
-    const listAll = svc.executeRecords({ action: 'list', scope: 'all' })
+    const listAll = await svc.executeRecords({ action: 'list', scope: 'all' })
     assert.ok(listAll.action === 'list')
     assert.deepEqual(listAll.records.map(r => [r.name, r.state]), [
       [second.name, 'active'],
@@ -441,14 +464,35 @@ test('phase 2: list structural cues, archived handoff, cross-date active slug gu
     ])
     const allText = formatContextResult(listAll).text
     assert.ok(allText.includes('active: tasks/, archive: archive/tasks/') && allText.includes(`- ${second.taskDir}`))
-    assert.equal(svc.prepareHandoff({ source: { kind: 'task', task: 'roadmap' } }).targets[0]?.path, `${root}/tasks/${second.name}/`)
+    const activeHandoff = svc.prepareHandoff({ source: { kind: 'task', task: 'roadmap' } })
+    assert.equal(activeHandoff.targets[0]?.path, `${root}/tasks/${second.name}/`)
+    assert.equal('archived' in activeHandoff, false)
 
     // Invalid list scope rejected cleanly.
     assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'archived' }).ok, true)
     assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'invalid' }).ok, false)
 
+    // Archived limit keeps the most recent archived records in scope=archived and scope=all.
+    const third = await svc.executeRecords({ action: 'create', slug: 'mid-arc', date: '2026-12-23' })
+    assert.ok(third.action === 'create')
+    await svc.executeRecords({ action: 'archive', task: third.name })
+    const fourth = await svc.executeRecords({ action: 'create', slug: 'new-arc', date: '2026-12-25' })
+    assert.ok(fourth.action === 'create')
+    await svc.executeRecords({ action: 'archive', task: fourth.name })
+
+    const limitedAll = await svc.executeRecords({ action: 'list', scope: 'all', limit: 2 })
+    assert.ok(limitedAll.action === 'list')
+    assert.deepEqual(limitedAll.records.map(r => [r.name, r.state]), [
+      [second.name, 'active'],
+      [third.name, 'archived'],
+      [fourth.name, 'archived'],
+    ])
+    const limitedArchived = await svc.executeRecords({ action: 'list', scope: 'archived', limit: 1 })
+    assert.ok(limitedArchived.action === 'list')
+    assert.deepEqual(limitedArchived.records.map(r => [r.name, r.state]), [[fourth.name, 'archived']])
+
     // Ambiguous formal archived slugs are rejected after both are archived.
-    await svc.executeRecordsAsync({ action: 'archive', task: second.name })
+    await svc.executeRecords({ action: 'archive', task: second.name })
     assertError(() => svc.prepareHandoff({ source: { kind: 'task', task: 'roadmap' } }), 'invalid-input', /Ambiguous archived task slug/)
   } finally {
     rmSync(root, { recursive: true, force: true })

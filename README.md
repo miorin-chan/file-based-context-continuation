@@ -13,18 +13,20 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 
 - `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
   typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`), validation,
-  prompt template expansion naming `context_records` / `fbcc`, 8-locale default openings,
+  prompt template expansion naming `context_records` / `fbcc`, 8-locale default active and archived read-only openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 and pure record lifecycle rules.
-- `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`, `executeRecords`,
-  `executeRecordsAsync`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `resolveEffectiveContextConfig`,
+- `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
+  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `resolveEffectiveContextConfig`,
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
   shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`,
   `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
-  `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
-  escaping symlinks filtered).
-- `./mcp`: `createMcpServer`, `attachMcpStreams`, and `runMcpStdioServer` (supports both newline-delimited JSON
-  and `Content-Length` framing).
+  `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded
+  to trailing `/`, escaping symlinks filtered).
+  Archived task handoffs set `archived: true` and select the localized read-only opening in built-in mode;
+  `list` accepts an optional positive integer `limit` to cap archived entries before scanning files.
+- `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized FIFO dispatch),
+  and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
 - `./cli` / `fbcc`: command-line and stdio MCP entrypoint.
 
 ## CLI Quick Start
@@ -50,7 +52,7 @@ Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
 `--task <task>`, `--path <path>...`, `--stdin`.
 Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 `--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
-List flags: `--archived`, `--all`, `--scope <active|archived|all>` (formal year buckets only; `deadbeef/` is excluded).
+List flags: `--archived`, `--all` (formal year buckets only; `deadbeef/` is excluded).
 Archive flags: `--drop-scratch`, `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).

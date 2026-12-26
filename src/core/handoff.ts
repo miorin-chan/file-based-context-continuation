@@ -12,6 +12,7 @@ export interface HandoffPayload {
   readonly targets: readonly MatchedContextTarget[]
   readonly openingText: string
   readonly promptText: string
+  readonly archived?: boolean
 }
 
 /** Compose `@path` mentions and the resolved opening prompt into one handoff payload. */
@@ -20,17 +21,20 @@ export function composeHandoffPayload(params: {
   readonly contextDir?: string
   readonly opening?: TemplateConfig
   readonly locale?: string
+  readonly archived?: boolean
 }): HandoffPayload {
   const contextDir = normalizeContextDir(params.contextDir)
   const openingText = resolveOpeningText({
     contextDir,
     opening: params.opening,
     locale: params.locale,
+    archived: params.archived,
   })
+  const archivedFlag = params.archived ? { archived: true } : {}
   if (params.targets.length === 0) {
-    return { contextDir, targets: [], openingText, promptText: '' }
+    return { contextDir, targets: [], openingText, promptText: '', ...archivedFlag }
   }
   const mentions = params.targets.map(target => target.mention).join(' ')
   const promptText = openingText === '' ? mentions : `${mentions}\n\n${openingText}`
-  return { contextDir, targets: params.targets, openingText, promptText }
+  return { contextDir, targets: params.targets, openingText, promptText, ...archivedFlag }
 }
