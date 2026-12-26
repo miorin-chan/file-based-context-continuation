@@ -754,7 +754,7 @@ export function archiveRecord(
           [
             `Refusing to route ${sourceRel} to ${paths.archiveBaseRef}/${DEADBEEF_ARCHIVE_DIR}/ because it looks established:`,
             details,
-            `Promote ${sourceRel} with establish first to archive as a formal record, or pass forcePlaceholder: true (--force-placeholder / --longer-than-usual-deadbeef) to force routing into ${DEADBEEF_ARCHIVE_DIR}/.`,
+            `Promote ${sourceRel} with establish first to archive as a formal record, or pass forcePlaceholder: true (--force-placeholder) to force routing into ${DEADBEEF_ARCHIVE_DIR}/.`,
           ].join('\n'),
         )
       }

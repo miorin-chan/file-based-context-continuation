@@ -61,15 +61,16 @@ test('service, CLI --json, and MCP emit identical structured envelopes for the s
 
     const svcExtract = svc.extractLinks({ markdown })
     const cliExtract = await cliJson(['extract', '--stdin', '--dir', 'records'], roots.cli, markdown)
-    const mcpExtract = mcpCall('context_extract_links', { markdown })
     assert.deepEqual(stripSurface(cliExtract.json, roots.cli), stripSurface(svcExtract, roots.service))
-    assert.deepEqual(stripSurface(mcpExtract.structuredContent, roots.mcp), stripSurface(svcExtract, roots.service))
 
     const svcHandoff = svc.prepareHandoff({ source: { kind: 'markdown', markdown } })
     const cliHandoff = await cliJson(['handoff', '--stdin', '--dir', 'records', '--locale', 'en'], roots.cli, markdown)
-    const mcpHandoff = mcpCall('context_prepare_handoff', { markdown })
+    const mcpHandoffPrompt = mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { markdown } } })!
     assert.deepEqual(stripSurface(cliHandoff.json, roots.cli), stripSurface(svcHandoff, roots.service))
-    assert.deepEqual(stripSurface(mcpHandoff.structuredContent, roots.mcp), stripSurface(svcHandoff, roots.service))
+    assert.equal(
+      (mcpHandoffPrompt.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text.replaceAll(roots.mcp, '<ROOT>'),
+      svcHandoff.promptText.replaceAll(roots.service, '<ROOT>'),
+    )
 
     // Workspace config parity across Service, CLI, and MCP with zero CLI flags / global defaults.
     for (const root of Object.values(roots)) {

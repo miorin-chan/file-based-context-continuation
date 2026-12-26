@@ -49,9 +49,11 @@ test('runCli wires flags, stdout/stderr routing, exit codes, and guards', async 
 
     mkdirSync(join(root, 'records', '2026-12-24-alpha', 'scratch'), { recursive: true })
     writeFileSync(join(root, 'records', '2026-12-24-alpha', 'scratch', 'tmp.log'), 'x', 'utf8')
-    const dirtyAudit = await invoke(['archive', '--audit', '--dir', 'records'], root)
+    const dirtyAudit = await invoke(['audit', '--dir', 'records'], root)
     assert.ok(dirtyAudit.code === 1 && dirtyAudit.out === '' && dirtyAudit.err.includes('non-empty scratch'))
+    assert.ok((await invoke(['archive', '--audit', '--dir', 'records'], root)).code === 1)
     assert.ok((await invoke(['archive', '--audit', 'alpha', '--dir', 'records'], root)).code === 1)
+    assert.ok((await invoke(['archive', 'alpha', '--longer-than-usual-deadbeef', '--dir', 'records'], root)).code === 1)
     assert.ok((await invoke(['unknown-cmd'], root)).code === 1)
   } finally {
     rmSync(root, { recursive: true, force: true })

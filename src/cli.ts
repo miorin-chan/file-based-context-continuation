@@ -44,7 +44,7 @@ const USAGE = [
   '',
   'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --placeholder-by-default, --prompt <template>, --opening <template>, --json, --dry-run',
   'Create options: --title <text>, --date YYYY-MM-DD, --placeholder, --no-placeholder, --require-template, --template <path>',
-  'Archive options: --drop-scratch, --force-placeholder, --longer-than-usual-deadbeef, --audit',
+  'Archive options: --drop-scratch, --force-placeholder',
   'Env: FBCC_PLACEHOLDER_BY_DEFAULT=1 enables placeholder-by-default mode',
 ].join('\n')
 
@@ -148,8 +148,6 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         'require-template': { type: 'boolean', default: false },
         'drop-scratch': { type: 'boolean', default: false },
         'force-placeholder': { type: 'boolean', default: false },
-        'longer-than-usual-deadbeef': { type: 'boolean', default: false },
-        audit: { type: 'boolean', default: false },
         'dry-run': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
@@ -267,27 +265,15 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         return emitCliResult(service.executeRecords({ action: 'list' }, cliOverrides), asJson, stdout, stderr)
 
       case 'archive': {
-        if (values.audit) {
-          if (
-            positionals.length > 0
-            || values['drop-scratch']
-            || values['force-placeholder']
-            || values['longer-than-usual-deadbeef']
-            || values['dry-run']
-          ) {
-            throw new ContextContinuationError('invalid-input', '--audit cannot be combined with task arguments or archive mutation flags.')
-          }
-          return emitCliResult(service.executeRecords({ action: 'audit' }, cliOverrides), asJson, stdout, stderr)
-        }
         if (positionals.length !== 1) {
-          throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--longer-than-usual-deadbeef] [--dry-run]')
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--dry-run]')
         }
         return emitCliResult(
           service.executeRecords({
             action: 'archive',
             task: positionals[0]!,
             dropScratch: Boolean(values['drop-scratch']),
-            forcePlaceholder: Boolean(values['force-placeholder'] || values['longer-than-usual-deadbeef']),
+            forcePlaceholder: Boolean(values['force-placeholder']),
             dryRun: Boolean(values['dry-run']),
           }, cliOverrides),
           asJson,

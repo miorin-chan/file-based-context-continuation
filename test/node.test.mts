@@ -9,7 +9,6 @@ import {
   createContextContinuationService,
   isPathWithinRoots,
   parseContextRecordsArgs,
-  parseExtractLinksArgs,
   parseHandoffArgs,
   readWorkspaceContextConfig,
   resolveContextPaths,
@@ -259,10 +258,12 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     // Untrusted JSON parser boundaries.
     assert.equal(parseContextRecordsArgs({ action: 'create', slug: 'x', templatePath: '/tmp/t.md' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'create', slug: 'x', templatePath: '/tmp/t.md' }, { allowTemplatePath: true }).ok, true)
-    const folded = parseContextRecordsArgs({ action: 'archive', task: 'x', longerThanUsualDeadbeef: true })
-    assert.ok(folded.ok && folded.value.action === 'archive' && folded.value.forcePlaceholder === true)
-    assert.equal(parseExtractLinksArgs({ markdown: 123 }).ok, false)
-    assert.equal(parseExtractLinksArgs({ markdown: '[a](docs/x/)', verifyOnDisk: false }).ok, true)
+    const explicitForce = parseContextRecordsArgs({ action: 'archive', task: 'x', forcePlaceholder: true })
+    assert.ok(explicitForce.ok && explicitForce.value.action === 'archive' && explicitForce.value.forcePlaceholder === true)
+    const legacyKey = parseContextRecordsArgs({ action: 'archive', task: 'x', longerThanUsualDeadbeef: true })
+    assert.ok(!legacyKey.ok && legacyKey.code === 'invalid-input')
+    const unknownKey = parseContextRecordsArgs({ action: 'list', extraFlag: true })
+    assert.ok(!unknownKey.ok && unknownKey.code === 'invalid-input')
     assert.equal(parseHandoffArgs({ task: 'a', paths: ['b'] }).ok, false)
     assert.equal(parseHandoffArgs({ markdown: 'x' }, { allowedSources: ['task', 'paths'] }).ok, false)
     assert.equal(parseHandoffArgs({ paths: 'a\nb' }).ok, false)

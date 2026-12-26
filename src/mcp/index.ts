@@ -19,13 +19,10 @@ import {
   toContextContinuationError,
 } from '../core/errors.js'
 import {
-  CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
-  CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,
-  parseExtractLinksArgs,
   parseHandoffArgs,
   type ContextExecutionResult,
 } from '../node/service.js'
@@ -129,28 +126,6 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
-  {
-    name: 'context_extract_links',
-    description: 'Extract Markdown file or trailing-slash directory links pointing strictly inside the configured context directory.',
-    inputSchema: {
-      ...CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
-      properties: {
-        ...CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA.properties,
-        contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
-      },
-    },
-  },
-  {
-    name: 'context_prepare_handoff',
-    description: 'Build @path mentions and an opening prompt from Markdown links, an active task directory, or explicit context paths.',
-    inputSchema: {
-      ...CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
-      properties: {
-        ...CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA.properties,
-        contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
-      },
-    },
-  },
 ] as const
 
 const PROMPT_DEFINITIONS = [
@@ -202,20 +177,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         const parsed = parseContextRecordsArgs(args)
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
         return toolSuccess(service.executeRecords(parsed.value, { ...baseOverrides, archiveRootDir }))
-      }
-      case 'context_extract_links': {
-        const parsed = parseExtractLinksArgs(args)
-        if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(service.extractLinks(parsed.value, baseOverrides))
-      }
-      case 'context_prepare_handoff': {
-        const parsed = parseHandoffArgs(args)
-        if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        const opening = parsed.value.opening ?? options.defaultOverrides?.opening
-        return toolSuccess(service.prepareHandoff(
-          { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
-          baseOverrides,
-        ))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)

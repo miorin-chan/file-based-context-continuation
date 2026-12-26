@@ -19,8 +19,8 @@ and pure record lifecycle rules.
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
   `executeRecords`, `extractLinks`, `prepareHandoff`), `resolveEffectiveContextConfig`,
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
-  shared parameter schemas and parsers (`parseContextRecordsArgs`, `parseExtractLinksArgs`, `parseHandoffArgs`),
-  and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`,
+  `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
   escaping symlinks filtered).
 - `./mcp`: `createMcpServer`, `attachMcpStreams`, and `runMcpStdioServer` (supports both newline-delimited JSON
@@ -49,7 +49,7 @@ Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
 `--task <task>`, `--path <path>...`, `--stdin`.
 Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 `--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
-Archive flags: `--drop-scratch`, `--force-placeholder` / `--longer-than-usual-deadbeef`, `--audit`.
+Archive flags: `--drop-scratch`, `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
 Workspace config: `<rootDir>/.dsh/context-continuation.json` accepts relative `contextDir`,
@@ -74,8 +74,7 @@ the placeholder rules are appended automatically.
 
 Capabilities:
 
-- **Tools**: `context_records` (`list`, `create`, `establish`, `archive`, `audit`), `context_extract_links`,
-  and `context_prepare_handoff`.
+- **Tools**: `context_records` (`list`, `create`, `establish`, `archive`, `audit`).
 - **Prompts**: `context-continuation-instructions` (optional `contextDir`,
   `promptTemplate`) and `continue-from-context` (path-only `@path` / `@folder/` mentions from `task`, `markdown`,
   or newline-separated `paths`).

@@ -30,9 +30,9 @@
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA` / `parseExtractLinksArgs`、`CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA` / `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
-| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），暴露 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`，`content[0].text` 输出 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 Prompts（2 个，支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
-| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`、`archive`（含 `--audit`）、`audit`、`mcp`。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / `executeRecords` / `extractLinks` / `prepareHandoff`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
+| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧），仅向模型暴露 1 个统一工具 `context_records`（`content[0].text` 输出 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
+| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`、`archive`、`audit`、`mcp`。 |
 
 ### 核心不变量
 
@@ -84,10 +84,9 @@
    宿主消费 `./core` 与 `./node` 提供根会话 `systemPrompt.section` 注入、
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
 2. **CLI `fbcc`**：覆盖提示词输出、链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，
-   支持 `--dir`、`--archive-dir`、`--require-template`、`--template`、`--longer-than-usual-deadbeef`、
-   `--json` 与 `--dry-run`。
-3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、Antigravity 等），
-   通过 3 个统一工具（`context_records`、`context_extract_links`、`context_prepare_handoff`）管理记录生命周期，
+   支持 `--dir`、`--archive-dir`、`--require-template`、`--template`、`--force-placeholder`、`--json` 与 `--dry-run`。
+3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、
+   Antigravity 等），通过 1 个统一工具 `context_records` 管理记录生命周期，
    通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。
 
 ## 后续前端规划（暂未实现）
@@ -103,7 +102,7 @@
 | 原工作区脚本 | 本包替代入口 | 差异说明 |
 | --- | --- | --- |
 | `tools/task-new.mts` | `fbcc create <slug>` / `service.executeRecords({ action: 'create', ... })` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
-| `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--longer-than-usual-deadbeef`（`forcePlaceholder` 别名）、`--audit`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描。 |
+| `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--force-placeholder`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描（审计统一使用 `fbcc audit`，已移除旧别名 `--longer-than-usual-deadbeef` 与 `archive --audit`）。 |
 | `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与内部 `assessPlaceholderTask`（由 `archive` / `audit` 调用） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
 
 `default-workspace` 已退役 `tools/task-*.mts`，并在 `AGENTS.local.md`、`tasks/README.md`

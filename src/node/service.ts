@@ -211,32 +211,6 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
   },
 } as const
 
-/** Shared JSON Schema for `context_extract_links` parameters. */
-export const CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['markdown'],
-  properties: {
-    markdown: { type: 'string', description: 'Assistant reply or Markdown text to scan.' },
-    scope: { type: 'string', enum: ['trailing', 'all'], description: 'Scan only the trailing citation cluster (default) or the full document.' },
-    verifyOnDisk: { type: 'boolean', description: 'Verify links on disk (upgrade bare directories to trailing "/" and filter escaping symlinks). Defaults to true.' },
-  },
-} as const
-
-/** Shared JSON Schema for `context_prepare_handoff` parameters. */
-export const CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    markdown: { type: 'string', description: 'Markdown text containing context file or directory links.' },
-    task: { type: 'string', description: 'Active task directory name, slug, or path.' },
-    paths: { type: 'array', items: { type: 'string' }, description: 'Explicit file or directory paths inside the context directory.' },
-    openingTemplate: { type: 'string', description: 'Custom opening prompt template (empty string disables opening text).' },
-    locale: { type: 'string', description: 'Locale code for default opening text.' },
-    scope: { type: 'string', enum: ['trailing', 'all'], description: 'Link extraction scope when using markdown: trailing (default) or all.' },
-  },
-} as const
-
 function optString(obj: Record<string, unknown>, key: string): string | undefined {
   const value = obj[key]
   if (value === undefined) return undefined
@@ -271,12 +245,33 @@ function parseWith<T>(raw: unknown, fn: (obj: Record<string, unknown>) => T): Pa
   }
 }
 
+const CONTEXT_RECORDS_ALLOWED_KEYS = new Set([
+  'action',
+  'slug',
+  'title',
+  'date',
+  'placeholder',
+  'requireTemplate',
+  'templatePath',
+  'task',
+  'dropScratch',
+  'forcePlaceholder',
+  'dryRun',
+  'contextDir',
+  'archiveRootDir',
+])
+
 /** Validate and narrow untrusted `context_records` arguments. */
 export function parseContextRecordsArgs(
   raw: unknown,
   options?: { readonly allowTemplatePath?: boolean },
 ): ParseResult<ParsedContextRecordsArgs> {
   return parseWith(raw, (obj) => {
+    for (const key of Object.keys(obj)) {
+      if (!CONTEXT_RECORDS_ALLOWED_KEYS.has(key)) {
+        throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}".`)
+      }
+    }
     switch (obj.action) {
       case 'list':
       case 'audit':
@@ -307,34 +302,16 @@ export function parseContextRecordsArgs(
       case 'archive': {
         const task = optString(obj, 'task')?.trim()
         if (!task) throw new ContextContinuationError('invalid-input', 'archive requires a non-empty "task".')
-        const force = optBoolean(obj, 'forcePlaceholder')
-        const longer = optBoolean(obj, 'longerThanUsualDeadbeef')
         return {
           action: 'archive',
           task,
           dropScratch: optBoolean(obj, 'dropScratch'),
-          forcePlaceholder: force === true || longer === true ? true : (force === false || longer === false ? false : undefined),
+          forcePlaceholder: optBoolean(obj, 'forcePlaceholder'),
           dryRun: optBoolean(obj, 'dryRun'),
         }
       }
       default:
         throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", or "audit".')
-    }
-  })
-}
-
-/** Validate and narrow untrusted `extractLinks` arguments. */
-export function parseExtractLinksArgs(raw: unknown): ParseResult<ParsedExtractLinksArgs> {
-  return parseWith(raw, (obj) => {
-    if (typeof obj.markdown !== 'string') {
-      throw new ContextContinuationError('invalid-input', 'Missing required string argument "markdown".')
-    }
-    const scope = optScope(obj)
-    const verifyOnDisk = optBoolean(obj, 'verifyOnDisk')
-    return {
-      markdown: obj.markdown,
-      ...(scope !== undefined ? { scope } : {}),
-      ...(verifyOnDisk !== undefined ? { verifyOnDisk } : {}),
     }
   })
 }

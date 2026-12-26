@@ -33,14 +33,11 @@ export {
 } from './records.js'
 
 export {
-  CONTEXT_EXTRACT_LINKS_PARAMETERS_SCHEMA,
-  CONTEXT_PREPARE_HANDOFF_PARAMETERS_SCHEMA,
   CONTEXT_RECORDS_ACTIONS,
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,
-  parseExtractLinksArgs,
   parseHandoffArgs,
   resolveEffectiveContextConfig,
   type ContextContinuationService,

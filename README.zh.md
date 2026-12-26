@@ -17,8 +17,8 @@
 - `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
   / `executeRecords` / `extractLinks` / `prepareHandoff`）、`resolveEffectiveContextConfig`、
   `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
-  共享 Schema 与解析器（`parseContextRecordsArgs`、`parseExtractLinksArgs`、`parseHandoffArgs`），
-  以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
+  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
+  `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：`createMcpServer`、`attachMcpStreams`、`runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
 - `./cli` / `fbcc`：命令行与 MCP 启动入口。
@@ -44,7 +44,7 @@ fbcc mcp --dir tasks --locale zh
 提取与交接参数：`--all`、`--no-verify`（纯语法 `extract`）、`--task <task>`、`--path <path>...`、`--stdin`。
 创建参数：`--require-template`、`--template <path>`、`--placeholder`、
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
-归档参数：`--drop-scratch`、`--force-placeholder` / `--longer-than-usual-deadbeef`、`--audit`。
+归档参数：`--drop-scratch`、`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
 工作区配置文件：`<rootDir>/.dsh/context-continuation.json` 支持相对 `contextDir`、
 `placeholderByDefault`、`requireTemplate` 与 `opening`（禁止 `prompt` 与绝对路径），
@@ -67,8 +67,7 @@ fbcc mcp --dir tasks --locale zh
 
 提供以下能力：
 
-- **Tools**：`context_records`（`list` / `create` / `establish` / `archive` / `audit`）、
-  `context_extract_links`、`context_prepare_handoff`。
+- **Tools**：`context_records`（`list` / `create` / `establish` / `archive` / `audit`）。
 - **Prompts**：`context-continuation-instructions`（可选 `contextDir`、`promptTemplate`）、
   `continue-from-context`（支持 `task`、`markdown` 或换行分隔的 `paths`，仅返回 `@path` / `@folder/` 路径与开头提示）。
 
