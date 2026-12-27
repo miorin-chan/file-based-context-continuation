@@ -482,3 +482,51 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('archive preserves scratch files written after initial emptiness check', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-race-'))
+  try {
+    const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks' })
+    const created = await svc.executeRecords({ action: 'create', date: '2026-12-26', slug: 'race-probe', placeholder: false })
+    assert.ok(created.action === 'create')
+    const scratchDir = join(root, 'tasks', created.name, 'scratch')
+    mkdirSync(scratchDir, { recursive: true })
+    const draftPath = join(scratchDir, 'draft.txt')
+
+    const pending = svc.executeRecords({ action: 'archive', task: created.name })
+    writeFileSync(draftPath, 'written during reference scan', 'utf8')
+
+    await assertErrorAsync(
+      () => pending,
+      'scratch-not-empty',
+      /draft\.txt/,
+    )
+    assert.equal(existsSync(draftPath), true)
+    assert.equal(readFileSync(draftPath, 'utf8'), 'written during reference scan')
+    assert.equal(existsSync(join(root, 'tasks', created.name, 'README.md')), true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('archive with dropScratch removes and reports files present at deletion time', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-drop-race-'))
+  try {
+    const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks' })
+    const created = await svc.executeRecords({ action: 'create', date: '2026-12-26', slug: 'drop-probe', placeholder: false })
+    assert.ok(created.action === 'create')
+    const scratchDir = join(root, 'tasks', created.name, 'scratch')
+    mkdirSync(scratchDir, { recursive: true })
+    const draftPath = join(scratchDir, 'late.txt')
+
+    const pending = svc.executeRecords({ action: 'archive', task: created.name, dropScratch: true })
+    writeFileSync(draftPath, 'dropped explicitly', 'utf8')
+
+    const archived = await pending
+    assert.ok(archived.action === 'archive')
+    assert.deepEqual(archived.droppedScratchEntries, ['late.txt'])
+    assert.equal(existsSync(join(root, archived.destination, 'scratch')), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

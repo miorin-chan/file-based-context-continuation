@@ -13,6 +13,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -1054,8 +1055,29 @@ function finalizeArchive(
     throw new ContextContinuationError('already-exists', `Archive destination already exists: ${displayPath(paths, absDest)}`)
   }
 
+  let droppedScratchEntries: readonly string[] = prep.scratchEntries
   if (!params.dryRun) {
-    if (existsSync(prep.scratchDir)) rmSync(prep.scratchDir, { recursive: true, force: true })
+    if (params.dropScratch) {
+      if (existsSync(prep.scratchDir)) {
+        droppedScratchEntries = readdirSync(prep.scratchDir).sort()
+        rmSync(prep.scratchDir, { recursive: true, force: true })
+      }
+    } else if (existsSync(prep.scratchDir)) {
+      try {
+        rmdirSync(prep.scratchDir)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOTEMPTY' || code === 'EEXIST') {
+          const currentEntries = existsSync(prep.scratchDir) ? readdirSync(prep.scratchDir).sort() : []
+          throw new ContextContinuationError(
+            'scratch-not-empty',
+            `Non-empty ${SCRATCH_DIR_NAME}/ in ${prep.sourceRel} (${currentEntries.length} entries: ${previewList(currentEntries)}). Re-run with dropScratch / --drop-scratch.`,
+          )
+        }
+        throw error
+      }
+      droppedScratchEntries = []
+    }
     mkdirSync(dirname(absDest), { recursive: true })
     moveDirectoryAtomic(prep.absDir, absDest)
   }
@@ -1066,7 +1088,7 @@ function finalizeArchive(
     destination: displayPath(paths, absDest),
     bucket,
     forcedPlaceholder,
-    droppedScratchEntries: prep.scratchEntries,
+    droppedScratchEntries,
     externalReferences,
     dryRun: Boolean(params.dryRun),
   }
