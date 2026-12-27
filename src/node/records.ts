@@ -690,52 +690,61 @@ export function establishRecord(
   }
 }
 
+type GitignoreRule =
+  | { readonly kind: 'rooted'; readonly negated: boolean; readonly dirOnly: boolean; readonly target: string }
+  | { readonly kind: 'any-depth'; readonly negated: boolean; readonly dirOnly: boolean; readonly target: string }
+  | { readonly kind: 'wildcard-negation'; readonly negated: true }
+
 interface ScopedGitignoreRules {
-  readonly rootedDirs: ReadonlySet<string>
-  readonly rootedFiles: ReadonlySet<string>
-  readonly anyDepthDirs: ReadonlySet<string>
-  readonly anyDepthFiles: ReadonlySet<string>
+  readonly rules: readonly GitignoreRule[]
 }
 
-const EMPTY_GITIGNORE_RULES: ScopedGitignoreRules = {
-  rootedDirs: new Set(),
-  rootedFiles: new Set(),
-  anyDepthDirs: new Set(),
-  anyDepthFiles: new Set(),
-}
+const EMPTY_GITIGNORE_RULES: ScopedGitignoreRules = { rules: [] }
 
 const ASYNC_READ_BATCH_SIZE = 16
 
+function trimUnescapedTrailingSpace(line: string): string {
+  let end = line.length
+  while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) {
+    let backslashes = 0
+    for (let i = end - 2; i >= 0 && line[i] === '\\'; i -= 1) backslashes += 1
+    if (backslashes % 2 === 1) break
+    end -= 1
+  }
+  return line.slice(0, end)
+}
+
 function parseGitignoreRules(dirAbs: string, content: string): ScopedGitignoreRules {
-  const rootedDirs = new Set<string>()
-  const rootedFiles = new Set<string>()
-  const anyDepthDirs = new Set<string>()
-  const anyDepthFiles = new Set<string>()
+  const rules: GitignoreRule[] = []
   for (const rawLine of content.split(/\r?\n/)) {
-    const trimmed = rawLine.trim()
-    if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('!')) continue
-    if (/[*?[]/.test(trimmed)) continue
-    if (trimmed.endsWith('/')) {
-      const body = trimmed.replace(/^\/+|\/+$/g, '')
-      if (body === '') continue
-      if (trimmed.startsWith('/') || body.includes('/')) rootedDirs.add(resolve(dirAbs, body))
-      else anyDepthDirs.add(body)
+    const line = trimUnescapedTrailingSpace(rawLine.trimStart())
+    if (line === '' || line.startsWith('#')) continue
+    let negated = false
+    let pattern = line
+    if (pattern.startsWith('\\#') || pattern.startsWith('\\!')) {
+      pattern = pattern.slice(1)
+    } else if (pattern.startsWith('!')) {
+      negated = true
+      pattern = pattern.slice(1)
+    }
+    if (pattern === '') continue
+    if (/[*?[]/.test(pattern)) {
+      // Wildcard negations cannot be evaluated precisely without a full glob engine,
+      // so reset ignored state conservatively to retain candidate Markdown files.
+      if (negated) rules.push({ kind: 'wildcard-negation', negated: true })
       continue
     }
-    const body = trimmed.replace(/^\/+/, '')
+    const dirOnly = pattern.endsWith('/')
+    const leadingSlash = pattern.startsWith('/')
+    const body = dirOnly ? pattern.replace(/^\/+|\/+$/g, '') : pattern.replace(/^\/+/, '')
     if (body === '') continue
-    if (trimmed.startsWith('/') || body.includes('/')) {
-      const target = resolve(dirAbs, body)
-      rootedDirs.add(target)
-      rootedFiles.add(target)
-    } else if (MD_FILE_PATTERN.test(body)) {
-      anyDepthFiles.add(body)
+    if (leadingSlash || body.includes('/')) {
+      rules.push({ kind: 'rooted', negated, dirOnly, target: resolve(dirAbs, body) })
     } else {
-      anyDepthDirs.add(body)
-      anyDepthFiles.add(body)
+      rules.push({ kind: 'any-depth', negated, dirOnly, target: body })
     }
   }
-  return { rootedDirs, rootedFiles, anyDepthDirs, anyDepthFiles }
+  return { rules }
 }
 
 function mergeGitignoreRules(
@@ -743,16 +752,10 @@ function mergeGitignoreRules(
   local: ScopedGitignoreRules,
   resetInheritedAnyDepth: boolean,
 ): ScopedGitignoreRules {
-  return {
-    rootedDirs: new Set([...parent.rootedDirs, ...local.rootedDirs]),
-    rootedFiles: new Set([...parent.rootedFiles, ...local.rootedFiles]),
-    anyDepthDirs: resetInheritedAnyDepth
-      ? new Set(local.anyDepthDirs)
-      : new Set([...parent.anyDepthDirs, ...local.anyDepthDirs]),
-    anyDepthFiles: resetInheritedAnyDepth
-      ? new Set(local.anyDepthFiles)
-      : new Set([...parent.anyDepthFiles, ...local.anyDepthFiles]),
-  }
+  if (resetInheritedAnyDepth) return local
+  if (parent.rules.length === 0) return local
+  if (local.rules.length === 0) return parent
+  return { rules: [...parent.rules, ...local.rules] }
 }
 
 async function readScopedGitignore(
@@ -776,14 +779,61 @@ function shouldSkipScanDir(
   resolvedFull: string,
   skipDirs: ReadonlySet<string>,
   rules: ScopedGitignoreRules,
-): boolean {
-  if (skipDirs.has(resolvedFull) || skipDirs.has(canonicalizeNearest(resolvedFull))) return true
-  if (rules.rootedDirs.has(resolvedFull)) return true
-  return SKIP_SCAN_DIRS.has(name) || rules.anyDepthDirs.has(name) || name.startsWith('.')
+  parentIgnored: boolean,
+): { readonly skip: boolean; readonly ignored: boolean } {
+  if (skipDirs.has(resolvedFull) || skipDirs.has(canonicalizeNearest(resolvedFull))) return { skip: true, ignored: true }
+  if (SKIP_SCAN_DIRS.has(name) || name.startsWith('.')) return { skip: true, ignored: true }
+  let ignored = parentIgnored
+  let mayUnignoreDescendant = false
+  for (const rule of rules.rules) {
+    if (rule.kind === 'wildcard-negation') {
+      ignored = false
+      mayUnignoreDescendant = true
+      continue
+    }
+    if (rule.kind === 'rooted') {
+      if (resolvedFull === rule.target || isInsidePath(rule.target, resolvedFull)) {
+        ignored = !rule.negated
+        if (!rule.negated) mayUnignoreDescendant = false
+      } else if (rule.negated && isInsidePath(resolvedFull, rule.target)) {
+        mayUnignoreDescendant = true
+      }
+      continue
+    }
+    if ((rule.dirOnly || !MD_FILE_PATTERN.test(rule.target)) && name === rule.target) {
+      ignored = !rule.negated
+      if (!rule.negated) mayUnignoreDescendant = false
+    } else if (rule.negated) {
+      mayUnignoreDescendant = true
+    }
+  }
+  return { skip: ignored && !mayUnignoreDescendant, ignored }
 }
 
-function shouldSkipScanFile(name: string, resolvedFull: string, rules: ScopedGitignoreRules): boolean {
-  return rules.rootedFiles.has(resolvedFull) || rules.anyDepthFiles.has(name)
+function shouldSkipScanFile(
+  name: string,
+  resolvedFull: string,
+  rules: ScopedGitignoreRules,
+  parentIgnored: boolean,
+): boolean {
+  let ignored = parentIgnored
+  for (const rule of rules.rules) {
+    if (rule.kind === 'wildcard-negation') {
+      ignored = false
+      continue
+    }
+    if (rule.kind === 'rooted') {
+      const matches = rule.dirOnly
+        ? isInsidePath(rule.target, resolvedFull)
+        : resolvedFull === rule.target || isInsidePath(rule.target, resolvedFull)
+      if (matches) ignored = !rule.negated
+      continue
+    }
+    if (!rule.dirOnly && name === rule.target) {
+      ignored = !rule.negated
+    }
+  }
+  return ignored
 }
 
 async function hasGitMarker(dirAbs: string): Promise<boolean> {
@@ -802,6 +852,7 @@ async function collectMarkdownFiles(
   parentRules: ScopedGitignoreRules,
   out: string[],
   signal?: AbortSignal,
+  parentIgnored = false,
 ): Promise<void> {
   signal?.throwIfAborted()
   let entries
@@ -815,15 +866,17 @@ async function collectMarkdownFiles(
   }
   const isNestedRepo = dir !== rootDir && await hasGitMarker(dir)
   const rules = await readScopedGitignore(dir, parentRules, isNestedRepo)
+  const effectiveParentIgnored = isNestedRepo ? false : parentIgnored
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue
     const full = join(dir, entry.name)
     const resolvedFull = resolve(full)
     if (entry.isDirectory()) {
-      if (!shouldSkipScanDir(entry.name, resolvedFull, skipDirs, rules)) {
-        await collectMarkdownFiles(rootDir, full, skipDirs, rules, out, signal)
+      const dirState = shouldSkipScanDir(entry.name, resolvedFull, skipDirs, rules, effectiveParentIgnored)
+      if (!dirState.skip) {
+        await collectMarkdownFiles(rootDir, full, skipDirs, rules, out, signal, dirState.ignored)
       }
-    } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name) && !shouldSkipScanFile(entry.name, resolvedFull, rules)) {
+    } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name) && !shouldSkipScanFile(entry.name, resolvedFull, rules, effectiveParentIgnored)) {
       out.push(full)
     }
   }

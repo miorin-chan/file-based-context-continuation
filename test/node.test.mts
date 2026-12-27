@@ -148,19 +148,34 @@ test('service archive and audit enforce deadbeef, scratch, reserved, duplicate, 
     await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: active.taskDir }), 'not-found', /already archived/)
     await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: 'feature' }), 'not-found', /already archived/)
 
-    // .gitignore excludes ignored directories from reference scans; batched audit handles multiple placeholders.
-    writeFileSync(join(root, '.gitignore'), 'ignored-out/\n/root-only/\n', 'utf8')
+    // .gitignore excludes ignored directories from reference scans while honoring `!` negations; batched audit handles multiple placeholders.
+    writeFileSync(join(root, '.gitignore'), 'ignored-out/\n/root-only/\nnotes.md\n!docs/notes.md\n', 'utf8')
     mkdirSync(join(root, 'ignored-out'), { recursive: true })
     mkdirSync(join(root, 'root-only'), { recursive: true })
     mkdirSync(join(root, 'sub', 'root-only'), { recursive: true })
+    mkdirSync(join(root, 'docs', 'reignored'), { recursive: true })
+    mkdirSync(join(root, 'glob-dir'), { recursive: true })
     const stubTwo = await svc.executeRecords({ action: 'create', slug: 'second-stub', date: '2026-12-24' })
     assert.ok(stubTwo.action === 'create')
     writeFileSync(join(root, 'ignored-out', 'noise.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
     writeFileSync(join(root, 'root-only', 'noise.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
     writeFileSync(join(root, 'sub', 'root-only', 'hit.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    writeFileSync(join(root, 'notes.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    writeFileSync(join(root, 'docs', 'notes.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    writeFileSync(join(root, 'docs', 'reignored', '.gitignore'), 'notes.md\n', 'utf8')
+    writeFileSync(join(root, 'docs', 'reignored', 'notes.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
     const dryStubTwo = await svc.executeRecords({ action: 'archive', task: stubTwo.name, forcePlaceholder: true, dryRun: true })
     assert.ok(dryStubTwo.action === 'archive')
-    assert.deepEqual(dryStubTwo.externalReferences, [{ file: 'sub/root-only/hit.md', line: 1 }])
+    assert.deepEqual(dryStubTwo.externalReferences, [
+      { file: 'docs/notes.md', line: 1 },
+      { file: 'sub/root-only/hit.md', line: 1 },
+    ])
+    // Wildcard negation conservatively retains candidate Markdown files inside ignored directories.
+    writeFileSync(join(root, '.gitignore'), 'glob-dir/\n!glob-dir/*.md\n', 'utf8')
+    writeFileSync(join(root, 'glob-dir', 'kept.md'), `tasks/${stubTwo.name}/README.md\n`, 'utf8')
+    const dryGlob = await svc.executeRecords({ action: 'archive', task: stubTwo.name, forcePlaceholder: true, dryRun: true })
+    assert.ok(dryGlob.action === 'archive')
+    assert.ok(dryGlob.externalReferences.some(ref => ref.file === 'glob-dir/kept.md'))
     const multiAudit = await svc.executeRecords({ action: 'audit' })
     assert.ok(multiAudit.action === 'audit' && multiAudit.placeholders.length === 2)
     assert.equal(multiAudit.placeholders.find(p => p.name === stubTwo.name)?.assessment.looksLikePlaceholder, false)
