@@ -10,7 +10,11 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
+  DEFAULT_ARCHIVE_DIR,
+  DEFAULT_CONTEXT_DIR,
   WORKSPACE_CONFIG_RELATIVE_PATH,
+  applyWorkspaceContextPatch,
+  isArchiveInsideContextDir,
   isEmptyWorkspaceContextConfig,
   parseWorkspaceContextConfig,
   parseWorkspaceContextPatch,
@@ -69,7 +73,15 @@ export function writeWorkspaceContextConfig(
   if (!validated.ok) {
     throw new ContextContinuationError('invalid-input', validated.message)
   }
-  const normalized = parseWorkspaceContextConfig(validated.value)
+  const normalized = applyWorkspaceContextPatch({}, validated.value)
+  const effectiveContextDir = normalized.contextDir ?? DEFAULT_CONTEXT_DIR
+  const effectiveArchiveRootDir = normalized.archiveRootDir ?? DEFAULT_ARCHIVE_DIR
+  if (isArchiveInsideContextDir(effectiveContextDir, effectiveArchiveRootDir)) {
+    throw new ContextContinuationError(
+      'invalid-input',
+      `Archive directory "${effectiveArchiveRootDir}/${effectiveContextDir}" cannot resolve inside context directory "${effectiveContextDir}".`,
+    )
+  }
   const filePath = workspaceContextConfigPath(rootDir)
   if (isEmptyWorkspaceContextConfig(normalized)) {
     rmSync(filePath, { force: true })

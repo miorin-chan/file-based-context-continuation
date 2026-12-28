@@ -183,12 +183,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   const paths = Array.isArray(values.path) ? values.path.filter((p): p is string => typeof p === 'string') : undefined
   const cliOverrides = {
     ...(explicitDir !== undefined ? { contextDir: explicitDir } : {}),
+    ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
     ...(explicitPlaceholderDefault !== undefined ? { placeholderByDefault: explicitPlaceholderDefault } : {}),
   }
 
   const service = createContextContinuationService({
     rootDir,
-    ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(locale !== undefined ? { locale } : {}),
     surface: 'cli',
@@ -299,12 +299,10 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       case 'mcp':
         await attachMcpStreams(stdin, stdout, {
           rootDir,
-          ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
           ...(prompt !== undefined ? { prompt } : {}),
           ...(locale !== undefined ? { locale } : {}),
           defaultOverrides: {
             ...cliOverrides,
-            ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
             ...(opening !== undefined ? { opening } : {}),
           },
         })

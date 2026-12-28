@@ -158,14 +158,15 @@ export interface ContextServiceConfig {
 export interface EffectiveContextConfig {
   readonly workspaceConfig: WorkspaceContextConfig
   readonly contextDir: string
+  readonly archiveRootDir?: string
   readonly placeholderByDefault: boolean
   readonly requireTemplate: boolean
   readonly opening: TemplateConfig
 }
 
-type PathOverrides = { readonly rootDir?: string; readonly contextDir?: string }
+type PathOverrides = { readonly rootDir?: string; readonly contextDir?: string; readonly archiveRootDir?: string }
 type PromptOverrides = { readonly rootDir?: string; readonly contextDir?: string; readonly placeholderByDefault?: boolean; readonly prompt?: TemplateConfig }
-type RecordsOverrides = PathOverrides & { readonly archiveRootDir?: string; readonly placeholderByDefault?: boolean; readonly requireTemplate?: boolean }
+type RecordsOverrides = PathOverrides & { readonly placeholderByDefault?: boolean; readonly requireTemplate?: boolean }
 type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string }
 
 /** Resolve effective configuration using explicit overrides > `.dsh/context-continuation.json` > global config > defaults. */
@@ -174,6 +175,7 @@ export function resolveEffectiveContextConfig(params: {
   readonly global?: ContextServiceConfig
   readonly overrides?: {
     readonly contextDir?: string
+    readonly archiveRootDir?: string
     readonly placeholderByDefault?: boolean
     readonly requireTemplate?: boolean
     readonly opening?: TemplateConfig
@@ -182,9 +184,11 @@ export function resolveEffectiveContextConfig(params: {
   const global = params.global ?? {}
   const overrides = params.overrides ?? {}
   const workspaceConfig = global.ignoreWorkspaceConfig ? {} : readWorkspaceContextConfig(params.rootDir)
+  const archiveRootDir = overrides.archiveRootDir ?? workspaceConfig.archiveRootDir ?? global.archiveRootDir
   return {
     workspaceConfig,
     contextDir: overrides.contextDir ?? workspaceConfig.contextDir ?? global.contextDir ?? DEFAULT_CONTEXT_DIR,
+    ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
     placeholderByDefault: overrides.placeholderByDefault ?? workspaceConfig.placeholderByDefault ?? (global.placeholderByDefault === true),
     requireTemplate: overrides.requireTemplate ?? workspaceConfig.requireTemplate ?? (global.requireTemplate === true),
     opening: normalizeTemplateConfig(overrides.opening ?? workspaceConfig.opening ?? global.opening),
@@ -521,6 +525,7 @@ export function createContextContinuationService(
         global: cfg,
         overrides: {
           ...(overrides?.contextDir !== undefined ? { contextDir: overrides.contextDir } : {}),
+          ...(overrides?.archiveRootDir !== undefined ? { archiveRootDir: overrides.archiveRootDir } : {}),
           ...(overrides?.placeholderByDefault !== undefined ? { placeholderByDefault: overrides.placeholderByDefault } : {}),
           ...(overrides?.requireTemplate !== undefined ? { requireTemplate: overrides.requireTemplate } : {}),
           ...(overrides?.opening !== undefined ? { opening: overrides.opening } : {}),
@@ -535,7 +540,7 @@ export function createContextContinuationService(
       paths: resolveContextPaths({
         rootDir,
         contextDir: effective.contextDir,
-        archiveRootDir: overrides?.archiveRootDir ?? cfg.archiveRootDir,
+        archiveRootDir: effective.archiveRootDir,
       }),
     }
   }

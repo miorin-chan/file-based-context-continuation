@@ -264,6 +264,22 @@ export function resolveContextPaths(options: {
     archiveBaseAbs = resolve(dirname(contextDirAbs), DEFAULT_ARCHIVE_DIR, basename(contextDirAbs))
   }
 
+  const canonicalArchiveBaseAbs = canonicalizeNearest(archiveBaseAbs)
+  const archiveBaseRef = displayPath({ rootDir, canonicalRootDir }, archiveBaseAbs)
+  if (
+    (insideRoot || options.archiveRootDir !== undefined)
+    && (
+      canonicalArchiveBaseAbs === canonicalContextDirAbs
+      || isInsidePath(canonicalContextDirAbs, canonicalArchiveBaseAbs)
+      || isInsidePath(canonicalArchiveBaseAbs, canonicalContextDirAbs)
+    )
+  ) {
+    throw new ContextContinuationError(
+      'invalid-input',
+      `Archive directory "${archiveBaseRef}" cannot overlap context directory "${contextRef}".`,
+    )
+  }
+
   return {
     rootDir,
     canonicalRootDir,
@@ -273,8 +289,8 @@ export function resolveContextPaths(options: {
     insideRoot,
     contextRef,
     archiveBaseAbs,
-    canonicalArchiveBaseAbs: canonicalizeNearest(archiveBaseAbs),
-    archiveBaseRef: displayPath({ rootDir, canonicalRootDir }, archiveBaseAbs),
+    canonicalArchiveBaseAbs,
+    archiveBaseRef,
   }
 }
 

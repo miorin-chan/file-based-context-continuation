@@ -55,8 +55,10 @@ Archive flags: `--drop-scratch`, `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
 Workspace config: `<rootDir>/.dsh/context-continuation.json` accepts relative `contextDir`,
-`placeholderByDefault`, `requireTemplate`, and `opening` (never `prompt` or absolute paths),
+`archiveRootDir` (must not overlap `contextDir`), `placeholderByDefault`,
+`requireTemplate`, and `opening` (never `prompt` or absolute paths),
 with precedence **explicit call/CLI flags > workspace file > global config > defaults**.
+Global `ContextContinuationConfig` / `DEFAULT_CONFIG` holds `placeholderByDefault`, `prompt`, and `opening` only.
 Custom prompt templates support `{{dir}}` and `{{lifecycle}}`; when `placeholderByDefault` is enabled
 and a non-empty custom template mentions neither `{{lifecycle}}` nor `.deadbeef`,
 the placeholder rules are appended automatically.

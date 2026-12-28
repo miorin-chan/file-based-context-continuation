@@ -321,22 +321,30 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     // Rejects invalid writes without modifying file.
     assertError(() => writeWorkspaceContextConfig(root, { prompt: { mode: 'disabled' } } as never), 'invalid-input')
     assertError(() => writeWorkspaceContextConfig(root, { contextDir: '/abs/path' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { archiveRootDir: '/abs/archive' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'notes', archiveRootDir: 'notes/old' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'archive' }), 'invalid-input')
+    assertError(() => resolveContextPaths({ rootDir: root, contextDir: 'notes', archiveRootDir: 'notes/old' }), 'invalid-input')
+    assertError(() => resolveContextPaths({ rootDir: root, contextDir: 'archive' }), 'invalid-input')
 
     // Valid write creates canonical JSON, updates cache, and layers over global defaults.
     const written = writeWorkspaceContextConfig(root, {
       contextDir: './records/',
+      archiveRootDir: './history/',
       placeholderByDefault: true,
       requireTemplate: true,
       opening: { mode: 'custom', template: 'Continue from {{dir}}/' },
     })
     assert.deepEqual(written, {
       contextDir: 'records',
+      archiveRootDir: 'history',
       placeholderByDefault: true,
       requireTemplate: true,
       opening: { mode: 'custom', template: 'Continue from {{dir}}/' },
     })
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8')) as object), [
       'contextDir',
+      'archiveRootDir',
       'placeholderByDefault',
       'requireTemplate',
       'opening',
@@ -345,6 +353,7 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     const svc = createContextContinuationService({
       rootDir: root,
       contextDir: 'global-dir',
+      archiveRootDir: 'global-archive',
       placeholderByDefault: false,
       prompt: { mode: 'custom', template: 'Global prompt for {{dir}}' },
       opening: { mode: 'disabled' },
@@ -358,23 +367,39 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-25' }), 'missing-template')
     const explicit = await svc.executeRecords(
       { action: 'create', slug: 'ok', date: '2026-12-25', requireTemplate: false, placeholder: false },
-      { contextDir: 'override-dir' },
+      { contextDir: 'override-dir', archiveRootDir: 'override-arc' },
     )
     assert.ok(explicit.action === 'create' && explicit.contextDir === 'override-dir' && explicit.placeholderPath === undefined)
+    const archivedExplicit = await svc.executeRecords(
+      { action: 'archive', task: 'ok' },
+      { contextDir: 'override-dir', archiveRootDir: 'override-arc' },
+    )
+    assert.ok(archivedExplicit.action === 'archive' && archivedExplicit.destination === 'override-arc/override-dir/2026/2026-12-25-ok')
+
+    // Workspace archiveRootDir governs list, archive, and archived-task handoff.
+    const wsCreated = await svc.executeRecords({ action: 'create', slug: 'ws-arc', date: '2026-12-25', requireTemplate: false, placeholder: false })
+    assert.ok(wsCreated.action === 'create')
+    const wsArchived = await svc.executeRecords({ action: 'archive', task: 'ws-arc' })
+    assert.ok(wsArchived.action === 'archive' && wsArchived.destination === 'history/records/2026/2026-12-25-ws-arc')
+    const wsList = await svc.executeRecords({ action: 'list', scope: 'archived' })
+    assert.ok(wsList.action === 'list' && wsList.archiveDir === 'history/records' && wsList.records.length === 1)
+    const wsHandoff = svc.prepareHandoff({ source: { kind: 'task', task: 'ws-arc' } })
+    assert.equal(wsHandoff.targets[0]?.path, `${join(root, 'history', 'records', '2026', '2026-12-25-ws-arc')}/`)
 
     const effective = resolveEffectiveContextConfig({
       rootDir: root,
-      global: { contextDir: 'global-dir', placeholderByDefault: false },
-      overrides: { contextDir: 'cli-dir' },
+      global: { contextDir: 'global-dir', archiveRootDir: 'global-archive', placeholderByDefault: false },
+      overrides: { contextDir: 'cli-dir', archiveRootDir: 'cli-arc' },
     })
     assert.equal(effective.contextDir, 'cli-dir')
+    assert.equal(effective.archiveRootDir, 'cli-arc')
     assert.equal(effective.placeholderByDefault, true)
     assert.equal(effective.requireTemplate, true)
     assert.deepEqual(effective.opening, { mode: 'custom', template: 'Continue from {{dir}}/' })
 
-    // External hand-edit containing disallowed fields is invalidated and ignored safely.
-    writeFileSync(file, JSON.stringify({ contextDir: '/escape', placeholderByDefault: false, prompt: { mode: 'disabled' } }), 'utf8')
-    assert.deepEqual(readWorkspaceContextConfig(root), { placeholderByDefault: false })
+    // External hand-edit containing disallowed or overlapping fields degrades safely.
+    writeFileSync(file, JSON.stringify({ contextDir: 'notes', archiveRootDir: 'notes/old', placeholderByDefault: false, prompt: { mode: 'disabled' } }), 'utf8')
+    assert.deepEqual(readWorkspaceContextConfig(root), { contextDir: 'notes', placeholderByDefault: false })
 
     // Clearing all overrides removes the file cleanly.
     assert.deepEqual(writeWorkspaceContextConfig(root, {}), {})

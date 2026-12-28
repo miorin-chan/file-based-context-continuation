@@ -208,7 +208,12 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const opening = parsed.value.opening ?? options.defaultOverrides?.opening
       const result = service.prepareHandoff(
         { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
-        contextDir !== undefined ? { contextDir } : undefined,
+        {
+          ...(contextDir !== undefined ? { contextDir } : {}),
+          ...(options.defaultOverrides?.archiveRootDir !== undefined
+            ? { archiveRootDir: options.defaultOverrides.archiveRootDir }
+            : {}),
+        },
       )
       return {
         description: 'Context path mentions and opening prompt for a fresh session',

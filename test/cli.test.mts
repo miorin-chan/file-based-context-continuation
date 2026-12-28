@@ -106,6 +106,7 @@ test('runCli applies .dsh/context-continuation.json defaults and lets explicit f
     mkdirSync(join(root, '.dsh'), { recursive: true })
     writeFileSync(join(root, '.dsh', 'context-continuation.json'), JSON.stringify({
       contextDir: 'ws-notes',
+      archiveRootDir: 'ws-history',
       placeholderByDefault: true,
       requireTemplate: true,
       opening: { mode: 'custom', template: 'Resume {{dir}}/' },
@@ -130,7 +131,10 @@ test('runCli applies .dsh/context-continuation.json defaults and lets explicit f
     const handoffWs = await invoke(['handoff', '--task', 'ws-item', '--json'], root)
     assert.equal((JSON.parse(handoffWs.out) as { openingText: string }).openingText, 'Resume ws-notes/')
 
-    // Explicit flags override workspace config while unspecified requireTemplate remains inherited.
+    const wsList = await invoke(['list', '--json'], root)
+    assert.equal((JSON.parse(wsList.out) as { archiveDir: string }).archiveDir, 'ws-history/ws-notes')
+
+    // Explicit flags override workspace config (including --archive-dir) while unspecified requireTemplate remains inherited.
     const overrideBlocked = await invoke(['create', 'flag-win', '--dir', 'alt', '--no-placeholder', '--date', '2026-12-25', '--json'], root)
     assert.ok(overrideBlocked.code === 1 && overrideBlocked.err.includes('Task template is missing'))
     mkdirSync(join(root, 'alt', '_template'), { recursive: true })
@@ -140,6 +144,9 @@ test('runCli applies .dsh/context-continuation.json defaults and lets explicit f
     const overrideJson = JSON.parse(override.out) as { contextDir: string; placeholderPath?: string }
     assert.equal(overrideJson.contextDir, 'alt')
     assert.equal(overrideJson.placeholderPath, undefined)
+    const arcOverride = await invoke(['archive', 'flag-win', '--dir', 'alt', '--archive-dir', 'cli-arc', '--json'], root)
+    assert.equal(arcOverride.code, 0)
+    assert.equal((JSON.parse(arcOverride.out) as { destination: string }).destination, 'cli-arc/alt/2026/2026-12-25-flag-win')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

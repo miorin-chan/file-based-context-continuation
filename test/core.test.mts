@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ContextContinuationError,
+  DEFAULT_ARCHIVE_DIR,
+  DEFAULT_CONFIG,
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
   composeHandoffPayload,
@@ -13,8 +15,8 @@ import {
   extractRecordReadmeMeta,
   formatContextMention,
   formatLocalDate,
-  hasUserOverride,
   httpStatusForContextErrorCode,
+  isArchiveInsideContextDir,
   isPlainObject,
   matchContextTargets,
   normalizeContextDir,
@@ -97,8 +99,12 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(defaultOpeningForLocale('zh-CN'), DEFAULT_OPENINGS.zh)
   assert.equal(defaultOpeningForLocale('fr_FR'), DEFAULT_OPENINGS.fr)
   assert.equal(defaultOpeningForLocale('unknown-xx'), DEFAULT_OPENINGS.en)
-  assert.equal(hasUserOverride(undefined, 'contextDir'), false)
-  assert.equal(hasUserOverride({ contextDir: 'notes' }, 'contextDir'), true)
+  assert.deepEqual(DEFAULT_CONFIG, {
+    placeholderByDefault: false,
+    prompt: { mode: 'builtin' },
+    opening: { mode: 'builtin' },
+  })
+  assert.equal(DEFAULT_ARCHIVE_DIR, 'archive')
   assert.deepEqual(templateConfigFromOptionalString(undefined), { mode: 'builtin' })
   assert.deepEqual(templateConfigFromOptionalString('  '), { mode: 'disabled' })
   assert.deepEqual(templateConfigFromOptionalString('Hi {{dir}}'), { mode: 'custom', template: 'Hi {{dir}}' })
@@ -313,9 +319,26 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     assert.deepEqual(validateWorkspaceContextDir(input), { ok: false, reason }, input)
   }
 
+  for (const [ctxDir, arcDir] of [
+    ['tasks', 'tasks'],
+    ['docs', 'docs/old'],
+    ['archive', DEFAULT_ARCHIVE_DIR],
+    ['archive/archive', DEFAULT_ARCHIVE_DIR],
+  ] as const) {
+    assert.equal(isArchiveInsideContextDir(ctxDir, arcDir), true, `${ctxDir} vs ${arcDir}`)
+  }
+  for (const [ctxDir, arcDir] of [
+    ['docs/tasks', 'docs/archive'],
+    ['archive/tasks', DEFAULT_ARCHIVE_DIR],
+    ['archive', 'old'],
+  ] as const) {
+    assert.equal(isArchiveInsideContextDir(ctxDir, arcDir), false, `${ctxDir} vs ${arcDir}`)
+  }
+
   assert.deepEqual(parseWorkspaceContextConfig('bad'), {})
   assert.deepEqual(parseWorkspaceContextConfig({
     contextDir: '/abs/evil',
+    archiveRootDir: '/abs/arc',
     placeholderByDefault: true,
     requireTemplate: 'yes',
     prompt: { mode: 'custom', template: 'injected' },
@@ -325,23 +348,42 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     placeholderByDefault: true,
     opening: { mode: 'custom', template: 'Read {{dir}}' },
   })
+  assert.deepEqual(parseWorkspaceContextConfig({ contextDir: 'docs', archiveRootDir: 'docs/old' }), {
+    contextDir: 'docs',
+  })
+  assert.deepEqual(parseWorkspaceContextConfig({ contextDir: 'archive' }), {})
+  assert.deepEqual(parseWorkspaceContextConfig({ contextDir: 'archive', archiveRootDir: 'old' }), {
+    contextDir: 'archive',
+    archiveRootDir: 'old',
+  })
   assert.equal(isEmptyWorkspaceContextConfig({}), true)
+  assert.equal(isEmptyWorkspaceContextConfig({ archiveRootDir: 'old' }), false)
   assert.equal(isEmptyWorkspaceContextConfig({ requireTemplate: false }), false)
 
   assert.equal(parseWorkspaceContextPatch({ prompt: { mode: 'disabled' } }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ contextDir: '/abs' }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ archiveRootDir: '/abs' }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ archiveRootDir: '../escape' }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ archiveRootDir: 123 }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ opening: { mode: 'custom', template: '   ' } }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ placeholderByDefault: 'true' }).ok, false)
   const validPatch = parseWorkspaceContextPatch({
     opening: { mode: 'disabled' },
     requireTemplate: true,
+    archiveRootDir: './history/',
     contextDir: './records/',
   })
   assert.ok(validPatch.ok)
   const merged = applyWorkspaceContextPatch({ placeholderByDefault: true }, validPatch.value)
-  assert.deepEqual(Object.keys(merged), ['contextDir', 'placeholderByDefault', 'requireTemplate', 'opening'])
+  assert.deepEqual(Object.keys(merged), ['contextDir', 'archiveRootDir', 'placeholderByDefault', 'requireTemplate', 'opening'])
+  // Preserves colliding paths so writeWorkspaceContextConfig can reject them strictly.
+  assert.deepEqual(applyWorkspaceContextPatch({ contextDir: 'docs' }, { archiveRootDir: 'docs/old' }), {
+    contextDir: 'docs',
+    archiveRootDir: 'docs/old',
+  })
   assert.deepEqual(applyWorkspaceContextPatch(merged, {
     contextDir: null,
+    archiveRootDir: null,
     placeholderByDefault: null,
     requireTemplate: null,
     opening: null,

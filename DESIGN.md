@@ -41,13 +41,18 @@
   外部绝对目录归档至 `<parent>/archive/<basename>/`（若直挂磁盘根目录则落入 `<contextDir>/_archive/`）。
   路径包含判定兼容 macOS `/var` ↔ `/private/var` 等符号链接前缀，同时保留用户书写拼写用于展示。
 - **工作区级配置文件（`.dsh/context-continuation.json`）与四层优先级**：
-  `./core` 定义纯校验与归并函数（`validateWorkspaceContextDir`、`parseWorkspaceContextConfig`、
-  `parseWorkspaceContextPatch`、`applyWorkspaceContextPatch`、`isEmptyWorkspaceContextConfig`），
-  `./node` 提供带 `mtime`/`size` 缓存与原子写入（清空全部覆盖时自动删除文件）的 `readWorkspaceContextConfig`
-  / `writeWorkspaceContextConfig` / `resolveEffectiveContextConfig`。
-  允许覆盖的字段仅限工作区相对 `contextDir`（拒绝绝对路径、盘符、UNC 与 `..`）、`placeholderByDefault`、
-  `requireTemplate` 与 `opening`；自定义系统提示词 `prompt` 禁止出现在工作区文件中，以免仓库内容注入任意系统提示词。
-  读取时对缺失、损坏或非法字段静默回退 `{}`，写入时严格拒绝未知键。
+  `./core` 定义纯校验与归并函数（`DEFAULT_ARCHIVE_DIR`、`validateWorkspaceContextDir`、`isArchiveInsideContextDir`、
+  `parseWorkspaceContextConfig`、`parseWorkspaceContextPatch`、`applyWorkspaceContextPatch`、
+  `isEmptyWorkspaceContextConfig`），`./node` 提供带 `mtime`/`size` 缓存与原子写入（清空全部覆盖时自动删除
+  文件）的 `readWorkspaceContextConfig` / `writeWorkspaceContextConfig` / `resolveEffectiveContextConfig`。
+  允许覆盖的字段仅限工作区相对 `contextDir`、`archiveRootDir`（均拒绝绝对路径、
+  盘符、UNC 与 `..`）、`placeholderByDefault`、`requireTemplate` 与 `opening`；
+  全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 不再包含 `contextDir`，
+  仅保留 `placeholderByDefault`、`prompt` 与 `opening`。
+  活跃目录与归档目录禁止重叠（`<archiveRootDir>/<contextDir>` 不得等于或落入 `<contextDir>`，
+  `resolveContextPaths` 对工作区内路径及显式 `archiveRootDir` 同样校验双向不重叠）；
+  自定义系统提示词 `prompt` 禁止出现在工作区文件中，以免仓库内容注入任意系统提示词。
+  读取时对缺失、损坏、非法或重叠字段静默回退，写入时严格拒绝未知键与重叠路径。
   所有 Node 前端（`ContextContinuationService`、`fbcc` CLI、stdio MCP 与 DSH 插件）统一按
   **显式调用参数 / CLI 标志 > `<rootDir>/.dsh/context-continuation.json` > 全局配置 > 内置默认** 解析。
 - **严格目录边界、磁盘核验与只传路径**：

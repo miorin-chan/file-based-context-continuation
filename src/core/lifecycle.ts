@@ -6,6 +6,7 @@
  * Pure module with zero Node, DOM, or framework imports.
  */
 
+import { DEFAULT_ARCHIVE_DIR } from './config.js'
 import { ContextContinuationError } from './errors.js'
 
 /** Empty marker file flagging an unestablished placeholder record directory. */
@@ -14,8 +15,7 @@ export const PLACEHOLDER_MARKER = '.deadbeef'
 /** Subdirectory inside an archive bucket holding unestablished placeholders. */
 export const DEADBEEF_ARCHIVE_DIR = 'deadbeef'
 
-/** Default workspace-relative archive root. */
-export const DEFAULT_ARCHIVE_DIR = 'archive'
+export { DEFAULT_ARCHIVE_DIR }
 
 /** Fallback archive directory placed inside a root-child external context dir. */
 export const EXTERNAL_ROOT_ARCHIVE_DIR = '_archive'

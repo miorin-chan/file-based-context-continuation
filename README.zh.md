@@ -50,8 +50,10 @@ fbcc mcp --dir tasks --locale zh
 归档参数：`--drop-scratch`、`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
 工作区配置文件：`<rootDir>/.dsh/context-continuation.json` 支持相对 `contextDir`、
-`placeholderByDefault`、`requireTemplate` 与 `opening`（禁止 `prompt` 与绝对路径），
+`archiveRootDir`（不得与 `contextDir` 重叠）、`placeholderByDefault`、
+`requireTemplate` 与 `opening`（禁止 `prompt` 与绝对路径），
 优先级为 **显式参数 / CLI 标志 > 工作区文件 > 全局配置 > 默认值**。
+全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 仅包含 `placeholderByDefault`、`prompt` 与 `opening`。
 自定义提示词模板支持 `{{dir}}` 与 `{{lifecycle}}`；
 开启 `placeholderByDefault` 且非空自定义模板未出现 `{{lifecycle}}` 或 `.deadbeef` 时会自动追加占位状态机规则。
 
