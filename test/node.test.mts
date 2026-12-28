@@ -545,3 +545,59 @@ test('archive with dropScratch removes and reports files present at deletion tim
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('extractLinks and prepareHandoff preserve trailing spaces in POSIX filenames and do not trim into siblings', async () => {
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks' })
+    const created = await svc.executeRecords({ action: 'create', date: '2026-12-26', slug: 'trailing-space', placeholder: false })
+    assert.ok(created.action === 'create')
+    const recDir = join(root, created.taskDir)
+    writeFileSync(join(recDir, 'note'), 'without trailing space\n', 'utf8')
+    mkdirSync(join(recDir, 'sub'), { recursive: true })
+
+    const missingTrailing = svc.extractLinks({ markdown: `[note](${created.taskDir}/note%20)` })
+    assert.deepEqual(missingTrailing.targets, [{
+      kind: 'file',
+      path: `${recDir}/note `,
+      subpath: `${created.name}/note `,
+      label: 'note ',
+      mention: `@"${recDir}/note "`,
+    }])
+    assert.deepEqual(
+      svc.prepareHandoff({ source: { kind: 'paths', paths: [join(recDir, 'note ')] } }).targets,
+      missingTrailing.targets,
+    )
+
+    // A filename consisting of a space under a directory must not be trimmed into a trailing-slash directory match.
+    assert.deepEqual(
+      svc.prepareHandoff({ source: { kind: 'paths', paths: [join(recDir, 'sub', ' ')] } }).targets,
+      [{
+        kind: 'file',
+        path: `${recDir}/sub/ `,
+        subpath: `${created.name}/sub/ `,
+        label: ' ',
+        mention: `@"${recDir}/sub/ "`,
+      }],
+    )
+
+    let supportsTrailingSpace = false
+    const spacedPath = join(recDir, 'spaced ')
+    try {
+      writeFileSync(spacedPath, 'with trailing space\n', 'utf8')
+      supportsTrailingSpace = existsSync(spacedPath)
+    } catch {
+      supportsTrailingSpace = false
+    }
+    if (supportsTrailingSpace) {
+      const expected = [{
+        kind: 'file' as const,
+        path: `${recDir}/spaced `,
+        subpath: `${created.name}/spaced `,
+        label: 'spaced ',
+        mention: `@"${recDir}/spaced "`,
+      }]
+      assert.deepEqual(svc.extractLinks({ markdown: `[spaced](${created.taskDir}/spaced%20)` }).targets, expected)
+      assert.deepEqual(svc.prepareHandoff({ source: { kind: 'paths', paths: [spacedPath] } }).targets, expected)
+    }
+  }, 'fbcc-space-')
+})

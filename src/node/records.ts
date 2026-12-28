@@ -1220,9 +1220,8 @@ function verifyContextTargetPath(
   rawInput: string,
   explicitDir: boolean,
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly code: 'invalid-input' | 'outside-context' | 'not-a-directory'; readonly message: string } {
-  const trimmed = rawInput.trim()
-  if (trimmed === '') return { ok: false, code: 'invalid-input', message: 'Context path cannot be empty.' }
-  const candidate = isAbsoluteAny(trimmed) ? resolve(trimmed) : resolve(paths.rootDir, trimmed)
+  if (rawInput.trim() === '') return { ok: false, code: 'invalid-input', message: 'Context path cannot be empty.' }
+  const candidate = isAbsoluteAny(rawInput) ? resolve(rawInput) : resolve(paths.rootDir, rawInput)
   const canonicalCandidate = canonicalizeNearest(candidate)
   if (!isInsidePath(paths.canonicalContextDirAbs, canonicalCandidate)) {
     return { ok: false, code: 'outside-context', message: `Path is outside context directory (${paths.contextRef}/): ${rawInput}` }
@@ -1237,8 +1236,7 @@ function verifyContextTargetPath(
 }
 
 function normalizeNodeTargetForMatch(paths: ResolvedContextPaths, rawInput: string): string {
-  const trimmed = rawInput.trim()
-  const checked = verifyContextTargetPath(paths, rawInput, trimmed.endsWith('/') || trimmed.endsWith('\\'))
+  const checked = verifyContextTargetPath(paths, rawInput, rawInput.endsWith('/') || rawInput.endsWith('\\'))
   if (!checked.ok) throw new ContextContinuationError(checked.code, checked.message)
   return checked.path
 }

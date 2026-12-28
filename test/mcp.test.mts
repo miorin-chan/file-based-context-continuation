@@ -148,3 +148,42 @@ test('spawned `fbcc mcp` honors .dsh/context-continuation.json unless overridden
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('MCP server frames malformed Content-Length headers with Content-Length and preserves response ordering', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-cl-err-'))
+  try {
+    const runRaw = async (payload: string): Promise<Record<string, unknown>[]> => {
+      const input = new PassThrough()
+      const output = new PassThrough()
+      let received = ''
+      output.setEncoding('utf8')
+      output.on('data', chunk => { received += chunk })
+      const done = attachMcpStreams(input, output, { rootDir: root, contextDir: 'tasks' })
+      input.write(payload)
+      input.end()
+      await done
+      return decodeContentLengthFrames(received)
+    }
+
+    const firstFrames = await runRaw(
+      `Content-Length: abc\r\n\r\n${encodeContentLength({ jsonrpc: '2.0', id: 1, method: 'ping' })}`,
+    )
+    assert.equal(firstFrames.length, 2)
+    assert.equal(firstFrames[0]!.id, null)
+    assert.deepEqual(firstFrames[0]!.error, { code: -32700, message: 'Invalid Content-Length header.' })
+    assert.equal(firstFrames[1]!.id, 1)
+    assert.deepEqual(firstFrames[1]!.result, {})
+
+    const orderedFrames = await runRaw(
+      `${encodeContentLength({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list' } } })}`
+      + `Content-Length: abc\r\n\r\n`
+      + `${encodeContentLength({ jsonrpc: '2.0', id: 11, method: 'ping' })}`,
+    )
+    assert.deepEqual(orderedFrames.map(frame => frame.id), [10, null, 11])
+    assert.ok('result' in orderedFrames[0]!)
+    assert.deepEqual(orderedFrames[1]!.error, { code: -32700, message: 'Invalid Content-Length header.' })
+    assert.deepEqual(orderedFrames[2]!.result, {})
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

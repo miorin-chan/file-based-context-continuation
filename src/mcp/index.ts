@@ -322,11 +322,9 @@ export function attachMcpStreams(
 ): Promise<void> {
   const server = createMcpServer(options)
   let buffer = Buffer.alloc(0)
-  let lastFraming: FramingMode = 'newline'
   let pending = Promise.resolve()
 
   const dispatchText = async (rawText: string, mode: FramingMode): Promise<void> => {
-    lastFraming = mode
     let parsed: unknown
     try {
       parsed = JSON.parse(rawText)
@@ -365,11 +363,13 @@ export function attachMcpStreams(
         const match = /^content-length:\s*(\d+)\s*$/im.exec(header)
         if (match === null) {
           buffer = buffer.subarray(sepIdx + 4)
-          writeFrame(output, {
-            jsonrpc: '2.0',
-            id: null,
-            error: { code: -32700, message: 'Invalid Content-Length header.' },
-          }, lastFraming)
+          pending = pending.then(() => {
+            writeFrame(output, {
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32700, message: 'Invalid Content-Length header.' },
+            }, 'content-length')
+          }).catch(() => undefined)
           continue
         }
         const length = Number(match[1])
