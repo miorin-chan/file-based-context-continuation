@@ -31,8 +31,8 @@
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
 | `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
-| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），仅向模型暴露 1 个统一工具 `context_records`（开启 `allowPathOverrides` 以支持 `contextDir` / `archiveRootDir` 覆盖；`content[0].text` 输出 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
-| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`（`--archived` / `--all`）、`archive`、`audit`、`mcp`。 |
+| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），仅向模型暴露 1 个统一工具 `context_records`（`list` / `create` / `establish` / `archive` / `restore` / `audit`，开启 `allowPathOverrides` 以支持 `contextDir` / `archiveRootDir` 覆盖；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
+| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`（`--archived` / `--all` / `--include-deadbeef`）、`archive`（`--drop-scratch` / `--establish` / `--force-placeholder`）、`restore`（`--establish` / `--dry-run`）、`audit`、`mcp`。 |
 
 ### 核心不变量
 
@@ -69,11 +69,21 @@
   回复链接提取仍严格限定于活跃 `contextDir`。
   所有领域错误统一抛出带稳定 `ContextErrorCode` 的 `ContextContinuationError`（`httpStatusForContextErrorCode`
   给出 HTTP 状态码映射），工具解析器按 `action` 精确校验参数键并拒绝跨动作无关参数，
-  默认拒绝 `templatePath`（仅 CLI `--template` 开启 `allowTemplatePath: true`）以及 `contextDir` /
-  `archiveRootDir`（仅 MCP 工具入口开启 `allowPathOverrides: true` 且校验字符串类型）。
-  `list` 输出同时携带 `archiveDir`、记录 `state`（`active` / `archived`）、完整 `taskDir` 与有效持久文件清单（`files`，
-  排除 `scratch/`，文本摘要默认展示前 3 个文件名），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
-归档列表始终排除 `deadbeef/`）。
+  默认拒绝 `templatePath`（仅 CLI `--template` 开启 `allowTemplatePath: true`）、
+  `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
+  不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`
+  （仅 MCP 工具入口开启 `allowPathOverrides: true` 且校验字符串类型）。
+  `list` 输出同时携带 `archiveDir`、记录 `state`（`active` / `archived`）、
+  归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、有效持久文件清单（`files`，
+  排除 `scratch/`）以及活跃 `.deadbeef` 是否已展开的
+  `placeholderEstablished` 标记（未展开时省略），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
+缺省排除 `deadbeef/`）。面向模型的文本输出保持精简：`create` 不附加教学性 `nextStep` / `Next:` 提示，
+`list` 在 `scope: 'active'` 时省略重复目录前缀且仅在存在 `README.md` 之外的持久文件时展示 `(files: ...)`，
+`archive` 与 `restore` 仅在检出旧路径外部引用时附加警告行。
+`archive` 支持 `establish: true`（`--establish`，与 `forcePlaceholder` 互斥）一步完成移除 `.deadbeef`、
+晋升状态并正式归档至 `<year>/`；对称动作 `restore` 从 `<archiveBase>/<year>/`（优先）或 `deadbeef/` 将
+记录原子迁回活跃 `contextDir/`（默认保留 `.deadbeef`，传 `establish: true` 可一步晋升），
+拦截符号链接、缺失 `README.md`、同名活跃目录与跨日期同 `slug` 活跃记录冲突，并异步扫描指向旧归档路径的外部引用。
 `create` 在活跃 `contextDir` 下拦截跨日期同 `slug` 重复记录（已归档的同 `slug` 记录仍允许在新日期重建）。
 所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
 `archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
@@ -86,7 +96,8 @@
   次 `--placeholder`）时默认写入 `.deadbeef` 并切换到包含 `list` → 保留占位 → `establish` / `archive` 状
   态机的内置规则（自定义非空提示词也可用 `{{lifecycle}}` 定位，未包含时自动追加；
   `prompt`/`opening` 通过 `{ mode: 'builtin' | 'disabled' | 'custom', template? }` 明确区分三态，不再靠字符串比对）；
-`create` / `archive` 输出与报错均附带下一步指引，`establish` 与 `archive` 使用 `lstatSync` 拒绝符号链接记录目录。
+`create` / `archive` / `restore` 报错均给出可操作提示，`establish`、
+`archive` 与 `restore` 使用 `lstatSync` 拒绝符号链接记录目录。
 - **通用外部引用扫描与单一异步服务入口**：
   `service.executeRecords` 统一返回 `Promise`（MCP `handleMessage` 同步升级为异步，
   并在流队列中对异常做隔离恢复以防止单帧故障卡死后续请求），不再维护同步/异步双轨扫描代码。

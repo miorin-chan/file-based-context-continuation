@@ -116,7 +116,7 @@ function toolSuccess(payload: ContextExecutionResult) {
 const TOOL_DEFINITIONS = [
   {
     name: 'context_records',
-    description: 'Manage dated working-record directories in the configured context folder (list, create, establish, archive, or audit).',
+    description: 'Manage dated working-record directories in the configured context folder (list, create, establish, archive, restore, or audit).',
     inputSchema: {
       ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
       properties: {

@@ -41,6 +41,7 @@ fbcc handoff --task auth-flow --dir tasks --locale en
 fbcc handoff --path tasks/2026-12-24-auth-flow --dir tasks --locale en --json
 fbcc audit --dir tasks
 fbcc archive 2026-12-24-auth-flow --dir tasks --drop-scratch
+fbcc restore 2026-12-24-auth-flow --dir tasks
 fbcc mcp --dir tasks --locale en
 ```
 
@@ -50,8 +51,10 @@ Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
 `--task <task>`, `--path <path>...`, `--stdin`.
 Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 `--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
-List flags: `--archived`, `--all` (formal year buckets only; `deadbeef/` is excluded).
-Archive flags: `--drop-scratch`, `--force-placeholder`.
+List flags: `--archived`, `--all`, `--include-deadbeef` (`deadbeef/` is excluded
+unless requested with `--archived` or `--all`).
+Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `archive`
+or `restore`), `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
 Workspace config: `<rootDir>/.dsh/context-continuation.json` accepts relative `contextDir`,
@@ -78,7 +81,7 @@ the placeholder rules are appended automatically.
 
 Capabilities:
 
-- **Tools**: `context_records` (`list`, `create`, `establish`, `archive`, `audit`).
+- **Tools**: `context_records` (`list`, `create`, `establish`, `archive`, `restore`, `audit`).
 - **Prompts**: `context-continuation-instructions` (optional `contextDir`,
   `promptTemplate`) and `continue-from-context` (path-only `@path` / `@folder/` mentions from `task`, `markdown`,
   or newline-separated `paths`).

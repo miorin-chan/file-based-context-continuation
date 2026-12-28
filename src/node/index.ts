@@ -31,6 +31,7 @@ export {
   type PlaceholderAssessment,
   type PlaceholderEntry,
   type ResolvedContextPaths,
+  type RestoreTaskResult,
   type TaskRecordSummary,
 } from './records.js'
 

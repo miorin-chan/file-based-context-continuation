@@ -32,26 +32,28 @@ import {
   listRecords,
   resolveContextPaths,
   resolveHandoff,
+  restoreRecord,
   type ArchiveTaskResult,
   type AuditReport,
   type CreateTaskResult,
   type EstablishTaskResult,
   type HandoffSource,
   type ListRecordsScope,
+  type RestoreTaskResult,
   type TaskRecordSummary,
 } from './records.js'
 export { LIST_RECORDS_SCOPES, type ListRecordsScope }
 import { readWorkspaceContextConfig } from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
-export const CONTEXT_RECORDS_ACTIONS = ['list', 'create', 'establish', 'archive', 'audit'] as const
+export const CONTEXT_RECORDS_ACTIONS = ['list', 'create', 'establish', 'archive', 'restore', 'audit'] as const
 
 /** One lifecycle action identifier for `context_records`. */
 export type ContextRecordsAction = (typeof CONTEXT_RECORDS_ACTIONS)[number]
 
 /** Validated input union for `context_records`. */
 export type ParsedContextRecordsArgs =
-  | { readonly action: 'list'; readonly scope?: ListRecordsScope }
+  | { readonly action: 'list'; readonly scope?: ListRecordsScope; readonly includeDeadbeef?: boolean }
   | { readonly action: 'audit' }
   | {
     readonly action: 'create'
@@ -68,7 +70,14 @@ export type ParsedContextRecordsArgs =
     readonly action: 'archive'
     readonly task: string
     readonly dropScratch?: boolean
+    readonly establish?: boolean
     readonly forcePlaceholder?: boolean
+    readonly dryRun?: boolean
+  }
+  | {
+    readonly action: 'restore'
+    readonly task: string
+    readonly establish?: boolean
     readonly dryRun?: boolean
   }
 
@@ -105,9 +114,10 @@ export type ContextRecordsExecutionResult =
     readonly scope: ListRecordsScope
     readonly records: readonly TaskRecordSummary[]
   }
-  | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string; readonly nextStep?: string } & CreateTaskResult)
+  | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string } & CreateTaskResult)
   | ({ readonly ok: true; readonly action: 'establish'; readonly contextDir: string } & EstablishTaskResult)
   | ({ readonly ok: true; readonly action: 'archive'; readonly contextDir: string } & ArchiveTaskResult)
+  | ({ readonly ok: true; readonly action: 'restore'; readonly contextDir: string } & RestoreTaskResult)
   | ({ readonly ok: true; readonly action: 'audit'; readonly contextDir: string } & AuditReport)
 
 /** Structured result returned by `extractLinks`. */
@@ -216,22 +226,23 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
     action: {
       type: 'string',
       enum: CONTEXT_RECORDS_ACTIONS,
-      description: 'Lifecycle action: list active/archived records, create a dated record, establish a confirmed .deadbeef placeholder, archive a completed or unestablished record, or audit duplicates/scratch/placeholders.',
+      description: 'Lifecycle action: list, create, establish, archive, restore, or audit records.',
     },
     scope: {
       type: 'string',
       enum: LIST_RECORDS_SCOPES,
-      description: 'Record listing scope for list: active (default), archived (formal year buckets, excluding deadbeef/), or all.',
+      description: 'List scope: active (default), archived, or all.',
     },
-    slug: { type: 'string', description: 'ASCII kebab-case slug without a YYYY-MM-DD prefix. Required for create.' },
-    title: { type: 'string', description: 'Optional display title for create.' },
-    date: { type: 'string', description: 'Optional YYYY-MM-DD calendar date for create (defaults to local today).' },
-    placeholder: { type: 'boolean', description: 'Write an empty .deadbeef placeholder marker on create. When omitted, follows placeholderByDefault.' },
-    requireTemplate: { type: 'boolean', description: 'Fail instead of falling back to the built-in template when _template/README.md is missing.' },
-    task: { type: 'string', description: 'Dated record name, active slug, or path under the context folder. Required for establish and archive.' },
-    dropScratch: { type: 'boolean', description: 'Allow archive to remove non-empty scratch/ contents.' },
-    forcePlaceholder: { type: 'boolean', description: 'Allow archive to route a heavy .deadbeef directory into deadbeef/.' },
-    dryRun: { type: 'boolean', description: 'Preview create, establish, or archive without modifying disk.' },
+    slug: { type: 'string', description: 'ASCII kebab-case slug without YYYY-MM-DD prefix (for create).' },
+    title: { type: 'string', description: 'Optional display title (for create).' },
+    date: { type: 'string', description: 'Optional YYYY-MM-DD date (defaults to local today).' },
+    placeholder: { type: 'boolean', description: 'Write .deadbeef placeholder on create; defaults to placeholderByDefault.' },
+    requireTemplate: { type: 'boolean', description: 'Fail when _template/README.md is missing.' },
+    task: { type: 'string', description: 'Record name, slug, or path (for establish, archive, and restore).' },
+    dropScratch: { type: 'boolean', description: 'Allow archive to delete non-empty scratch/.' },
+    establish: { type: 'boolean', description: 'Promote a .deadbeef placeholder when archiving or restoring.' },
+    forcePlaceholder: { type: 'boolean', description: 'Allow archive to route a substantive .deadbeef record into deadbeef/.' },
+    dryRun: { type: 'boolean', description: 'Preview create, establish, archive, or restore without writing.' },
   },
 } as const
 
@@ -277,11 +288,12 @@ function parseWith<T>(raw: unknown, fn: (obj: Record<string, unknown>) => T): Pa
 }
 
 const ALLOWED_KEYS_BY_ACTION: Readonly<Record<ContextRecordsAction, ReadonlySet<string>>> = {
-  list: new Set(['action', 'scope']),
+  list: new Set(['action', 'scope', 'includeDeadbeef']),
   audit: new Set(['action']),
   create: new Set(['action', 'slug', 'title', 'date', 'placeholder', 'requireTemplate', 'templatePath', 'dryRun']),
   establish: new Set(['action', 'task', 'dryRun']),
-  archive: new Set(['action', 'task', 'dropScratch', 'forcePlaceholder', 'dryRun']),
+  archive: new Set(['action', 'task', 'dropScratch', 'establish', 'forcePlaceholder', 'dryRun']),
+  restore: new Set(['action', 'task', 'establish', 'dryRun']),
 }
 
 const CONTEXT_RECORDS_PATH_OVERRIDE_KEYS = new Set(['contextDir', 'archiveRootDir'])
@@ -289,11 +301,15 @@ const CONTEXT_RECORDS_PATH_OVERRIDE_KEYS = new Set(['contextDir', 'archiveRootDi
 /** Validate and narrow untrusted `context_records` arguments. */
 export function parseContextRecordsArgs(
   raw: unknown,
-  options?: { readonly allowTemplatePath?: boolean; readonly allowPathOverrides?: boolean },
+  options?: {
+    readonly allowTemplatePath?: boolean
+    readonly allowPathOverrides?: boolean
+    readonly allowIncludeDeadbeef?: boolean
+  },
 ): ParseResult<ParsedContextRecordsArgs> {
   return parseWith(raw, (obj) => {
     if (typeof obj.action !== 'string' || !Object.hasOwn(ALLOWED_KEYS_BY_ACTION, obj.action)) {
-      throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", or "audit".')
+      throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", "restore", or "audit".')
     }
     const action = obj.action as ContextRecordsAction
     const allowedKeys = ALLOWED_KEYS_BY_ACTION[action]
@@ -312,7 +328,18 @@ export function parseContextRecordsArgs(
     switch (action) {
       case 'list': {
         const scope = optListScope(obj)
-        return scope === undefined ? { action: 'list' } : { action: 'list', scope }
+        const includeDeadbeef = optBoolean(obj, 'includeDeadbeef')
+        if (includeDeadbeef !== undefined && options?.allowIncludeDeadbeef !== true) {
+          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context.')
+        }
+        if (includeDeadbeef === true && (scope ?? 'active') === 'active') {
+          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" requires scope "archived" or "all".')
+        }
+        return {
+          action: 'list',
+          ...(scope !== undefined ? { scope } : {}),
+          ...(includeDeadbeef !== undefined ? { includeDeadbeef } : {}),
+        }
       }
       case 'audit':
         return { action: 'audit' }
@@ -342,16 +369,32 @@ export function parseContextRecordsArgs(
       case 'archive': {
         const task = optString(obj, 'task')?.trim()
         if (!task) throw new ContextContinuationError('invalid-input', 'archive requires a non-empty "task".')
+        const establish = optBoolean(obj, 'establish')
+        const forcePlaceholder = optBoolean(obj, 'forcePlaceholder')
+        if (establish === true && forcePlaceholder === true) {
+          throw new ContextContinuationError('invalid-input', 'Cannot combine "establish" and "forcePlaceholder" on archive.')
+        }
         return {
           action: 'archive',
           task,
           dropScratch: optBoolean(obj, 'dropScratch'),
-          forcePlaceholder: optBoolean(obj, 'forcePlaceholder'),
+          establish,
+          forcePlaceholder,
+          dryRun: optBoolean(obj, 'dryRun'),
+        }
+      }
+      case 'restore': {
+        const task = optString(obj, 'task')?.trim()
+        if (!task) throw new ContextContinuationError('invalid-input', 'restore requires a non-empty "task".')
+        return {
+          action: 'restore',
+          task,
+          establish: optBoolean(obj, 'establish'),
           dryRun: optBoolean(obj, 'dryRun'),
         }
       }
       default:
-        throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", or "audit".')
+        throw new ContextContinuationError('invalid-input', 'action must be "list", "create", "establish", "archive", "restore", or "audit".')
     }
   })
 }
@@ -412,13 +455,6 @@ export function parseHandoffArgs(
   })
 }
 
-function nextStepForPlaceholderCreate(target: string, surface: 'tool' | 'cli', placeholderPath: string): string {
-  if (surface === 'cli') {
-    return `Keep ${placeholderPath} while exploring; run \`fbcc establish ${target}\` once confirmed, or \`fbcc archive ${target}\` to route into deadbeef/`
-  }
-  return `Keep .deadbeef while exploring; call context_records {"action":"establish","task":${JSON.stringify(target)}} once active work is confirmed, or {"action":"archive","task":${JSON.stringify(target)}} to route an unestablished placeholder into deadbeef/.`
-}
-
 /** Format any structured service result into lines, stderr warnings, exit code, and combined text. */
 export function formatContextResult(result: ContextExecutionResult): FormattedContextOutput {
   const finish = (lines: readonly string[], warnings: readonly string[] = [], exitCode: 0 | 1 = 0): FormattedContextOutput => ({
@@ -443,46 +479,54 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
         if (result.scope === 'all') {
           return finish([`No active or archived context records under ${result.contextDir}/ or ${result.archiveDir}/.`])
         }
-        return finish([`No active context records under ${result.contextDir}/ (archive: ${result.archiveDir}/).`])
+        return finish([`No active context records under ${result.contextDir}/.`])
       }
       const header = result.scope === 'archived'
         ? `Archived records under ${result.archiveDir}/:`
         : result.scope === 'all'
           ? `Context records (active: ${result.contextDir}/, archive: ${result.archiveDir}/):`
-          : `Active records under ${result.contextDir}/ (archive: ${result.archiveDir}/):`
+          : `Active records under ${result.contextDir}/:`
       return finish([
         header,
         ...result.records.map((record) => {
+          const labelPath = result.scope === 'active' ? record.name : record.taskDir
           const flags = [
-            record.state === 'archived' ? 'archived' : '',
+            record.state === 'archived' ? (record.archiveBucket === 'deadbeef' ? 'deadbeef' : 'archived') : '',
             record.status,
             record.hasPlaceholder ? 'placeholder' : '',
             record.scratchEntries > 0 ? `scratch=${record.scratchEntries}` : '',
           ].filter(Boolean).join(', ')
-          const filesSummary = record.files.length === 0 ? '0 files' : `files: ${previewList(record.files, 3)}`
-          return `- ${record.taskDir}${flags ? ` [${flags}]` : ''} — ${record.title} (${filesSummary})`
+          const extraFiles = record.files.filter(file => file !== 'README.md')
+          const filesSuffix = record.files.length === 0
+            ? ' (no README.md)'
+            : extraFiles.length > 0
+              ? ` (files: ${previewList(extraFiles, 3)})`
+              : ''
+          return `- ${labelPath}${flags ? ` [${flags}]` : ''} — ${record.title}${filesSuffix}`
         }),
       ])
     }
     case 'create': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
-      const marker = result.placeholderPath !== undefined ? ` (placeholder: ${result.placeholderPath})` : ''
-      const lines = [`${prefix}Created ${result.readmePath}${marker}`]
-      if (result.nextStep !== undefined) lines.push(`${prefix}Next: ${result.nextStep}`)
-      return finish(lines)
+      const marker = result.placeholderPath !== undefined ? ' [placeholder]' : ''
+      return finish([`${prefix}Created ${result.readmePath}${marker}`])
     }
     case 'establish': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
-      const notes = [
-        result.hadPlaceholder ? 'removed .deadbeef' : 'no .deadbeef marker',
-        result.updatedStatus ? 'status promoted' : 'status unchanged',
-      ].join(', ')
-      return finish([`${prefix}Established ${result.taskDir} (${notes})`])
+      const note = !result.hadPlaceholder && !result.updatedStatus ? ' (already active)' : ''
+      return finish([`${prefix}Established ${result.taskDir}${note}`])
     }
     case 'archive': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
-      const lines = [`${prefix}${result.bucket === 'deadbeef' ? 'Archived placeholder' : 'Archived'} ${result.source} -> ${result.destination} (${result.bucket})`]
-      if (result.droppedScratchEntries.length > 0) lines.push(`${prefix}Dropped ${result.droppedScratchEntries.length} scratch entry(ies).`)
+      const lines = [`${prefix}Archived ${result.source} -> ${result.destination}`]
+      const warnings = result.externalReferences.map(
+        ref => `${prefix}warning: external reference to ${result.source} at ${ref.file}:${ref.line} (update to ${result.destination})`,
+      )
+      return finish(lines, warnings)
+    }
+    case 'restore': {
+      const prefix = result.dryRun ? '[dry-run] ' : ''
+      const lines = [`${prefix}Restored ${result.source} -> ${result.destination}`]
       const warnings = result.externalReferences.map(
         ref => `${prefix}warning: external reference to ${result.source} at ${ref.file}:${ref.line} (update to ${result.destination})`,
       )
@@ -570,7 +614,6 @@ export function createContextContinuationService(
       options?.signal?.throwIfAborted()
       const cfg = readConfig()
       const { paths, effective } = pathsFor(cfg, overrides)
-      const surface = cfg.surface ?? 'tool'
       switch (args.action) {
         case 'list': {
           const scope: ListRecordsScope = args.scope ?? 'active'
@@ -580,7 +623,7 @@ export function createContextContinuationService(
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
-            records: await listRecords(paths, { scope, signal: options?.signal }),
+            records: await listRecords(paths, { scope, includeDeadbeef: args.includeDeadbeef, signal: options?.signal }),
           }
         }
         case 'audit':
@@ -600,15 +643,14 @@ export function createContextContinuationService(
             action: 'create',
             contextDir: paths.contextDir,
             ...created,
-            ...(created.placeholderPath !== undefined
-              ? { nextStep: nextStepForPlaceholderCreate(surface === 'cli' ? created.taskDir : created.name, surface, created.placeholderPath) }
-              : {}),
           }
         }
         case 'establish':
           return { ok: true, action: 'establish', contextDir: paths.contextDir, ...establishRecord(paths, args) }
         case 'archive':
           return { ok: true, action: 'archive', contextDir: paths.contextDir, ...await archiveRecord(paths, args, options?.signal) }
+        case 'restore':
+          return { ok: true, action: 'restore', contextDir: paths.contextDir, ...await restoreRecord(paths, args, options?.signal) }
       }
     },
 

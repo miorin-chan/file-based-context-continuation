@@ -37,14 +37,15 @@ const USAGE = [
   '  handoff [<task-or-md-file>] [--task <t>] [--path <p>...] [--stdin] Build @path mentions and opening prompt',
   '  create <slug> [--title <t>] [--placeholder]           Create a dated task record directory',
   '  establish <task> [--dry-run]                          Promote a .deadbeef placeholder to active',
-  '  list [--archived | --all]                             List active or formal archived dated records',
-  '  archive <task> [--drop-scratch]                       Archive an active task directory',
+  '  list [--archived | --all] [--include-deadbeef]        List active or archived dated records',
+  '  archive <task> [--drop-scratch] [--establish]         Archive an active task directory',
+  '  restore <task> [--establish] [--dry-run]              Restore an archived task directory',
   '  audit                                                 Check duplicates, scratch/, and placeholders',
   '  mcp [--locale <lang>]                                 Run the zero-dependency stdio MCP server',
   '',
   'Common options: --dir <dir> (default: tasks), --archive-dir <dir>, --cwd <dir>, --placeholder-by-default, --prompt <template>, --opening <template>, --json, --dry-run',
   'Create options: --title <text>, --date YYYY-MM-DD, --placeholder, --no-placeholder, --require-template, --template <path>',
-  'Archive options: --drop-scratch, --force-placeholder',
+  'Archive/restore options: --drop-scratch, --establish, --force-placeholder',
   'Env: FBCC_PLACEHOLDER_BY_DEFAULT=1 enables placeholder-by-default mode',
 ].join('\n')
 
@@ -141,6 +142,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         stdin: { type: 'boolean', default: false },
         all: { type: 'boolean', default: false },
         archived: { type: 'boolean', default: false },
+        'include-deadbeef': { type: 'boolean', default: false },
         'no-verify': { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         placeholder: { type: 'boolean', default: false },
@@ -148,6 +150,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         'placeholder-by-default': { type: 'boolean', default: false },
         'require-template': { type: 'boolean', default: false },
         'drop-scratch': { type: 'boolean', default: false },
+        establish: { type: 'boolean', default: false },
         'force-placeholder': { type: 'boolean', default: false },
         'dry-run': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
@@ -267,8 +270,15 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
           throw new ContextContinuationError('invalid-input', 'Specify at most one of --archived or --all.')
         }
         const listScope = values.archived ? 'archived' : values.all ? 'all' : undefined
+        if (values['include-deadbeef'] && listScope === undefined) {
+          throw new ContextContinuationError('invalid-input', '--include-deadbeef requires --archived or --all.')
+        }
         return emitCliResult(
-          await service.executeRecords(listScope !== undefined ? { action: 'list', scope: listScope } : { action: 'list' }, cliOverrides),
+          await service.executeRecords({
+            action: 'list',
+            ...(listScope !== undefined ? { scope: listScope } : {}),
+            ...(values['include-deadbeef'] ? { includeDeadbeef: true } : {}),
+          }, cliOverrides),
           asJson,
           stdout,
           stderr,
@@ -277,14 +287,35 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
       case 'archive': {
         if (positionals.length !== 1) {
-          throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--force-placeholder] [--dry-run]')
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc archive <task> [--drop-scratch] [--establish] [--force-placeholder] [--dry-run]')
+        }
+        if (values.establish && values['force-placeholder']) {
+          throw new ContextContinuationError('invalid-input', 'Cannot combine --establish and --force-placeholder on archive.')
         }
         return emitCliResult(
           await service.executeRecords({
             action: 'archive',
             task: positionals[0]!,
             dropScratch: Boolean(values['drop-scratch']),
+            establish: Boolean(values.establish),
             forcePlaceholder: Boolean(values['force-placeholder']),
+            dryRun: Boolean(values['dry-run']),
+          }, cliOverrides),
+          asJson,
+          stdout,
+          stderr,
+        )
+      }
+
+      case 'restore': {
+        if (positionals.length !== 1) {
+          throw new ContextContinuationError('invalid-input', 'Usage: fbcc restore <task> [--establish] [--dry-run]')
+        }
+        return emitCliResult(
+          await service.executeRecords({
+            action: 'restore',
+            task: positionals[0]!,
+            establish: Boolean(values.establish),
             dryRun: Boolean(values['dry-run']),
           }, cliOverrides),
           asJson,

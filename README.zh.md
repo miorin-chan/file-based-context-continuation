@@ -38,6 +38,7 @@ fbcc handoff --task auth-flow --dir tasks --locale zh
 fbcc handoff --path tasks/2026-12-24-auth-flow --dir tasks --locale zh --json
 fbcc audit --dir tasks
 fbcc archive 2026-12-24-auth-flow --dir tasks --drop-scratch
+fbcc restore 2026-12-24-auth-flow --dir tasks
 fbcc mcp --dir tasks --locale zh
 ```
 
@@ -46,8 +47,9 @@ fbcc mcp --dir tasks --locale zh
 提取与交接参数：`--all`、`--no-verify`（纯语法 `extract`）、`--task <task>`、`--path <path>...`、`--stdin`。
 创建参数：`--require-template`、`--template <path>`、`--placeholder`、
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
-列表参数：`--archived`、`--all`（仅包含正式年份归档，始终排除 `deadbeef/`）。
-归档参数：`--drop-scratch`、`--force-placeholder`。
+列表参数：`--archived`、`--all`、`--include-deadbeef`（缺省排除 `deadbeef/`，需配合 `--archived` 或 `--all` 显式开启）。
+归档与恢复参数：`--drop-scratch`、`--establish`（在 `archive` 或 `restore` 时一步晋升 `.deadbeef`）、
+`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
 工作区配置文件：`<rootDir>/.dsh/context-continuation.json` 支持相对 `contextDir`、
 `archiveRootDir`（不得与 `contextDir` 重叠）、`placeholderByDefault`、
@@ -72,7 +74,7 @@ fbcc mcp --dir tasks --locale zh
 
 提供以下能力：
 
-- **Tools**：`context_records`（`list` / `create` / `establish` / `archive` / `audit`）。
+- **Tools**：`context_records`（`list` / `create` / `establish` / `archive` / `restore` / `audit`）。
 - **Prompts**：`context-continuation-instructions`（可选 `contextDir`、`promptTemplate`）、
   `continue-from-context`（支持 `task`、`markdown` 或换行分隔的 `paths`，仅返回 `@path` / `@folder/` 路径与开头提示）。
 

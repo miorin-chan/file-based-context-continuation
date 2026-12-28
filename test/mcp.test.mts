@@ -55,8 +55,8 @@ test('MCP server supports Content-Length framing, prompt overrides, and omits re
       (frames[0]!.result as { capabilities: Record<string, unknown> }).capabilities,
       { tools: {}, prompts: {} },
     )
-    const created = frames[1]!.result as { content: { text: string }[]; structuredContent: { nextStep?: string } }
-    assert.ok(created.content[0]!.text.includes('Next: Keep') && created.structuredContent.nextStep?.includes('context_records'))
+    const created = frames[1]!.result as { content: { text: string }[]; structuredContent: Record<string, unknown> }
+    assert.ok(created.content[0]!.text.includes('[placeholder]') && !created.content[0]!.text.includes('Next:') && !('nextStep' in created.structuredContent))
     assert.ok((frames[2]!.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text.startsWith('Rule tasks/'))
     const handoffText = (frames[3]!.result as { messages: { content: { text: string } }[] }).messages[0]!.content.text
     assert.ok(handoffText.includes(`@${root}/tasks/2026-12-24-demo/`) && handoffText.includes('先阅读上述上下文记录'))
@@ -95,6 +95,9 @@ test('spawned `fbcc mcp` exposes unified tools and structured errors over newlin
       (lines[1]!.result!.tools as { name: string }[]).map(tool => tool.name),
       ['context_records'],
     )
+    const toolDef = (lines[1]!.result!.tools as { description: string; inputSchema: { properties: Record<string, unknown> } }[])[0]!
+    assert.ok(toolDef.description.includes('restore'))
+    assert.equal('includeDeadbeef' in toolDef.inputSchema.properties, false)
     assert.equal(lines[2]!.result!.isError, true)
     assert.equal((lines[2]!.result!.structuredContent as { code: string }).code, 'not-found')
     assert.equal(lines[3]!.error?.code, -32601)

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+  CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   ContextContinuationError,
   PLACEHOLDER_MARKER,
   createContextContinuationService,
@@ -67,7 +68,9 @@ test('service lifecycle covers templates, dryRun, collisions, promotion, and typ
     assert.equal(dry.placeholderPath, `tasks/2026-12-24-alpha/${PLACEHOLDER_MARKER}`)
 
     const created = await svc.executeRecords({ action: 'create', slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true })
-    assert.ok(created.action === 'create' && created.nextStep?.includes('context_records'))
+    assert.ok(created.action === 'create' && !('nextStep' in created))
+    const createdText = formatContextResult(created).text
+    assert.equal(createdText, 'Created tasks/2026-12-24-alpha/README.md [placeholder]')
     assert.equal(readFileSync(join(root, created.placeholderPath!), 'utf8'), '')
     assert.match(readFileSync(join(root, created.readmePath), 'utf8'), /^# 示例任务\n- 状态：占位\n- 开始日期：2026-12-24$/m)
 
@@ -472,7 +475,8 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
     assert.ok(listArchived.action === 'list' && listArchived.archiveDir === 'archive/tasks' && listArchived.scope === 'archived')
     assert.deepEqual(listArchived.records.map(r => [r.name, r.state]), [[first.name, 'archived']])
     const archivedText = formatContextResult(listArchived).text
-    assert.ok(archivedText.includes('archive/tasks/') && archivedText.includes('[archived') && archivedText.includes('files: README.md, a.md, b.md, +1 more'))
+    assert.ok(archivedText.includes('archive/tasks/') && archivedText.includes('[archived') && archivedText.includes('files: a.md, b.md, notes.md'))
+    assert.ok(!archivedText.includes('README.md, a.md'))
 
     // Reply extraction still rejects archive/tasks links; task handoff accepts formal archives using the unified opening.
     assert.deepEqual(svc.extractLinks({ markdown: `[arc](archive/tasks/2026/${first.name}/)` }).targets, [])
@@ -521,6 +525,145 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('one-step archive promotion, symmetric restore, deadbeef listing, and concise list output', async () => {
+  await withTemp(async (root) => withTemp(async (outside) => {
+    mkdirSync(join(root, 'tasks', '_template'), { recursive: true })
+    writeFileSync(join(root, 'tasks', '_template', 'README.md'), ZH_TEMPLATE, 'utf8')
+    const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks', placeholderByDefault: true })
+
+    assert.equal('includeDeadbeef' in CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'archived', includeDeadbeef: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'active', includeDeadbeef: true }, { allowIncludeDeadbeef: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', scope: 'all', includeDeadbeef: true }, { allowIncludeDeadbeef: true }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'archive', task: 'x', establish: true, forcePlaceholder: true }).ok, false)
+
+    const light = await svc.executeRecords({ action: 'create', slug: 'tiny-idea', title: '小想法', date: '2026-12-20' })
+    const heavy = await svc.executeRecords({ action: 'create', slug: 'big-work', title: '大工作', date: '2026-12-21' })
+    assert.ok(light.action === 'create' && heavy.action === 'create')
+    writeFileSync(join(root, heavy.taskDir, 'notes.md'), '# Notes\n', 'utf8')
+
+    // Active listing flags substantive `.deadbeef` records without extra noises for README-only items.
+    const activeList = await svc.executeRecords({ action: 'list' })
+    assert.ok(activeList.action === 'list')
+    const lightRow = activeList.records.find(r => r.name === light.name)!
+    const heavyRow = activeList.records.find(r => r.name === heavy.name)!
+    assert.equal(lightRow.placeholderEstablished, undefined)
+    assert.equal(heavyRow.placeholderEstablished, true)
+    const activeText = formatContextResult(activeList).text
+    assert.ok(activeText.includes(`- ${light.name} [占位, placeholder] — 小想法\n`))
+    assert.ok(!activeText.includes(`- tasks/${light.name}`))
+    assert.ok(!activeText.includes('(files: README.md)'))
+    assert.ok(activeText.includes(`- ${heavy.name} [占位, placeholder] — 大工作 (files: notes.md)`))
+
+    // Archive rejects combine establish + forcePlaceholder; dryRun keeps placeholder; establish promotes & archives in one step.
+    await assertErrorAsync(
+      () => svc.executeRecords({ action: 'archive', task: heavy.name, establish: true, forcePlaceholder: true }),
+      'invalid-input',
+    )
+    const dryPromoted = await svc.executeRecords({ action: 'archive', task: heavy.name, establish: true, dryRun: true })
+    assert.ok(dryPromoted.action === 'archive' && dryPromoted.bucket === 'formal' && dryPromoted.establishedPlaceholder)
+    assert.equal(existsSync(join(root, heavy.taskDir, PLACEHOLDER_MARKER)), true)
+
+    const promotedArc = await svc.executeRecords({ action: 'archive', task: heavy.name, establish: true })
+    assert.ok(promotedArc.action === 'archive' && promotedArc.bucket === 'formal' && promotedArc.establishedPlaceholder)
+    assert.equal(promotedArc.destination, `archive/tasks/2026/${heavy.name}`)
+    assert.equal(existsSync(join(root, promotedArc.destination, PLACEHOLDER_MARKER)), false)
+    assert.match(readFileSync(join(root, promotedArc.destination, 'README.md'), 'utf8'), /^- 状态：进行中$/m)
+    assert.equal(formatContextResult(promotedArc).text, `Archived ${heavy.taskDir} -> ${promotedArc.destination}`)
+
+    // Route light placeholder into deadbeef/.
+    const deadArc = await svc.executeRecords({ action: 'archive', task: light.name })
+    assert.ok(deadArc.action === 'archive' && deadArc.bucket === 'deadbeef')
+
+    // list with includeDeadbeef distinguishes formal vs deadbeef buckets; default omits deadbeef.
+    const defaultArchived = await svc.executeRecords({ action: 'list', scope: 'archived' })
+    assert.ok(defaultArchived.action === 'list')
+    assert.deepEqual(defaultArchived.records.map(r => [r.name, r.archiveBucket]), [[heavy.name, 'formal']])
+
+    const withDeadbeef = await svc.executeRecords({ action: 'list', scope: 'all', includeDeadbeef: true })
+    assert.ok(withDeadbeef.action === 'list')
+    assert.deepEqual(withDeadbeef.records.map(r => [r.name, r.archiveBucket]), [
+      [light.name, 'deadbeef'],
+      [heavy.name, 'formal'],
+    ])
+    assert.ok(formatContextResult(withDeadbeef).text.includes('[deadbeef,'))
+
+    // Restore formal archive with incoming reference warning and dryRun check.
+    writeFileSync(join(root, 'INDEX.md'), `See archive/tasks/2026/${heavy.name}/README.md\n`, 'utf8')
+    const dryRestore = await svc.executeRecords({ action: 'restore', task: 'big-work', dryRun: true })
+    assert.ok(dryRestore.action === 'restore' && dryRestore.bucket === 'formal' && dryRestore.dryRun)
+    assert.deepEqual(dryRestore.externalReferences, [{ file: 'INDEX.md', line: 1 }])
+    assert.equal(existsSync(join(root, promotedArc.destination)), true)
+
+    const restoredFormal = await svc.executeRecords({ action: 'restore', task: 'big-work' })
+    assert.ok(restoredFormal.action === 'restore' && restoredFormal.destination === heavy.taskDir && !restoredFormal.establishedPlaceholder)
+    assert.equal(existsSync(join(root, heavy.taskDir, 'notes.md')), true)
+    assert.deepEqual(restoredFormal.externalReferences, [{ file: 'INDEX.md', line: 1 }])
+    assert.ok(formatContextResult(restoredFormal).lines[0] === `Restored ${promotedArc.destination} -> ${heavy.taskDir}`)
+    assert.ok(formatContextResult(restoredFormal).warnings[0]?.includes('INDEX.md:1'))
+
+    // Restoring an already-active record fails with an actionable hint.
+    await assertErrorAsync(
+      () => svc.executeRecords({ action: 'restore', task: heavy.name }),
+      'not-found',
+      /already active/,
+    )
+    await assertErrorAsync(
+      () => svc.executeRecords({ action: 'restore', task: 'big-work' }),
+      'not-found',
+      /already active/,
+    )
+
+    // Restore from deadbeef/ preserves placeholder by default, or promotes with establish: true.
+    const restoredDead = await svc.executeRecords({ action: 'restore', task: deadArc.destination })
+    assert.ok(restoredDead.action === 'restore' && restoredDead.bucket === 'deadbeef' && !restoredDead.establishedPlaceholder)
+    assert.equal(existsSync(join(root, light.taskDir, PLACEHOLDER_MARKER)), true)
+    await svc.executeRecords({ action: 'archive', task: light.name })
+    const restoredPromoted = await svc.executeRecords({ action: 'restore', task: 'tiny-idea', establish: true })
+    assert.ok(restoredPromoted.action === 'restore' && restoredPromoted.bucket === 'deadbeef' && restoredPromoted.establishedPlaceholder)
+    assert.equal(existsSync(join(root, light.taskDir, PLACEHOLDER_MARKER)), false)
+    assert.match(readFileSync(join(root, light.taskDir, 'README.md'), 'utf8'), /^- 状态：进行中$/m)
+
+    // Collision guards: exact active name and cross-date active same slug.
+    const dupArchive = join(root, 'archive', 'tasks', '2026', light.name)
+    mkdirSync(dupArchive, { recursive: true })
+    writeFileSync(join(dupArchive, 'README.md'), '# Dup\n', 'utf8')
+    await assertErrorAsync(
+      () => svc.executeRecords({ action: 'restore', task: `archive/tasks/2026/${light.name}` }),
+      'already-exists',
+      /Active task directory already exists/,
+    )
+    const oldSameSlug = join(root, 'archive', 'tasks', '2025', '2025-12-01-tiny-idea')
+    mkdirSync(oldSameSlug, { recursive: true })
+    writeFileSync(join(oldSameSlug, 'README.md'), '# Old\n', 'utf8')
+    await assertErrorAsync(
+      () => svc.executeRecords({ action: 'restore', task: '2025-12-01-tiny-idea' }),
+      'already-exists',
+      /Active task with slug "tiny-idea" already exists/,
+    )
+
+    // Outside-archive path, missing README, reserved dir, symlinked archive dir, and ambiguous slug are rejected.
+    await assertErrorAsync(() => svc.executeRecords({ action: 'restore', task: join(outside, 'other') }), 'outside-context')
+    await assertErrorAsync(() => svc.executeRecords({ action: 'restore', task: '_template' }), 'reserved-directory')
+    const noReadme = join(root, 'archive', 'tasks', '2025', '2025-11-01-empty')
+    mkdirSync(noReadme, { recursive: true })
+    await assertErrorAsync(() => svc.executeRecords({ action: 'restore', task: '2025-11-01-empty' }), 'invalid-input', /missing README\.md/)
+    const extTarget = join(outside, 'ext-arc')
+    mkdirSync(extTarget, { recursive: true })
+    writeFileSync(join(extTarget, 'README.md'), '# Ext\n', 'utf8')
+    symlinkSync(extTarget, join(root, 'archive', 'tasks', '2025', '2025-11-02-symlink'))
+    await assertErrorAsync(() => svc.executeRecords({ action: 'restore', task: '2025-11-02-symlink' }), 'not-found')
+
+    const ambigOne = join(root, 'archive', 'tasks', '2024', '2024-01-01-same')
+    const ambigTwo = join(root, 'archive', 'tasks', '2025', '2025-01-01-same')
+    mkdirSync(ambigOne, { recursive: true })
+    mkdirSync(ambigTwo, { recursive: true })
+    writeFileSync(join(ambigOne, 'README.md'), '# One\n', 'utf8')
+    writeFileSync(join(ambigTwo, 'README.md'), '# Two\n', 'utf8')
+    await assertErrorAsync(() => svc.executeRecords({ action: 'restore', task: 'same' }), 'invalid-input', /Ambiguous archived task slug/)
+  }, 'fbcc-restore-out-'))
 })
 
 test('archive preserves scratch files written after initial emptiness check', async () => {
