@@ -450,6 +450,30 @@ function isDirectNonSymlinkDir(absDir: string, canonicalRootAbs: string): boolea
     && isInsidePath(canonicalRootAbs, canonicalizeNearest(absDir))
 }
 
+function isRegularFile(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true
+}
+
+function requireRecordReadme(absDir: string, source: string): void {
+  if (!isRegularFile(join(absDir, TEMPLATE_FILE_NAME))) {
+    throw new ContextContinuationError('invalid-input', `Task directory is missing ${TEMPLATE_FILE_NAME}: ${source}`)
+  }
+}
+
+/** The reference scan yields before a move. Recheck both ends before changing either one. */
+function assertRecordLocation(path: string, expected: string): void {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() || canonicalizeNearest(path) !== expected) {
+    throw new ContextContinuationError('outside-context', 'Record directory changed or contains a symbolic link.')
+  }
+}
+
+function readRecordTemplate(contextDirAbs: string): string {
+  const dir = join(contextDirAbs, TEMPLATE_DIR_NAME)
+  const file = join(dir, TEMPLATE_FILE_NAME)
+  return lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && isRegularFile(file)
+    ? readFileSync(file, 'utf8') : ''
+}
+
 function collectTaskFiles(
   taskDir: string,
   currentDir: string,
@@ -483,7 +507,7 @@ function summarizeTaskDir(
   collectTaskFiles(taskAbs, taskAbs, { skipDotfiles: true, skipScratch: true }, files)
   files.sort((a, b) => (a === TEMPLATE_FILE_NAME ? -1 : b === TEMPLATE_FILE_NAME ? 1 : a.localeCompare(b)))
   const readmeAbs = join(taskAbs, TEMPLATE_FILE_NAME)
-  const hasReadme = existsSync(readmeAbs) && statSync(readmeAbs).isFile()
+  const hasReadme = isRegularFile(readmeAbs)
   const readmeText = hasReadme ? readFileSync(readmeAbs, 'utf8') : ''
   const meta = hasReadme ? extractRecordReadmeMeta(readmeText, name) : { title: name }
   const hasPlaceholder = existsSync(join(taskAbs, PLACEHOLDER_MARKER))
@@ -494,7 +518,7 @@ function summarizeTaskDir(
       extraFiles: files.filter(file => file !== TEMPLATE_FILE_NAME),
     }).looksLikePlaceholder
   const scratchAbs = join(taskAbs, SCRATCH_DIR_NAME)
-  const scratchEntries = existsSync(scratchAbs) && statSync(scratchAbs).isDirectory() ? readdirSync(scratchAbs).length : 0
+  const scratchEntries = lstatSync(scratchAbs, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(scratchAbs).length : 0
   return {
     name,
     title: meta.title,
@@ -558,10 +582,7 @@ export async function listRecords(
   const scope: ListRecordsScope = options?.scope ?? 'active'
   const records: TaskRecordSummary[] = []
   if (scope === 'active' || scope === 'all') {
-    const templateAbs = resolve(paths.contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
-    const templateText = existsSync(templateAbs) && statSync(templateAbs).isFile()
-      ? readFileSync(templateAbs, 'utf8')
-      : ''
+    const templateText = readRecordTemplate(paths.contextDirAbs)
     for (const entry of readSortedDir(paths.contextDirAbs)) {
       options?.signal?.throwIfAborted()
       if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
@@ -781,7 +802,7 @@ export function establishRecord(
   const markerAbs = join(absDir, PLACEHOLDER_MARKER)
   const hadPlaceholder = existsSync(markerAbs)
   const readmeAbs = join(absDir, TEMPLATE_FILE_NAME)
-  const hasReadme = existsSync(readmeAbs) && statSync(readmeAbs).isFile()
+  const hasReadme = isRegularFile(readmeAbs)
   const promoted = hasReadme
     ? promoteRecordReadmeStatus(readFileSync(readmeAbs, 'utf8'))
     : { text: '', updated: false }
@@ -1147,11 +1168,10 @@ function assessPlaceholderTask(
 ): PlaceholderAssessment {
   const extraFiles: string[] = []
   collectTaskFiles(absTaskDir, absTaskDir, { skipDotfiles: false, skipScratch: ignoreScratch }, extraFiles)
-  const templatePath = resolve(contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
   const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   return evaluatePlaceholderContent({
-    readmeText: existsSync(readmePath) && statSync(readmePath).isFile() ? readFileSync(readmePath, 'utf8') : '',
-    templateText: existsSync(templatePath) && statSync(templatePath).isFile() ? readFileSync(templatePath, 'utf8') : '',
+    readmeText: isRegularFile(readmePath) ? readFileSync(readmePath, 'utf8') : '',
+    templateText: readRecordTemplate(contextDirAbs),
     extraFiles,
     externalReferences,
   })
@@ -1178,7 +1198,7 @@ function promotePlaceholderInDir(absDir: string): void {
   const markerAbs = join(absDir, PLACEHOLDER_MARKER)
   if (existsSync(markerAbs)) rmSync(markerAbs, { force: true })
   const readmeAbs = join(absDir, TEMPLATE_FILE_NAME)
-  if (existsSync(readmeAbs) && statSync(readmeAbs).isFile()) {
+  if (isRegularFile(readmeAbs)) {
     const promoted = promoteRecordReadmeStatus(readFileSync(readmeAbs, 'utf8'))
     if (promoted.updated) writeFileSync(readmeAbs, promoted.text, 'utf8')
   }
@@ -1195,9 +1215,7 @@ function prepareArchive(paths: ResolvedContextPaths, params: ArchiveParams): Arc
     const already = findExistingArchive(paths, year, name)
     throw new ContextContinuationError('not-found', `Task directory does not exist: ${sourceRel}${already ? ` (already archived at ${already})` : ''}`)
   }
-  if (!existsSync(join(absDir, TEMPLATE_FILE_NAME))) {
-    throw new ContextContinuationError('invalid-input', `Task directory is missing ${TEMPLATE_FILE_NAME}: ${sourceRel}`)
-  }
+  requireRecordReadme(absDir, sourceRel)
 
   const scratchDir = join(absDir, SCRATCH_DIR_NAME)
   let scratchEntries: string[] = []
@@ -1223,6 +1241,9 @@ function finalizeArchive(
   externalReferences: readonly ExternalTaskReference[],
   params: ArchiveParams,
 ): ArchiveTaskResult {
+  assertRecordLocation(prep.absDir, join(paths.canonicalContextDirAbs, prep.name))
+  assertRecordLocation(prep.scratchDir, join(paths.canonicalContextDirAbs, prep.name, SCRATCH_DIR_NAME))
+  requireRecordReadme(prep.absDir, prep.sourceRel)
   const hasPlaceholder = existsSync(join(prep.absDir, PLACEHOLDER_MARKER))
   const establishedPlaceholder = Boolean(hasPlaceholder && params.establish)
   const bucket: ArchiveBucket = hasPlaceholder && !params.establish ? 'deadbeef' : 'formal'
@@ -1248,6 +1269,7 @@ function finalizeArchive(
 
   const destBucket = bucket === 'deadbeef' ? DEADBEEF_ARCHIVE_DIR : prep.year
   const absDest = resolve(paths.archiveBaseAbs, destBucket, prep.name)
+  assertRecordLocation(dirname(absDest), join(paths.canonicalArchiveBaseAbs, destBucket))
   if (existsSync(absDest)) {
     throw new ContextContinuationError('already-exists', `Archive destination already exists: ${displayPath(paths, absDest)}`)
   }
@@ -1334,9 +1356,7 @@ export async function restoreRecord(
   signal?.throwIfAborted()
   const located = resolveRecordTarget(paths, params.task, 'archived-slot')
   const sourceRel = displayPath(paths, located.absDir)
-  if (!existsSync(join(located.absDir, TEMPLATE_FILE_NAME))) {
-    throw new ContextContinuationError('invalid-input', `Archived task directory is missing ${TEMPLATE_FILE_NAME}: ${sourceRel}`)
-  }
+  requireRecordReadme(located.absDir, sourceRel)
   const destAbs = resolve(paths.contextDirAbs, located.name)
   assertRestoreDestinationFree(paths, located.name, destAbs)
 
@@ -1347,6 +1367,10 @@ export async function restoreRecord(
   }], signal)).get(located.name) ?? []
   signal?.throwIfAborted()
 
+  const bucket = located.bucket === 'deadbeef' ? DEADBEEF_ARCHIVE_DIR : located.year
+  assertRecordLocation(located.absDir, join(paths.canonicalArchiveBaseAbs, bucket, located.name))
+  assertRecordLocation(destAbs, join(paths.canonicalContextDirAbs, located.name))
+  requireRecordReadme(located.absDir, sourceRel)
   assertRestoreDestinationFree(paths, located.name, destAbs)
   const establishedPlaceholder = Boolean(params.establish && existsSync(join(located.absDir, PLACEHOLDER_MARKER)))
   if (!params.dryRun) {

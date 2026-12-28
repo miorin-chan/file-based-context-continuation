@@ -185,6 +185,67 @@ test('service archive and audit enforce deadbeef, scratch, reserved, duplicate, 
   }, 'fbcc-node-out-'))
 })
 
+test('record summaries and lifecycle operations never follow linked READMEs', async () => {
+  await withTemp(async root => withTemp(async outside => {
+    const svc = createContextContinuationService({ rootDir: root })
+    const external = join(outside, 'README.md')
+    const text = '# External\n- Status: placeholder\n'
+    writeFileSync(external, text)
+    for (const task of ['tasks/2026-12-28-first', 'archive/tasks/2026/2026-12-28-second']) {
+      mkdirSync(join(root, task), { recursive: true })
+      writeFileSync(join(root, task, PLACEHOLDER_MARKER), '')
+      symlinkSync(external, join(root, task, 'README.md'))
+    }
+    const listed = await svc.executeRecords({ action: 'list', scope: 'all' })
+    assert.ok(listed.action === 'list')
+    assert.equal(listed.records.length, 2)
+    for (const row of listed.records) {
+      assert.equal(row.title, row.name)
+      assert.equal(row.readmePath, undefined)
+      const action = row.state === 'active' ? 'archive' : 'restore'
+      await assertErrorAsync(() => svc.executeRecords({ action, task: row.taskDir, establish: true }), 'invalid-input', /README\.md/)
+      assert.ok(existsSync(join(root, row.taskDir, PLACEHOLDER_MARKER)))
+    }
+    assert.equal(readFileSync(external, 'utf8'), text)
+  }))
+})
+
+test('archive rejects linked buckets before deleting scratch or promoting a placeholder', async () => {
+  await withTemp(async root => withTemp(async outside => {
+    const svc = createContextContinuationService({ rootDir: root })
+    const created = await svc.executeRecords({ action: 'create', slug: 'draft', date: '2026-12-28', placeholder: true })
+    assert.ok(created.action === 'create')
+    mkdirSync(join(root, created.taskDir, 'scratch'))
+    const scratch = join(root, created.taskDir, 'scratch', 'pending')
+    writeFileSync(scratch, 'pending')
+    mkdirSync(join(root, 'archive/tasks'), { recursive: true })
+    symlinkSync(outside, join(root, 'archive/tasks/2026'), 'dir')
+    await assertErrorAsync(() => svc.executeRecords({
+      action: 'archive', task: created.name, establish: true, dropScratch: true,
+    }), 'outside-context')
+    assert.ok(existsSync(join(root, created.taskDir, PLACEHOLDER_MARKER)))
+    assert.equal(readFileSync(scratch, 'utf8'), 'pending')
+    assert.ok(!existsSync(join(outside, created.name)))
+  }))
+})
+
+test('archive rechecks the selected record after the asynchronous reference scan', async () => {
+  await withTemp(async root => withTemp(async outside => {
+    const svc = createContextContinuationService({ rootDir: root })
+    const created = await svc.executeRecords({ action: 'create', slug: 'late-link', date: '2026-12-28' })
+    assert.ok(created.action === 'create')
+    const task = join(root, created.taskDir)
+    mkdirSync(join(outside, 'scratch'))
+    writeFileSync(join(outside, 'scratch', 'note'), 'untouched')
+    writeFileSync(join(outside, 'README.md'), '# External')
+    const pending = svc.executeRecords({ action: 'archive', task: created.name, dropScratch: true })
+    rmSync(task, { recursive: true })
+    symlinkSync(outside, task, 'dir')
+    await assertErrorAsync(() => pending, 'outside-context')
+    assert.equal(readFileSync(join(outside, 'scratch', 'note'), 'utf8'), 'untouched')
+  }))
+})
+
 test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink containment, and parsers', async () => {
   await withTemp(async (root) => withTemp(async (externalBase) => {
     const nestedSvc = createContextContinuationService({ rootDir: root, contextDir: 'docs/context', archiveRootDir: 'old' })
