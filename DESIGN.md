@@ -111,8 +111,9 @@
 ## 已落地前端
 
 1. **DSH 插件**（`plugins/dsh-file-based-context-continuation`）：
-   客户端消费 `./core` 提供回复动作栏「按上下文接续」按钮（具体文件插入 `file` 芯片，尾斜杠目录插入 `folder` 芯片）、
-   `/context-continue` 斜杠命令（`popupSelect` + 带参直输，预填单个目录 `folder` 芯片）与详情页实时设置面板；
+   客户端消费 `./core` 提供回复动作栏「按上下文接续」按钮（具体文件插入 `file` 芯片，
+   尾斜杠目录插入 `folder` 芯片）、右侧栏「上下文记录」视图（浏览、原生文件预览、接续、
+   归档与恢复并接续）、工作区右键菜单（管理记录跳转与相对路径 `Modal`）与详情页实时设置面板；
    宿主消费 `./core` 与 `./node` 提供根会话 `systemPrompt.section` 注入、
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
 2. **CLI `fbcc`**：覆盖提示词输出、链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，
