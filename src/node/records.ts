@@ -98,7 +98,9 @@ const SKIP_SCAN_DIRS = new Set([
 const SKIP_PLACEHOLDER_DOT_DIRS = new Set(['.git', '.jj', '.claude', '.dsh'])
 const MAX_SUMMARY_FILE_DEPTH = 2
 const MAX_SUMMARY_FILES = 32
-const MAX_ASSESS_EXTRA_FILES = 6
+const MAX_SUMMARY_DIRS = 64
+const MAX_OMITTED_DIRS = 16
+const MAX_ASSESS_EXTRA_PREVIEW = 5
 const SUMMARY_README_BYTES = 8 * 1024
 const PLACEHOLDER_README_BYTES = 64 * 1024
 const LIST_BATCH_SIZE = 32
@@ -161,6 +163,9 @@ export interface TaskRecordSummary {
   readonly taskDir: string
   readonly readmePath?: string
   readonly files: readonly string[]
+  readonly omittedFiles?: number
+  readonly omittedDirs?: readonly string[]
+  readonly omittedDirsTruncated?: true
   readonly hasPlaceholder: boolean
   readonly placeholderEstablished?: true
   readonly scratchEntries: number
@@ -579,85 +584,123 @@ async function readRecordTemplateAsync(contextDirAbs: string): Promise<string> {
 async function collectSummaryFiles(
   taskAbs: string,
   hasReadme: boolean,
-): Promise<{ readonly files: readonly string[]; readonly hasExtraContent: boolean }> {
+): Promise<{
+  readonly files: readonly string[]
+  readonly omittedFiles: number
+  readonly omittedDirs: readonly string[]
+  readonly omittedDirsTruncated: boolean
+  readonly hasExtraContent: boolean
+}> {
   const extraCap = Math.max(0, MAX_SUMMARY_FILES - (hasReadme ? 1 : 0))
   const extra: string[] = []
-  let hasExtraContent = false
+  const omittedDirs: string[] = []
+  const queue: { readonly dirAbs: string; readonly depth: number }[] = [{ dirAbs: taskAbs, depth: 0 }]
+  let omittedFiles = 0
+  let omittedDirsTruncated = false
+  let scannedSubdirs = 0
+  let hasHiddenExtra = false
 
-  async function walk(currentDir: string, depth: number): Promise<void> {
-    if (extra.length >= extraCap && hasExtraContent) return
+  while (queue.length > 0) {
+    const { dirAbs: currentDir, depth } = queue.shift()!
     const entries = await readSortedDirAsync(currentDir)
     for (const entry of entries) {
-      if (extra.length >= extraCap && hasExtraContent) return
       if (entry.name === '.DS_Store') continue
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
-      if (currentDir === taskAbs && entry.name === SCRATCH_DIR_NAME) continue
+      if (currentDir === taskAbs && (entry.name === SCRATCH_DIR_NAME || entry.name === PLACEHOLDER_MARKER)) continue
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) {
+        if (entry.isDirectory() && !entry.isSymbolicLink() && SKIP_PLACEHOLDER_DOT_DIRS.has(entry.name)) continue
+        hasHiddenExtra = true
+        continue
+      }
       const full = join(currentDir, entry.name)
       if (entry.isDirectory()) {
         if (
           depth >= MAX_SUMMARY_FILE_DEPTH
+          || scannedSubdirs >= MAX_SUMMARY_DIRS
           || SKIP_SCAN_DIRS.has(entry.name)
           || entry.name.endsWith('.git')
           || await hasVcsMarker(full)
         ) {
-          if (!hasExtraContent && await isNonEmptyDir(full)) hasExtraContent = true
+          if (omittedDirs.length < MAX_OMITTED_DIRS) {
+            if (await isNonEmptyDir(full)) omittedDirs.push(`${toPosix(relative(taskAbs, full))}/`)
+          } else if (!omittedDirsTruncated && await isNonEmptyDir(full)) {
+            omittedDirsTruncated = true
+          }
           continue
         }
-        await walk(full, depth + 1)
+        scannedSubdirs += 1
+        queue.push({ dirAbs: full, depth: depth + 1 })
       } else if (entry.isFile()) {
         const rel = toPosix(relative(taskAbs, full))
         if (rel === TEMPLATE_FILE_NAME) continue
-        hasExtraContent = true
         if (extra.length < extraCap) extra.push(rel)
+        else omittedFiles += 1
       }
     }
   }
 
-  await walk(taskAbs, 0)
   extra.sort(compareCodeUnits)
+  omittedDirs.sort(compareCodeUnits)
+  const hasExtraContent = extra.length > 0 || omittedFiles > 0 || omittedDirs.length > 0 || hasHiddenExtra
   return {
     files: hasReadme ? [TEMPLATE_FILE_NAME, ...extra] : extra,
+    omittedFiles,
+    omittedDirs,
+    omittedDirsTruncated,
     hasExtraContent,
   }
 }
 
 function collectPlaceholderExtraFiles(
   taskDir: string,
-  currentDir: string,
-  depth: number,
   ignoreScratch: boolean,
-  out: string[],
-): void {
-  if (out.length >= MAX_ASSESS_EXTRA_FILES) return
-  for (const entry of readSortedDir(currentDir)) {
-    if (out.length >= MAX_ASSESS_EXTRA_FILES) return
-    if (entry.name === '.DS_Store') continue
-    if (ignoreScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
-    const full = join(currentDir, entry.name)
-    if (entry.isDirectory()) {
-      if (entry.isSymbolicLink()) {
+): { readonly extraFiles: readonly string[]; readonly extraFilesTruncated: boolean } {
+  const extraFiles: string[] = []
+  const queue: { readonly dirAbs: string; readonly depth: number }[] = [{ dirAbs: taskDir, depth: 0 }]
+  const recordExtra = (rel: string): boolean => {
+    if (extraFiles.length < MAX_ASSESS_EXTRA_PREVIEW) {
+      extraFiles.push(rel)
+      return false
+    }
+    return true
+  }
+
+  while (queue.length > 0) {
+    const { dirAbs: currentDir, depth } = queue.shift()!
+    for (const entry of readSortedDir(currentDir)) {
+      if (entry.name === '.DS_Store') continue
+      if (ignoreScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
+      const full = join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.isSymbolicLink()) {
+          const rel = toPosix(relative(taskDir, full))
+          if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER && recordExtra(rel)) {
+            return { extraFiles, extraFilesTruncated: true }
+          }
+          continue
+        }
+        if (SKIP_PLACEHOLDER_DOT_DIRS.has(entry.name)) continue
+        if (
+          depth >= MAX_SUMMARY_FILE_DEPTH
+          || SKIP_SCAN_DIRS.has(entry.name)
+          || entry.name.endsWith('.git')
+          || hasVcsMarkerSync(full)
+        ) {
+          if (isNonEmptyDirSync(full) && recordExtra(`${toPosix(relative(taskDir, full))}/`)) {
+            return { extraFiles, extraFilesTruncated: true }
+          }
+          continue
+        }
+        queue.push({ dirAbs: full, depth: depth + 1 })
+      } else {
         const rel = toPosix(relative(taskDir, full))
-        if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER) out.push(rel)
-        continue
-      }
-      if (SKIP_PLACEHOLDER_DOT_DIRS.has(entry.name)) continue
-      if (
-        depth >= MAX_SUMMARY_FILE_DEPTH
-        || SKIP_SCAN_DIRS.has(entry.name)
-        || entry.name.endsWith('.git')
-        || hasVcsMarkerSync(full)
-      ) {
-        if (isNonEmptyDirSync(full)) out.push(`${toPosix(relative(taskDir, full))}/`)
-        continue
-      }
-      collectPlaceholderExtraFiles(taskDir, full, depth + 1, ignoreScratch, out)
-    } else {
-      const rel = toPosix(relative(taskDir, full))
-      if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER) {
-        out.push(rel)
+        if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER && recordExtra(rel)) {
+          return { extraFiles, extraFilesTruncated: true }
+        }
       }
     }
   }
+
+  return { extraFiles, extraFilesTruncated: false }
 }
 
 async function summarizeTaskDir(
@@ -675,7 +718,7 @@ async function summarizeTaskDir(
   ])
   const hasReadme = readmeInfo?.isFile() === true
   const hasPlaceholder = markerInfo !== undefined
-  const [{ files, hasExtraContent }, readmeText, scratchEntries] = await Promise.all([
+  const [{ files, omittedFiles, omittedDirs, omittedDirsTruncated, hasExtraContent }, readmeText, scratchEntries] = await Promise.all([
     collectSummaryFiles(taskAbs, hasReadme),
     hasReadme
       ? readFilePrefix(readmeAbs, state === 'active' && hasPlaceholder ? PLACEHOLDER_README_BYTES : SUMMARY_README_BYTES).catch(() => '')
@@ -686,7 +729,13 @@ async function summarizeTaskDir(
   ])
   const meta = hasReadme ? extractRecordReadmeMeta(readmeText, name) : { title: name }
   const listedExtras = files.filter(file => file !== TEMPLATE_FILE_NAME)
-  const extraFiles = listedExtras.length > 0 ? listedExtras : (hasExtraContent ? ['(nested content)'] : [])
+  const extraFiles = listedExtras.length > 0
+    ? listedExtras
+    : omittedDirs.length > 0
+      ? omittedDirs
+      : hasExtraContent
+        ? ['(nested content)']
+        : []
   const placeholderEstablished = state === 'active' && hasPlaceholder
     && !evaluatePlaceholderContent({
       readmeText,
@@ -702,6 +751,9 @@ async function summarizeTaskDir(
     taskDir: displayPath(paths, taskAbs),
     ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
     files,
+    ...(omittedFiles > 0 ? { omittedFiles } : {}),
+    ...(omittedDirs.length > 0 ? { omittedDirs } : {}),
+    ...(omittedDirsTruncated ? { omittedDirsTruncated: true as const } : {}),
     hasPlaceholder,
     ...(placeholderEstablished ? { placeholderEstablished: true as const } : {}),
     scratchEntries,
@@ -1409,13 +1461,13 @@ function assessPlaceholderTask(
   externalReferences: readonly ExternalTaskReference[],
   ignoreScratch = false,
 ): PlaceholderAssessment {
-  const extraFiles: string[] = []
-  collectPlaceholderExtraFiles(absTaskDir, absTaskDir, 0, ignoreScratch, extraFiles)
+  const { extraFiles, extraFilesTruncated } = collectPlaceholderExtraFiles(absTaskDir, ignoreScratch)
   const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   return evaluatePlaceholderContent({
     readmeText: isRegularFile(readmePath) ? readFileSync(readmePath, 'utf8') : '',
     templateText: readRecordTemplate(contextDirAbs),
     extraFiles,
+    extraFilesTruncated,
     externalReferences,
   })
 }

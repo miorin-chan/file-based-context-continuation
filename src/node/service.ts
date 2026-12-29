@@ -114,6 +114,7 @@ export type ContextRecordsExecutionResult =
     readonly contextDir: string
     readonly archiveDir: string
     readonly scope: ListRecordsScope
+    readonly includeDeadbeef: boolean
     readonly counts: RecordCounts
     readonly records: readonly TaskRecordSummary[]
   }
@@ -220,6 +221,9 @@ export interface ContextContinuationService {
   prepareHandoff(args: ParsedHandoffArgs, overrides?: PathOverrides): HandoffExecutionResult
 }
 
+/** Shared model-facing tool description for `context_records`. */
+export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated working-record directories in the configured context folder (list, create, establish, archive, restore, or audit). Pass only parameters valid for the chosen action; list returns bounded durable file excerpts per record (up to 32 files at depth <= 2, reporting omittedFiles and omittedDirs when truncated or skipped) and omits discarded deadbeef/ placeholders.'
+
 /** Shared JSON Schema for `context_records` parameters. */
 export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
   type: 'object',
@@ -234,18 +238,18 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
     scope: {
       type: 'string',
       enum: LIST_RECORDS_SCOPES,
-      description: 'List scope: active (default), archived, or all.',
+      description: 'For list only: active (default), archived, or all. Discarded deadbeef/ placeholders are omitted.',
     },
-    slug: { type: 'string', description: 'ASCII kebab-case slug without YYYY-MM-DD prefix (for create).' },
-    title: { type: 'string', description: 'Optional display title (for create).' },
-    date: { type: 'string', description: 'Optional YYYY-MM-DD date (defaults to local today).' },
-    placeholder: { type: 'boolean', description: 'Write .deadbeef placeholder on create; defaults to placeholderByDefault.' },
-    requireTemplate: { type: 'boolean', description: 'Fail when _template/README.md is missing.' },
-    task: { type: 'string', description: 'Record name, slug, or path (for establish, archive, and restore).' },
-    dropScratch: { type: 'boolean', description: 'Allow archive to delete non-empty scratch/.' },
-    establish: { type: 'boolean', description: 'Promote a .deadbeef placeholder when archiving or restoring.' },
-    forcePlaceholder: { type: 'boolean', description: 'Allow archive to route a substantive .deadbeef record into deadbeef/.' },
-    dryRun: { type: 'boolean', description: 'Preview create, establish, archive, or restore without writing.' },
+    slug: { type: 'string', description: 'For create only: ASCII kebab-case slug without YYYY-MM-DD prefix.' },
+    title: { type: 'string', description: 'For create only: optional display title.' },
+    date: { type: 'string', description: 'For create only: optional YYYY-MM-DD date (defaults to local today).' },
+    placeholder: { type: 'boolean', description: 'For create only: write .deadbeef placeholder on create; defaults to placeholderByDefault.' },
+    requireTemplate: { type: 'boolean', description: 'For create only: fail when _template/README.md is missing.' },
+    task: { type: 'string', description: 'For establish, archive, and restore only: record name, slug, or path (restore also accepts deadbeef/ records).' },
+    dropScratch: { type: 'boolean', description: 'For archive only: allow deleting non-empty scratch/.' },
+    establish: { type: 'boolean', description: 'For archive and restore only: promote a .deadbeef placeholder to a formal record.' },
+    forcePlaceholder: { type: 'boolean', description: 'For archive only: allow routing a substantive .deadbeef record into deadbeef/.' },
+    dryRun: { type: 'boolean', description: 'For create, establish, archive, and restore only: preview without writing.' },
   },
 } as const
 
@@ -333,7 +337,7 @@ export function parseContextRecordsArgs(
         const scope = optListScope(obj)
         const includeDeadbeef = optBoolean(obj, 'includeDeadbeef')
         if (includeDeadbeef !== undefined && options?.allowIncludeDeadbeef !== true) {
-          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context.')
+          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context. context_records list omits discarded deadbeef/ placeholders, while restore accepts deadbeef/ records by name, slug, or path.')
         }
         if (includeDeadbeef === true && (scope ?? 'active') === 'active') {
           throw new ContextContinuationError('invalid-input', '"includeDeadbeef" requires scope "archived" or "all".')
@@ -351,7 +355,7 @@ export function parseContextRecordsArgs(
         if (!slug) throw new ContextContinuationError('invalid-input', 'create requires a non-empty "slug".')
         const templatePath = optString(obj, 'templatePath')
         if (templatePath !== undefined && options?.allowTemplatePath !== true) {
-          throw new ContextContinuationError('invalid-input', '"templatePath" is not allowed in this context.')
+          throw new ContextContinuationError('invalid-input', '"templatePath" is not allowed in this context. Use _template/README.md inside the context directory or omit templatePath.')
         }
         return {
           action: 'create',
@@ -473,14 +477,27 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
     case 'extract':
       return finish(result.targets.map(target => target.mention))
     case 'handoff':
+      if (result.targets.length === 0) {
+        return finish([], [`No matching context links found under ${result.contextDir}/.`], 1)
+      }
       return finish(result.promptText === '' ? [] : [result.promptText])
     case 'list': {
+      const deadbeefOmittedNote = !result.includeDeadbeef && result.counts.archivedDeadbeef > 0
+        ? `${result.counts.archivedDeadbeef} discarded placeholder record(s) in ${result.archiveDir}/deadbeef/ omitted`
+        : ''
       if (result.records.length === 0) {
         if (result.scope === 'archived') {
-          return finish([`No archived context records under ${result.archiveDir}/.`])
+          return finish([deadbeefOmittedNote
+            ? `No formal archived context records under ${result.archiveDir}/ (${deadbeefOmittedNote}).`
+            : `No archived context records under ${result.archiveDir}/.`])
         }
         if (result.scope === 'all') {
-          return finish([`No active or archived context records under ${result.contextDir}/ or ${result.archiveDir}/.`])
+          return finish([deadbeefOmittedNote
+            ? `No active or formal archived context records under ${result.contextDir}/ or ${result.archiveDir}/ (${deadbeefOmittedNote}).`
+            : `No active or archived context records under ${result.contextDir}/ or ${result.archiveDir}/.`])
+        }
+        if (result.counts.archivedFormal > 0) {
+          return finish([`No active context records under ${result.contextDir}/ (${result.counts.archivedFormal} formal archived record(s) under ${result.archiveDir}/; use scope "archived" to list).`])
         }
         return finish([`No active context records under ${result.contextDir}/.`])
       }
@@ -489,25 +506,60 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
         : result.scope === 'all'
           ? `Context records (active: ${result.contextDir}/, archive: ${result.archiveDir}/):`
           : `Active records under ${result.contextDir}/:`
-      return finish([
-        header,
-        ...result.records.map((record) => {
-          const labelPath = result.scope === 'active' ? record.name : record.taskDir
-          const flags = [
-            record.state === 'archived' ? (record.archiveBucket === 'deadbeef' ? 'deadbeef' : 'archived') : '',
-            record.status,
-            record.hasPlaceholder ? 'placeholder' : '',
-            record.scratchEntries > 0 ? `scratch=${record.scratchEntries}` : '',
-          ].filter(Boolean).join(', ')
-          const extraFiles = record.files.filter(file => file !== 'README.md')
-          const filesSuffix = record.files.length === 0
-            ? ' (no README.md)'
-            : extraFiles.length > 0
-              ? ` (files: ${previewList(extraFiles, 3)})`
-              : ''
-          return `- ${labelPath}${flags ? ` [${flags}]` : ''} — ${record.title}${filesSuffix}`
-        }),
-      ])
+      const rows = result.records.map((record) => {
+        const labelPath = result.scope === 'active' ? record.name : record.taskDir
+        const rawFlags = [
+          record.state === 'archived' ? (record.archiveBucket === 'deadbeef' ? 'deadbeef' : 'archived') : '',
+          record.status,
+          record.hasPlaceholder ? 'placeholder' : '',
+          record.placeholderEstablished === true ? 'established' : '',
+          record.scratchEntries > 0 ? `scratch=${record.scratchEntries}` : '',
+        ]
+        const seenFlags = new Set<string>()
+        const dedupedFlags: string[] = []
+        for (const flag of rawFlags) {
+          if (!flag) continue
+          const key = flag.toLowerCase()
+          if (seenFlags.has(key)) continue
+          seenFlags.add(key)
+          dedupedFlags.push(flag)
+        }
+        const flags = dedupedFlags.join(', ')
+
+        const details: string[] = []
+        const hasReadme = record.readmePath !== undefined || record.files.includes('README.md')
+        if (!hasReadme) details.push('no README.md')
+
+        const extraFiles = record.files.filter(file => file !== 'README.md')
+        const omittedFiles = record.omittedFiles ?? 0
+        const totalExtraFiles = extraFiles.length + omittedFiles
+        if (totalExtraFiles > 0) {
+          if (totalExtraFiles <= 3 && omittedFiles === 0) {
+            details.push(`files: ${extraFiles.join(', ')}`)
+          } else {
+            const shown = extraFiles.slice(0, 3)
+            const remaining = totalExtraFiles - shown.length
+            details.push(`files: ${shown.join(', ')}${shown.length > 0 ? ', ' : ''}+${remaining} more`)
+          }
+        }
+
+        if (record.omittedDirs !== undefined && record.omittedDirs.length > 0) {
+          if (record.omittedDirsTruncated === true) {
+            const shown = record.omittedDirs.slice(0, 3)
+            const remaining = record.omittedDirs.length - shown.length
+            details.push(`omitted subdirs: ${shown.join(', ')}, +${remaining}+ more`)
+          } else {
+            details.push(`omitted subdirs: ${previewList(record.omittedDirs, 3)}`)
+          }
+        }
+
+        const suffix = details.length > 0 ? ` (${details.join('; ')})` : ''
+        return `- ${labelPath}${flags ? ` [${flags}]` : ''} — ${record.title}${suffix}`
+      })
+      const footer = (result.scope === 'archived' || result.scope === 'all') && deadbeefOmittedNote
+        ? [`(${deadbeefOmittedNote})`]
+        : []
+      return finish([header, ...rows, ...footer])
     }
     case 'create': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
@@ -630,6 +682,7 @@ export function createContextContinuationService(
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
+            includeDeadbeef: args.includeDeadbeef === true,
             counts,
             records,
           }

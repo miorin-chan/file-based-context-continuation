@@ -65,6 +65,7 @@ export interface PlaceholderAssessment {
   readonly substantiveChars: number
   readonly completedCheckboxes: number
   readonly extraFiles: readonly string[]
+  readonly extraFilesTruncated?: true
   readonly reasons: readonly string[]
 }
 
@@ -134,7 +135,7 @@ export function validateRecordSlug(slug: string): string {
   const dated = DATED_PREFIX_PATTERN.exec(slug)
   if (dated) {
     const rest = dated[2] || '<slug>'
-    throw new ContextContinuationError('invalid-input', `Pass the slug without a YYYY-MM-DD prefix: "${slug}". Try "${rest}" with --date ${dated[1]}.`)
+    throw new ContextContinuationError('invalid-input', `Pass the slug without a YYYY-MM-DD prefix: "${slug}". Try "${rest}" with --date ${dated[1]} (or date: "${dated[1]}").`)
   }
   if (!SLUG_PATTERN.test(slug)) {
     throw new ContextContinuationError('invalid-input', `Invalid task slug "${slug}": expected ASCII kebab-case matching ^[a-z0-9][a-z0-9-]*$.`)
@@ -270,6 +271,7 @@ export function evaluatePlaceholderContent(params: {
   readonly readmeText: string
   readonly templateText?: string
   readonly extraFiles?: readonly string[]
+  readonly extraFilesTruncated?: boolean
   readonly externalReferences?: readonly ExternalTaskReference[]
   readonly limits?: { readonly maxSubstantiveLines: number; readonly maxSubstantiveChars: number }
 }): PlaceholderAssessment {
@@ -310,8 +312,14 @@ export function evaluatePlaceholderContent(params: {
   }
 
   const reasons: string[] = []
+  const extraFilesTruncated = extraFiles.length > 0 && params.extraFilesTruncated === true
   if (extraFiles.length > 0) {
-    reasons.push(`extra files present (${extraFiles.length}: ${previewList(extraFiles)})`)
+    if (extraFilesTruncated) {
+      const shown = extraFiles.slice(0, 5)
+      reasons.push(`extra files present (more than ${shown.length}, first ${shown.length}: ${shown.join(', ')})`)
+    } else {
+      reasons.push(`extra files present (${extraFiles.length}: ${previewList(extraFiles)})`)
+    }
   }
   if (completedCheckboxes > 0) {
     reasons.push(`README.md has ${completedCheckboxes} checked item(s)`)
@@ -336,6 +344,7 @@ export function evaluatePlaceholderContent(params: {
     substantiveChars,
     completedCheckboxes,
     extraFiles,
+    ...(extraFilesTruncated ? { extraFilesTruncated: true as const } : {}),
     reasons,
   }
 }

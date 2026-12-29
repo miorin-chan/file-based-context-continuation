@@ -20,6 +20,7 @@ import {
 } from '../core/errors.js'
 import {
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+  CONTEXT_RECORDS_TOOL_DESCRIPTION,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,
@@ -116,7 +117,7 @@ function toolSuccess(payload: ContextExecutionResult) {
 const TOOL_DEFINITIONS = [
   {
     name: 'context_records',
-    description: 'Manage dated working-record directories in the configured context folder (list, create, establish, archive, restore, or audit).',
+    description: CONTEXT_RECORDS_TOOL_DESCRIPTION,
     inputSchema: {
       ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
       properties: {
@@ -215,6 +216,9 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             : {}),
         },
       )
+      if (result.targets.length === 0) {
+        throw new ContextContinuationError('not-found', `No matching context links found under ${result.contextDir}/.`)
+      }
       return {
         description: 'Context path mentions and opening prompt for a fresh session',
         messages: [{

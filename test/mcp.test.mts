@@ -141,10 +141,13 @@ test('attachMcpStreams honors .dsh/context-continuation.json unless overridden b
       { jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'context-continuation-instructions' } },
       { jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { paths: 'records/2026-12-25-demo' } } },
       { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { paths: 'override-dir/2026-12-25-demo' } } },
+      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { markdown: 'no links here' } } },
     ])
     assert.ok(fromOverride[0]!.result!.messages[0]!.content.text.includes('override-dir/'))
     assert.equal(fromOverride[1]!.error?.code, -32603)
     assert.ok(fromOverride[2]!.result!.messages[0]!.content.text.endsWith('CLI override-dir/'))
+    assert.equal(fromOverride[3]!.error?.code, -32603)
+    assert.match((fromOverride[3]!.error as { message?: string }).message ?? '', /No matching context links found under override-dir\//)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

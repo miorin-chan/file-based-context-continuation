@@ -616,7 +616,7 @@ test('one-step archive promotion, symmetric restore, deadbeef listing, and conci
     assert.ok(activeText.includes(`- ${light.name} [占位, placeholder] — 小想法\n`))
     assert.ok(!activeText.includes(`- tasks/${light.name}`))
     assert.ok(!activeText.includes('(files: README.md)'))
-    assert.ok(activeText.includes(`- ${heavy.name} [占位, placeholder] — 大工作 (files: notes.md)`))
+    assert.ok(activeText.includes(`- ${heavy.name} [占位, placeholder, established] — 大工作 (files: notes.md)`))
 
     // Archive rejects combine establish + forcePlaceholder; dryRun keeps placeholder; establish promotes & archives in one step.
     await assertErrorAsync(
@@ -850,10 +850,34 @@ test('listRecords bounds durable file summaries, skips nested VCS repos, preserv
     mkdirSync(join(root, nested.taskDir, 'a', 'b', 'c'), { recursive: true })
     writeFileSync(join(root, nested.taskDir, 'a', 'b', 'c', 'deep.md'), '# deep\n', 'utf8')
 
-    // Create 45 regular files under many-files (depth 1).
+    // Create 45 regular files under docs/ plus a top-level plan.md to verify BFS shallow-first ordering.
+    writeFileSync(join(root, many.taskDir, 'plan.md'), '# Plan\n', 'utf8')
     mkdirSync(join(root, many.taskDir, 'docs'), { recursive: true })
     for (let i = 0; i < 45; i += 1) {
       writeFileSync(join(root, many.taskDir, 'docs', `f-${String(i).padStart(2, '0')}.md`), `# ${i}\n`, 'utf8')
+    }
+
+    // Create > 16 skipped non-empty subdirs to test omittedDirsTruncated.
+    const manyDirs = await svc.executeRecords({ action: 'create', slug: 'many-dirs', date: '2026-12-28', placeholder: false })
+    assert.ok(manyDirs.action === 'create')
+    for (let i = 0; i < 18; i += 1) {
+      const dir = join(root, manyDirs.taskDir, `repo-${String(i).padStart(2, '0')}.git`)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    }
+
+    // Record missing README.md but containing an extra file.
+    const noReadmeDir = join(root, 'tasks', '2026-12-28-no-readme')
+    mkdirSync(noReadmeDir, { recursive: true })
+    writeFileSync(join(noReadmeDir, 'notes.md'), '# Notes\n', 'utf8')
+
+    // Record with English placeholder status and > 5 extra files for extraFilesTruncated + flag dedup.
+    const enStub = await svc.executeRecords({ action: 'create', slug: 'en-stub', date: '2026-12-28', placeholder: true })
+    assert.ok(enStub.action === 'create')
+    const enHeavy = await svc.executeRecords({ action: 'create', slug: 'en-heavy', date: '2026-12-28', placeholder: true })
+    assert.ok(enHeavy.action === 'create')
+    for (let i = 0; i < 8; i += 1) {
+      writeFileSync(join(root, enHeavy.taskDir, `e-${i}.md`), `# ${i}\n`, 'utf8')
     }
 
     await svc.executeRecords({ action: 'archive', task: archivedFormal.name })
@@ -861,24 +885,91 @@ test('listRecords bounds durable file summaries, skips nested VCS repos, preserv
 
     const activeList = await svc.executeRecords({ action: 'list', scope: 'active' })
     assert.ok(activeList.action === 'list')
-    assert.deepEqual(activeList.counts, { active: 2, archivedFormal: 1, archivedDeadbeef: 1 })
+    assert.equal(activeList.includeDeadbeef, false)
+    assert.deepEqual(activeList.counts, { active: 6, archivedFormal: 1, archivedDeadbeef: 1 })
     const nestedRow = activeList.records.find(r => r.name === nested.name)!
     assert.deepEqual(nestedRow.files, ['README.md'])
+    assert.deepEqual(nestedRow.omittedDirs, ['a/b/c/', 'node_modules/', 'out/bare.git/', 'out/cloned/'])
+    assert.equal(nestedRow.omittedDirsTruncated, undefined)
     assert.equal(nestedRow.placeholderEstablished, true)
     const manyRow = activeList.records.find(r => r.name === many.name)!
     assert.equal(manyRow.files.length, 32)
     assert.equal(manyRow.files[0], 'README.md')
+    assert.ok(manyRow.files.includes('plan.md'), 'BFS must retain top-level plan.md before deeper files')
+    assert.equal(manyRow.omittedFiles, 15)
+    const manyDirsRow = activeList.records.find(r => r.name === manyDirs.name)!
+    assert.equal(manyDirsRow.omittedDirs?.length, 16)
+    assert.equal(manyDirsRow.omittedDirsTruncated, true)
+
+    const activeText = formatContextResult(activeList).text
+    assert.ok(activeText.includes(`- ${many.name} [in-progress] — many-files (files: docs/f-00.md, docs/f-01.md, docs/f-02.md, +43 more)`), activeText)
+    assert.ok(activeText.includes(`- ${nested.name} [placeholder, established] — nested-repos (omitted subdirs: a/b/c/, node_modules/, out/bare.git/, +1 more)`), activeText)
+    assert.ok(activeText.includes(`- ${manyDirs.name} [in-progress] — many-dirs (omitted subdirs: repo-00.git/, repo-01.git/, repo-02.git/, +13+ more)`), activeText)
+    assert.ok(activeText.includes('- 2026-12-28-no-readme — 2026-12-28-no-readme (no README.md; files: notes.md)'), activeText)
+    assert.ok(activeText.includes(`- ${enStub.name} [placeholder] — en-stub`), activeText)
+    assert.ok(!activeText.includes('[placeholder, placeholder]'), activeText)
+    assert.ok(activeText.includes(`- ${enHeavy.name} [placeholder, established] — en-heavy`), activeText)
 
     // Plain archive still rejects the nested-repo placeholder because skipped non-empty subdirs count as extra content.
     await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: nested.name }), 'placeholder-established', /out\/cloned\/|out\/bare\.git\//)
+    // Heavy placeholder with > 5 extra files reports truncation accurately rather than "6: ..., +1 more".
+    await assertErrorAsync(
+      () => svc.executeRecords({ action: 'archive', task: enHeavy.name }),
+      'placeholder-established',
+      /extra files present \(more than 5, first 5: e-0\.md, e-1\.md, e-2\.md, e-3\.md, e-4\.md\)/,
+    )
+    const auditRes = await svc.executeRecords({ action: 'audit' })
+    assert.ok(auditRes.action === 'audit')
+    const heavyAudit = auditRes.placeholders.find(p => p.name === enHeavy.name)!
+    assert.equal(heavyAudit.assessment.extraFilesTruncated, true)
+    assert.equal(heavyAudit.assessment.extraFiles.length, 5)
 
+    // Empty-state and footer disclosures for omitted deadbeef/ and formal archives.
     const archivedList = await svc.executeRecords({ action: 'list', scope: 'archived' })
     assert.ok(archivedList.action === 'list')
-    assert.deepEqual(archivedList.counts, { active: 2, archivedFormal: 1, archivedDeadbeef: 1 })
+    assert.equal(archivedList.includeDeadbeef, false)
+    assert.deepEqual(archivedList.counts, { active: 6, archivedFormal: 1, archivedDeadbeef: 1 })
     assert.deepEqual(archivedList.records.map(r => r.name), [archivedFormal.name])
+    assert.ok(formatContextResult(archivedList).text.includes('(1 discarded placeholder record(s) in archive/tasks/deadbeef/ omitted)'))
+
     const allList = await svc.executeRecords({ action: 'list', scope: 'all', includeDeadbeef: true })
     assert.ok(allList.action === 'list')
-    assert.deepEqual(allList.counts, { active: 2, archivedFormal: 1, archivedDeadbeef: 1 })
-    assert.equal(allList.records.length, 4)
+    assert.equal(allList.includeDeadbeef, true)
+    assert.deepEqual(allList.counts, { active: 6, archivedFormal: 1, archivedDeadbeef: 1 })
+    assert.equal(allList.records.length, 8)
+    assert.ok(!formatContextResult(allList).text.includes('deadbeef/ omitted'))
+
+    // Empty handoff returns exitCode 1 with warning message.
+    const emptyHandoff = svc.prepareHandoff({ source: { kind: 'markdown', markdown: 'no context links here' } })
+    const emptyHandoffOut = formatContextResult(emptyHandoff)
+    assert.equal(emptyHandoffOut.exitCode, 1)
+    assert.deepEqual(emptyHandoffOut.lines, [])
+    assert.match(emptyHandoffOut.warnings[0]!, /No matching context links found under tasks\//)
+
+    // Empty scope='active' discloses formal archives; empty scope='archived' discloses omitted deadbeef/.
+    const emptyRoot = mkdtempSync(join(tmpdir(), 'fbcc-empty-disclose-'))
+    try {
+      const emptySvc = createContextContinuationService({ rootDir: emptyRoot, contextDir: 'tasks', placeholderByDefault: true })
+      const onlyDead = await emptySvc.executeRecords({ action: 'create', slug: 'only-dead', date: '2026-12-28' })
+      assert.ok(onlyDead.action === 'create')
+      await emptySvc.executeRecords({ action: 'archive', task: onlyDead.name })
+      assert.match(
+        formatContextResult(await emptySvc.executeRecords({ action: 'list', scope: 'archived' })).text,
+        /No formal archived context records under archive\/tasks\/ \(1 discarded placeholder record\(s\) in archive\/tasks\/deadbeef\/ omitted\)\./,
+      )
+      assert.match(
+        formatContextResult(await emptySvc.executeRecords({ action: 'list', scope: 'all' })).text,
+        /No active or formal archived context records under tasks\/ or archive\/tasks\/ \(1 discarded placeholder record\(s\) in archive\/tasks\/deadbeef\/ omitted\)\./,
+      )
+      const onlyFormal = await emptySvc.executeRecords({ action: 'create', slug: 'only-formal', date: '2026-12-28', placeholder: false })
+      assert.ok(onlyFormal.action === 'create')
+      await emptySvc.executeRecords({ action: 'archive', task: onlyFormal.name })
+      assert.match(
+        formatContextResult(await emptySvc.executeRecords({ action: 'list', scope: 'active' })).text,
+        /No active context records under tasks\/ \(1 formal archived record\(s\) under archive\/tasks\/; use scope "archived" to list\)\./,
+      )
+    } finally {
+      rmSync(emptyRoot, { recursive: true, force: true })
+    }
   }, 'fbcc-bounded-list-')
 })

@@ -77,15 +77,20 @@
   `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
   不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`（仅 MCP 工具
   入口开启 `allowPathOverrides: true` 且校验字符串类型）。
-  - `list` 输出同时携带 `archiveDir`、`counts`（`{ active, archivedFormal, archivedDeadbeef }`，
+  - `list` 输出同时携带 `archiveDir`、`includeDeadbeef`、`counts`（`{ active, archivedFormal, archivedDeadbeef }`，
     仅做顶层目录枚举以支持前端按需分段加载并即时展示页签计数）、记录 `state`（`active` / `archived`）、
-    归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、
-    有界持久文件摘要（`files`，异步非阻塞枚举并排除 `scratch/`、点文件、符号链接、
-    `SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，限定深度 ≤ 2 且最多 32 项，
-    占位启发式对被跳过非空子目录仅记录单个 `<rel>/` 标记并在 6 项处短路）以及活跃 `.deadbeef` 是否已展开的
+    归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、有界持久文件摘要（`files`，
+    按广度优先 BFS 异步非阻塞枚举以保留浅层文档，排除 `scratch/`、点文件、
+    符号链接、`SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，
+    限定深度 ≤ 2、最多 32 个文件与 64 个子目录；被截断时补充精确 `omittedFiles`，
+    被跳过的非空子目录记录在 `omittedDirs`（上限 16 项，超出时置 `omittedDirsTruncated: true`）；
+    占位启发式同样按广度优先扫描并在超过 5 项时置 `extraFilesTruncated: true`）以及活跃 `.deadbeef` 是否已展开的
   `placeholderEstablished` 标记（未展开时省略），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
-缺省排除 `deadbeef/`）。面向模型的文本输出保持精简：`create` 不附加教学性 `nextStep` / `Next:` 提示，
-`list` 在 `scope: 'active'` 时省略重复目录前缀且仅在存在 `README.md` 之外的持久文件时展示 `(files: ...)`，
+缺省排除 `deadbeef/`）。面向模型的文本输出显式披露截断与省略：`create` 不附加教学性 `nextStep` / `Next:` 提示，
+`list` 在 `scope: 'active'` 时省略重复目录前缀、对 `[placeholder]` / `[archived]` 标签去重并标注 `established`、
+在 `README.md` 缺失时始终标注 `no README.md`、按真实总数输出 `+N more` 与 `omitted subdirs:`，
+并在省略 `deadbeef/` 记录或活跃列表为空但存在正式归档时给出计数说明；
+`handoff` 未匹配到任何上下文链接时返回 `exitCode: 1` 与提示（MCP `continue-from-context` 同步报错）；
 `archive` 与 `restore` 仅在检出旧路径外部引用时附加警告行。
 `archive` 支持 `establish: true`（`--establish`，与 `forcePlaceholder` 互斥）一步完成移除 `.deadbeef`、
 晋升状态并正式归档至 `<year>/`；对称动作 `restore` 从 `<archiveBase>/<year>/`（优先）或 `deadbeef/` 将

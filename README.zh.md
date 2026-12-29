@@ -20,8 +20,12 @@
   `RecordCounts`、`resolveEffectiveContextConfig`、`readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、
   双模态 `formatContextResult`、共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
   `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
-  `list` 异步返回有界持久文件摘要（深度 ≤ 2、最多 32 项，跳过含 `.git`/`.jj` 的嵌套仓库、
-  `*.git` 裸仓与构建/缓存目录）与顶层 `counts`。
+  `list` 异步返回按广度优先（BFS）限制的有界持久文件摘要（深度 ≤ 2、最多 32 个文件、最多 64 个子目录，
+  跳过含 `.git`/`.jj` 的嵌套仓库、`*.git` 裸仓与构建/缓存目录），以及 `includeDeadbeef`、顶层 `counts`、
+  精确 `omittedFiles` 与非空跳过目录 `omittedDirs`（上限 16 项，超出时置 `omittedDirsTruncated: true`）。
+  占位启发式同样在超过 5 项后停止并置 `extraFilesTruncated: true`。
+  文本输出与工具 Schema 显式披露被省略的文件、子目录、`deadbeef/` 废稿与正式归档计数；
+  零命中的 `handoff` 返回 `exitCode: 1`（MCP `continue-from-context` 同步报错）。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。

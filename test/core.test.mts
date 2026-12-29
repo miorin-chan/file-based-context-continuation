@@ -285,8 +285,26 @@ test('pure lifecycle rules: naming, template rendering, promotion, and placehold
     externalReferences: [{ file: 'docs/DESIGN.md', line: 12 }],
   })
   assert.equal(established.looksLikePlaceholder, false)
+  assert.equal(established.extraFilesTruncated, undefined)
   assert.equal(established.completedCheckboxes, 1)
   assert.equal(established.reasons.length, 3)
+
+  const truncated = evaluatePlaceholderContent({
+    readmeText: '# Real\n',
+    extraFiles: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+    extraFilesTruncated: true,
+  })
+  assert.equal(truncated.looksLikePlaceholder, false)
+  assert.equal(truncated.extraFilesTruncated, true)
+  assert.equal(truncated.reasons[0], 'extra files present (more than 5, first 5: a.md, b.md, c.md, d.md, e.md)')
+
+  const emptyTruncated = evaluatePlaceholderContent({
+    readmeText: '# Stub\n',
+    extraFiles: [],
+    extraFilesTruncated: true,
+  })
+  assert.equal(emptyTruncated.looksLikePlaceholder, true)
+  assert.equal(emptyTruncated.extraFilesTruncated, undefined)
 
   assert.equal(isPlainObject({}), true)
   assert.equal(isPlainObject([]), false)

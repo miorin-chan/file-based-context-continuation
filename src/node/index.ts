@@ -40,6 +40,7 @@ export {
 export {
   CONTEXT_RECORDS_ACTIONS,
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+  CONTEXT_RECORDS_TOOL_DESCRIPTION,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,

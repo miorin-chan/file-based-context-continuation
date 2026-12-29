@@ -23,8 +23,13 @@ and pure record lifecycle rules.
   `resolveEffectiveContextConfig`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
   dual-modal `formatContextResult`, shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`,
   `parseContextRecordsArgs`, `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
-  `list` returns async bounded durable `files` summaries (depth <= 2, max 32 items,
-  skipping nested `.git`/`.jj` repositories, bare `*.git` dirs, and build/cache dirs) together with top-level `counts`.
+  `list` returns async breadth-first bounded durable `files` summaries (depth <= 2,
+  max 32 files, max 64 subdirs, skipping nested `.git`/`.jj` repositories, bare `*.git` dirs,
+  and build/cache dirs) together with `includeDeadbeef`, top-level `counts`, exact `omittedFiles`,
+  and non-empty skipped `omittedDirs` (capped at 16 with `omittedDirsTruncated: true`).
+  Placeholder audits also stop after 5 extra entries with `extraFilesTruncated: true`.
+  Text outputs and tool schemas disclose omitted files, subdirs, `deadbeef/` discards, and formal archives;
+  empty `handoff` results return `exitCode: 1` (and MCP `continue-from-context` returns an error).
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
