@@ -357,7 +357,23 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     assert.equal(parseContextRecordsArgs({ action: 'archive', task: 'x', limit: 5 }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'establish', task: 'x', slug: 'y' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'audit', task: 'x' }).ok, false)
-    assert.equal(parseContextRecordsArgs({ action: 'list', limit: 5 }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', limit: 5 }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'list', limit: 0 }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', limit: 101 }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', limit: 1.5 }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', limit: '5' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', offset: -1 }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', offset: '0' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', query: 'x' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', limit: 5 }, { allowWindow: false }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', offset: 1 }, { allowWindow: false }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'search' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'search', query: '   ' }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'search', query: 'ok', includeDeadbeef: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'search', query: 'ok', scope: 'active', includeDeadbeef: true }, { allowIncludeDeadbeef: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'search', query: 'ok', includeDeadbeef: true }, { allowIncludeDeadbeef: true }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'search', query: 'ok', limit: 10, offset: 2 }).ok, true)
+    assert.equal(parseContextRecordsArgs({ action: 'search', query: 'ok', limit: 10 }, { allowWindow: false }).ok, false)
     const explicitForce = parseContextRecordsArgs({ action: 'archive', task: 'x', forcePlaceholder: true })
     assert.ok(explicitForce.ok && explicitForce.value.action === 'archive' && explicitForce.value.forcePlaceholder === true)
     const legacyKey = parseContextRecordsArgs({ action: 'archive', task: 'x', longerThanUsualDeadbeef: true })
@@ -613,10 +629,11 @@ test('one-step archive promotion, symmetric restore, deadbeef listing, and conci
     assert.equal(lightRow.placeholderEstablished, undefined)
     assert.equal(heavyRow.placeholderEstablished, true)
     const activeText = formatContextResult(activeList).text
-    assert.ok(activeText.includes(`- ${light.name} [占位, placeholder] — 小想法\n`))
+    const activeLines = activeText.split('\n')
+    assert.equal(activeLines[1], `- ${heavy.name} [占位, placeholder, established] — 大工作 (files: notes.md)`)
+    assert.equal(activeLines[2], `- ${light.name} [占位, placeholder] — 小想法`)
     assert.ok(!activeText.includes(`- tasks/${light.name}`))
     assert.ok(!activeText.includes('(files: README.md)'))
-    assert.ok(activeText.includes(`- ${heavy.name} [占位, placeholder, established] — 大工作 (files: notes.md)`))
 
     // Archive rejects combine establish + forcePlaceholder; dryRun keeps placeholder; establish promotes & archives in one step.
     await assertErrorAsync(
@@ -646,8 +663,8 @@ test('one-step archive promotion, symmetric restore, deadbeef listing, and conci
     const withDeadbeef = await svc.executeRecords({ action: 'list', scope: 'all', includeDeadbeef: true })
     assert.ok(withDeadbeef.action === 'list')
     assert.deepEqual(withDeadbeef.records.map(r => [r.name, r.archiveBucket]), [
-      [light.name, 'deadbeef'],
       [heavy.name, 'formal'],
+      [light.name, 'deadbeef'],
     ])
     assert.ok(formatContextResult(withDeadbeef).text.includes('[deadbeef,'))
 
@@ -972,4 +989,134 @@ test('listRecords bounds durable file summaries, skips nested VCS repos, preserv
       rmSync(emptyRoot, { recursive: true, force: true })
     }
   }, 'fbcc-bounded-list-')
+})
+
+test('list uses newest-first sliding windows, countRecords ignores malformed year bucket entries, and search ranks hits safely', async () => {
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks' })
+    const names: string[] = []
+    for (let i = 1; i <= 25; i += 1) {
+      const day = String(i).padStart(2, '0')
+      const created = await svc.executeRecords({
+        action: 'create',
+        slug: `item-${day}`,
+        title: `Record ${day}`,
+        date: `2026-12-${day}`,
+      })
+      assert.ok(created.action === 'create')
+      names.push(created.name)
+    }
+
+    // Add malformed entries inside archive/tasks/2026/ that must not inflate countRecords.
+    mkdirSync(join(root, 'archive', 'tasks', '2026', 'not-a-record'), { recursive: true })
+    mkdirSync(join(root, 'archive', 'tasks', '2026', '2025-01-01-wrong-year'), { recursive: true })
+
+    // Default limit=20 returns newest 20 items descending.
+    const page1 = await svc.executeRecords({ action: 'list' })
+    assert.ok(page1.action === 'list')
+    assert.equal(page1.total, 25)
+    assert.equal(page1.offset, 0)
+    assert.equal(page1.limit, 20)
+    assert.equal(page1.nextOffset, 20)
+    assert.deepEqual(page1.records.map(r => r.name), [...names].reverse().slice(0, 20))
+    assert.deepEqual(page1.counts, { active: 25, archivedFormal: 0, archivedDeadbeef: 0 })
+    assert.match(formatContextResult(page1).text, /\(showing 1-20 of 25; pass offset: 20 for older records\)/)
+
+    // Sliding window via offset=20 returns oldest 5 items.
+    const page2 = await svc.executeRecords({ action: 'list', offset: 20 })
+    assert.ok(page2.action === 'list')
+    assert.equal(page2.nextOffset, undefined)
+    assert.deepEqual(page2.records.map(r => r.name), [...names].reverse().slice(20))
+    assert.match(formatContextResult(page2).text, /\(showing 21-25 of 25\)/)
+
+    // Out-of-range offset reports total clearly.
+    const pastEnd = await svc.executeRecords({ action: 'list', offset: 30 })
+    assert.ok(pastEnd.action === 'list' && pastEnd.records.length === 0 && pastEnd.total === 25)
+    assert.match(formatContextResult(pastEnd).text, /No context records at offset 30 \(total matching records: 25; use offset < 25\)\./)
+
+    // Custom limit and unbounded/UI modes.
+    const customPage = await svc.executeRecords({ action: 'list', limit: 3, offset: 2 })
+    assert.ok(customPage.action === 'list' && customPage.records.length === 3 && customPage.nextOffset === 5)
+    const unbounded = await svc.executeRecords({ action: 'list' }, { unbounded: true })
+    assert.ok(unbounded.action === 'list' && unbounded.limit === undefined && unbounded.records.length === 25)
+    const uiSvc = createContextContinuationService({ rootDir: root, contextDir: 'tasks', surface: 'ui' })
+    const uiList = await uiSvc.executeRecords({ action: 'list' })
+    assert.ok(uiList.action === 'list' && uiList.limit === undefined && uiList.records.length === 25)
+
+    // Prepare search fixtures: active title hit, active body hit with companion files, archived hit, binary/scratch/symlink traps.
+    const activeTitle = await svc.executeRecords({
+      action: 'create',
+      slug: 'vector-index-policy',
+      title: '向量索引决策',
+      date: '2026-12-28',
+    })
+    const activeBody = await svc.executeRecords({
+      action: 'create',
+      slug: 'storage-review',
+      title: 'Storage review',
+      date: '2026-12-29',
+    })
+    const archivedMatch = await svc.executeRecords({
+      action: 'create',
+      slug: 'legacy-vector-index',
+      title: '向量索引旧方案',
+      date: '2026-12-27',
+    })
+    const deadMatch = await svc.executeRecords({
+      action: 'create',
+      slug: 'dead-vector',
+      title: '向量索引草稿',
+      date: '2026-12-26',
+      placeholder: true,
+    })
+    assert.ok(activeTitle.action === 'create' && activeBody.action === 'create' && archivedMatch.action === 'create' && deadMatch.action === 'create')
+
+    writeFileSync(join(root, activeTitle.taskDir, 'README.md'), '# 向量索引决策\n- Status: in-progress\n\n暂缓启用向量索引。\n', 'utf8')
+    writeFileSync(join(root, activeBody.taskDir, 'README.md'), '# Storage review\n- Status: in-progress\n\n评估向量索引方案。\n另一行提到向量索引成本。\n第三行提到向量索引测试。\n', 'utf8')
+    writeFileSync(join(root, activeBody.taskDir, 'notes.md'), '## 补充\n这里讨论向量索引延迟。\n', 'utf8')
+    writeFileSync(join(root, activeBody.taskDir, 'blob.bin'), Buffer.from('向量索引\0binary-tail'))
+    mkdirSync(join(root, activeBody.taskDir, 'scratch'), { recursive: true })
+    writeFileSync(join(root, activeBody.taskDir, 'scratch', 'tmp.md'), 'unique-scratch-needle\n', 'utf8')
+    symlinkSync(join(root, activeTitle.taskDir, 'README.md'), join(root, activeBody.taskDir, 'linked.md'))
+
+    await svc.executeRecords({ action: 'archive', task: archivedMatch.name })
+    await svc.executeRecords({ action: 'archive', task: deadMatch.name })
+
+    // Default scope='all' ranks active before archived, title hit above body hit, omits deadbeef/, and caps excerpts at 3.
+    const found = await svc.executeRecords({ action: 'search', query: '向量索引' })
+    assert.ok(found.action === 'search')
+    assert.equal(found.scope, 'all')
+    assert.equal(found.total, 3)
+    assert.equal(found.limit, 20)
+    assert.deepEqual(found.records.map(r => r.name), [activeTitle.name, activeBody.name, archivedMatch.name])
+    assert.equal(found.records[1]!.matches.length, 3)
+    assert.ok(found.records[1]!.matches.some(m => m.file === 'notes.md'), 'expected companion file diversity in top 3 matches')
+    assert.ok(!found.records[1]!.matches.some(m => m.file === 'blob.bin' || m.file === 'linked.md'))
+    const foundText = formatContextResult(found).text
+    assert.match(foundText, /Search results for "向量索引"/)
+    assert.match(foundText, /notes\.md:2:/)
+    assert.match(foundText, /1 discarded placeholder record\(s\) in archive\/tasks\/deadbeef\/ omitted/)
+
+    // Quoted phrase search and scratch exclusion.
+    const quoted = await svc.executeRecords({ action: 'search', query: '"暂缓启用向量索引"' })
+    assert.ok(quoted.action === 'search' && quoted.total === 1 && quoted.records[0]!.name === activeTitle.name)
+    const scratchMiss = await svc.executeRecords({ action: 'search', query: 'unique-scratch-needle' })
+    assert.ok(scratchMiss.action === 'search' && scratchMiss.total === 0)
+
+    // scope='active' discloses unsearched formal archives when zero active records match.
+    const onlyArchived = await svc.executeRecords({ action: 'search', query: 'legacy-vector-index', scope: 'active' })
+    assert.ok(onlyArchived.action === 'search' && onlyArchived.total === 0)
+    assert.match(formatContextResult(onlyArchived).text, /formal archived record\(s\) under archive\/tasks\/ not searched; use scope "all" or "archived"/)
+
+    // Search windowing & abort signal.
+    const windowedSearch = await svc.executeRecords({ action: 'search', query: '向量索引', limit: 2, offset: 0 })
+    assert.ok(windowedSearch.action === 'search' && windowedSearch.records.length === 2 && windowedSearch.nextOffset === 2)
+    assert.match(formatContextResult(windowedSearch).text, /\(showing 1-2 of 3 matching record\(s\); pass offset: 2 for more\)/)
+    const aborted = new AbortController()
+    aborted.abort()
+    await assert.rejects(
+      () => svc.executeRecords({ action: 'search', query: '向量索引' }, undefined, { signal: aborted.signal }),
+      (error: unknown) => error instanceof Error && error.name === 'AbortError',
+    )
+  }, 'fbcc-window-search-')
 })

@@ -17,19 +17,26 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
   typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`), validation,
   prompt template expansion naming `context_records` / `fbcc`, 8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
-and pure record lifecycle rules.
+pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
-  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `RecordCounts`,
-  `resolveEffectiveContextConfig`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
-  dual-modal `formatContextResult`, shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`,
-  `parseContextRecordsArgs`, `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
-  `list` returns async breadth-first bounded durable `files` summaries (depth <= 2,
+  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`,
+  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD`,
+  `RecordCounts`, `RecordSearchMatch` / `SearchRecordHit`, `resolveEffectiveContextConfig`,
+  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
+  shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`
+  with `allowWindow`, `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  `list` returns newest-first records in a sliding window (default `limit: 20`, `1..100`,
+  `offset: 0`, unbounded for `surface: 'ui'` and CLI `--no-limit`) slicing candidates before summarizing;
+  `search` performs zero-dependency metadata + UTF-8 full-text search (default `scope: 'all'`,
+  active-first then relevance then newest-first, up to 3 `file:line` excerpts per record).
+  Summaries use async breadth-first bounded durable `files` excerpts (depth <= 2,
   max 32 files, max 64 subdirs, skipping nested `.git`/`.jj` repositories, bare `*.git` dirs,
   and build/cache dirs) together with `includeDeadbeef`, top-level `counts`, exact `omittedFiles`,
   and non-empty skipped `omittedDirs` (capped at 16 with `omittedDirsTruncated: true`).
   Placeholder audits also stop after 5 extra entries with `extraFilesTruncated: true`.
-  Text outputs and tool schemas disclose omitted files, subdirs, `deadbeef/` discards, and formal archives;
-  empty `handoff` results return `exitCode: 1` (and MCP `continue-from-context` returns an error).
+  Text outputs and tool schemas disclose window ranges, omitted files, subdirs,
+  `deadbeef/` discards, and unsearched/formal archives; empty `handoff` results return `exitCode: 1`
+  (and MCP `continue-from-context` returns an error).
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
@@ -45,7 +52,9 @@ fbcc prompt --dir tasks --prompt "Keep records under {{dir}}/"
 fbcc create auth-flow --title "Auth flow review" --dir tasks --placeholder
 fbcc establish auth-flow --dir tasks
 fbcc list --dir tasks
-fbcc list --all --dir tasks
+fbcc list --archived --limit 10 --offset 20 --dir tasks
+fbcc list --all --no-limit --dir tasks
+fbcc search "schema carriers" --dir tasks
 fbcc extract reply.md --dir tasks --json
 fbcc extract reply.md --dir tasks --all --no-verify --json
 fbcc handoff --task auth-flow --dir tasks --locale en
@@ -62,8 +71,8 @@ Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
 `--task <task>`, `--path <path>...`, `--stdin`.
 Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
 `--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
-List flags: `--archived`, `--all`, `--include-deadbeef` (`deadbeef/` is excluded
-unless requested with `--archived` or `--all`).
+List/search flags: `--active`, `--archived`, `--all`, `--include-deadbeef` (`deadbeef/` is excluded
+unless requested with `--archived` or `--all`), `--limit <n>` (1..100, default 20), `--offset <n>`, `--no-limit`.
 Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `archive`
 or `restore`), `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
@@ -94,7 +103,7 @@ Or invoke `runMcpStdioServer` programmatically from `@miorin/file-based-context-
 
 Capabilities:
 
-- **Tools**: `context_records` (`list`, `create`, `establish`, `archive`, `restore`, `audit`).
+- **Tools**: `context_records` (`list`, `search`, `create`, `establish`, `archive`, `restore`, `audit`).
 - **Prompts**: `context-continuation-instructions` (optional `contextDir`,
   `promptTemplate`) and `continue-from-context` (path-only `@path` / `@folder/` mentions from `task`, `markdown`,
   or newline-separated `paths`).

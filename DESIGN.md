@@ -31,9 +31,9 @@
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
-| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
-| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），仅向模型暴露 1 个统一工具 `context_records`（`list` / `create` / `establish` / `archive` / `restore` / `audit`，开启 `allowPathOverrides` 以支持 `contextDir` / `archiveRootDir` 覆盖；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
+| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records`（`list` / `search`）/ `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、窗口与搜索常量（`DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD`）、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
+| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），仅向模型暴露 1 个统一工具 `context_records`（`list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`，开启 `allowPathOverrides` 以支持 `contextDir` / `archiveRootDir` 覆盖；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
 
 `fbcc` 命令行与 `fbcc mcp` 启动壳作为独立工具置于工作区 `mio/fbcc/`（经 `miobin` 全局分发），只通过本包的 `./core`、
 `./node` 和 `./mcp` 公开模块接线。
@@ -77,19 +77,29 @@
   `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
   不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`（仅 MCP 工具
   入口开启 `allowPathOverrides: true` 且校验字符串类型）。
-  - `list` 输出同时携带 `archiveDir`、`includeDeadbeef`、`counts`（`{ active, archivedFormal, archivedDeadbeef }`，
-    仅做顶层目录枚举以支持前端按需分段加载并即时展示页签计数）、记录 `state`（`active` / `archived`）、
-    归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、有界持久文件摘要（`files`，
-    按广度优先 BFS 异步非阻塞枚举以保留浅层文档，排除 `scratch/`、点文件、
-    符号链接、`SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，
+  - `list` 改为**最新优先**（`scope: 'all'` 时活跃记录在前、正式归档在后，组内均按目录名倒序），
+    并在工具与 CLI 面启用滑动窗口（`limit` 默认 `20`，范围 `1..100`；`offset` 默认 `0`；
+    先对目录候选切片再读取摘要，`surface: 'ui'` 与 `unbounded: true` / `--no-limit` 保持全量）。
+    返回值携带 `total`、`offset`、`limit`（有界时）、`nextOffset`（尚有更早记录时）、`archiveDir`、`includeDeadbeef`、
+    `counts`（`{ active, archivedFormal, archivedDeadbeef }`，仅做顶层目录枚举且年份桶始终校验 `YYYY` 前缀匹配）、
+    记录 `state`（`active` / `archived`）、归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、
+    有界持久文件摘要（`files`，按广度优先 BFS 异步非阻塞枚举以保留浅层文档，排除 `scratch/`、
+    点文件、符号链接、`SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，
     限定深度 ≤ 2、最多 32 个文件与 64 个子目录；被截断时补充精确 `omittedFiles`，
     被跳过的非空子目录记录在 `omittedDirs`（上限 16 项，超出时置 `omittedDirsTruncated: true`）；
     占位启发式同样按广度优先扫描并在超过 5 项时置 `extraFilesTruncated: true`）以及活跃 `.deadbeef` 是否已展开的
   `placeholderEstablished` 标记（未展开时省略），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
-缺省排除 `deadbeef/`）。面向模型的文本输出显式披露截断与省略：`create` 不附加教学性 `nextStep` / `Next:` 提示，
-`list` 在 `scope: 'active'` 时省略重复目录前缀、对 `[placeholder]` / `[archived]` 标签去重并标注 `established`、
-在 `README.md` 缺失时始终标注 `no README.md`、按真实总数输出 `+N more` 与 `omitted subdirs:`，
-并在省略 `deadbeef/` 记录或活跃列表为空但存在正式归档时给出计数说明；
+缺省排除 `deadbeef/`）。
+  - `search` 提供零依赖元数据 + 全文检索（默认 `scope: 'all'`，支持空格 AND 多词、双引号短语与 NFKC/大小写折叠），
+    跳过符号链接、点路径、`scratch/`、嵌套 VCS 与构建/缓存目录以及二进制文件（单文件上限 256 KiB、每记录最多 64 个文件、
+    深度 ≤ 2），按 **活跃优先 → 相关度降序 → 最新优先** 排序，复用相同滑动窗口（默认 `limit: 20`、`offset: 0`），
+    每条记录最多返回 3 条 `file:line` 摘录（多文件命中时尽量兼顾伴生文件，单行预览上限 160 字符）。
+    DSH 界面路由通过 `surface: 'ui'` 与 `allowWindow: false` 保持全量列表并拒绝 `limit`/`offset`/`search`。
+面向模型的文本输出显式披露截断、窗口偏移与省略：`create` 不附加教学性 `nextStep` / `Next:` 提示，
+`list` / `search` 在 `scope: 'active'` 时省略重复目录前缀、
+对 `[placeholder]` / `[archived]` 标签去重并标注 `established`、在 `README.md` 缺失时始终标注 `no README.md`、
+按真实总数输出 `+N more` 与 `omitted subdirs:`，在有剩余记录或 `offset > 0` 时提示范围与下一个 `offset`，
+并在省略 `deadbeef/` 记录、`list` 活跃为空但存在正式归档或 `search` 仅查活跃但存在未搜正式归档时给出计数说明；
 `handoff` 未匹配到任何上下文链接时返回 `exitCode: 1` 与提示（MCP `continue-from-context` 同步报错）；
 `archive` 与 `restore` 仅在检出旧路径外部引用时附加警告行。
 `archive` 支持 `establish: true`（`--establish`，与 `forcePlaceholder` 互斥）一步完成移除 `.deadbeef`、

@@ -92,8 +92,11 @@ test('attachMcpStreams exposes unified tools and structured errors over newline 
       ['context_records'],
     )
     const toolDef = (lines[1]!.result!.tools as { description: string; inputSchema: { properties: Record<string, unknown> } }[])[0]!
-    assert.ok(toolDef.description.includes('restore'))
+    assert.ok(toolDef.description.includes('restore') && toolDef.description.includes('search'))
     assert.equal('includeDeadbeef' in toolDef.inputSchema.properties, false)
+    assert.equal('query' in toolDef.inputSchema.properties, true)
+    assert.equal('limit' in toolDef.inputSchema.properties, true)
+    assert.equal('offset' in toolDef.inputSchema.properties, true)
     assert.equal(lines[2]!.result!.isError, true)
     assert.equal((lines[2]!.result!.structuredContent as { code: string }).code, 'not-found')
     assert.equal(lines[3]!.error?.code, -32601)

@@ -36,6 +36,10 @@ import {
   validateRecordSlug,
   validateWorkspaceContextDir,
   applyWorkspaceContextPatch,
+  compileRecordQuery,
+  evaluateRecordSearch,
+  foldSearchText,
+  formatSearchPreview,
   isEmptyWorkspaceContextConfig,
   parseWorkspaceContextConfig,
   parseWorkspaceContextPatch,
@@ -72,7 +76,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'Store in records/ and keep {{other}} literal (records).',
   )
   const active = resolvePromptText({})
-  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
+  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = placeholder.split('\n').slice(2, 4).join('\n')
@@ -406,4 +410,60 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     requireTemplate: null,
     opening: null,
   }), {})
+})
+
+test('pure record search query compilation, preview windowing, and scoring', () => {
+  assert.throws(() => compileRecordQuery('   '), /non-empty/)
+  assert.throws(() => compileRecordQuery('"" "   "'), /at least one search term/)
+
+  assert.equal(foldSearchText('ＡＰＩ Ｖｅｃｔｏｒ'), 'api vector')
+  assert.deepEqual(compileRecordQuery('  Foo "exact phrase" foo BAR  '), {
+    raw: 'Foo "exact phrase" foo BAR',
+    phrase: 'foo exact phrase foo bar',
+    terms: ['foo', 'exact phrase', 'bar'],
+  })
+  assert.deepEqual(compileRecordQuery('"unbalanced tail query'), {
+    raw: '"unbalanced tail query',
+    phrase: 'unbalanced tail query',
+    terms: ['unbalanced', 'tail', 'query'],
+  })
+
+  const longLine = `${'prefix '.repeat(20)}TARGET_TOKEN${' suffix'.repeat(20)}`
+  const preview = formatSearchPreview(longLine, longLine.indexOf('TARGET_TOKEN'), 'TARGET_TOKEN'.length, 40)
+  assert.ok(preview.length <= 40 && preview.startsWith('…') && preview.endsWith('…') && preview.includes('TARGET_TOKEN'), preview)
+
+  const multiTerm = compileRecordQuery('向量 延迟')
+  assert.equal(evaluateRecordSearch({
+    query: multiTerm,
+    name: '2026-12-29-only-one',
+    title: '向量检索',
+    files: ['README.md'],
+    fileTexts: [{ file: 'README.md', text: '这里只有向量。' }],
+  }), undefined)
+
+  const matchedAcrossFields = evaluateRecordSearch({
+    query: multiTerm,
+    name: '2026-12-29-vector',
+    title: '向量检索',
+    status: 'in-progress',
+    files: ['README.md', 'notes.md'],
+    fileTexts: [
+      { file: 'README.md', text: '# 向量检索\n向量方案对比一\n向量方案对比二\n向量方案对比三\n' },
+      { file: 'notes.md', text: '实测延迟降低。\n' },
+    ],
+  })
+  assert.ok(matchedAcrossFields !== undefined && matchedAcrossFields.score > 0)
+  assert.equal(matchedAcrossFields.matches.length, 3)
+  assert.ok(matchedAcrossFields.matches.some(m => m.file === 'notes.md'))
+
+  const metadataOnly = evaluateRecordSearch({
+    query: compileRecordQuery('in-progress'),
+    name: '2026-12-29-meta',
+    title: 'Meta record',
+    status: 'in-progress',
+    files: ['README.md'],
+    fileTexts: [],
+  })
+  assert.ok(metadataOnly !== undefined && metadataOnly.score > 0)
+  assert.deepEqual(metadataOnly.matches, [])
 })

@@ -62,6 +62,12 @@ import {
   type MatchedContextTarget,
 } from '../core/links.js'
 
+import {
+  evaluateRecordSearch,
+  compileRecordQuery,
+  type RecordSearchMatch,
+} from '../core/search.js'
+
 export {
   DEADBEEF_ARCHIVE_DIR,
   DEFAULT_ARCHIVE_DIR,
@@ -76,6 +82,7 @@ export {
   type ArchiveBucket,
   type ExternalTaskReference,
   type PlaceholderAssessment,
+  type RecordSearchMatch,
 }
 
 const YEAR_PATTERN = /^\d{4}$/
@@ -101,6 +108,10 @@ const MAX_SUMMARY_FILES = 32
 const MAX_SUMMARY_DIRS = 64
 const MAX_OMITTED_DIRS = 16
 const MAX_ASSESS_EXTRA_PREVIEW = 5
+const MAX_SEARCHABLE_FILES = 64
+const SEARCH_FILE_MAX_BYTES = 256 * 1024
+const SEARCH_BATCH_SIZE = 16
+const BINARY_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|bz2|xz|7z|tar|wasm|woff2?|ttf|otf|mp[34]|wav|ogg|webm|sqlite3?|db)$/i
 const SUMMARY_README_BYTES = 8 * 1024
 const PLACEHOLDER_README_BYTES = 64 * 1024
 const LIST_BATCH_SIZE = 32
@@ -169,6 +180,20 @@ export interface TaskRecordSummary {
   readonly hasPlaceholder: boolean
   readonly placeholderEstablished?: true
   readonly scratchEntries: number
+}
+
+/** One record summary enriched with line-level excerpts returned by `search`. */
+export interface SearchRecordHit extends TaskRecordSummary {
+  readonly matches: readonly RecordSearchMatch[]
+}
+
+/** Sliding-window result envelope returned by `listRecords` and `searchRecords`. */
+export interface WindowedRecordsPage<T> {
+  readonly total: number
+  readonly offset: number
+  readonly limit?: number
+  readonly nextOffset?: number
+  readonly records: readonly T[]
 }
 
 /** Result returned by archiving a record directory. */
@@ -784,7 +809,7 @@ function scanArchivedDirs(
     for (const taskEntry of readSortedDir(bucketAbs)) {
       if (!taskEntry.isDirectory() || taskEntry.isSymbolicLink()) continue
       const parsed = parseRecordName(taskEntry.name)
-      if (!includeDeadbeef && (parsed === undefined || parsed.year !== bucketEntry.name)) continue
+      if (parsed === undefined || (!isDeadbeef && parsed.year !== bucketEntry.name)) continue
       const absDir = join(bucketAbs, taskEntry.name)
       if (!isInsidePath(paths.canonicalArchiveBaseAbs, canonicalizeNearest(absDir))) continue
       entries.push({
@@ -816,7 +841,7 @@ async function scanArchivedDirsAsync(
       options?.signal?.throwIfAborted()
       if (!taskEntry.isDirectory() || taskEntry.isSymbolicLink()) continue
       const parsed = parseRecordName(taskEntry.name)
-      if (!includeDeadbeef && (parsed === undefined || parsed.year !== bucketEntry.name)) continue
+      if (parsed === undefined || (!isDeadbeef && parsed.year !== bucketEntry.name)) continue
       const absDir = join(bucketAbs, taskEntry.name)
       if (!isInsidePath(paths.canonicalArchiveBaseAbs, canonicalizeNearest(absDir))) continue
       entries.push({
@@ -856,41 +881,235 @@ export async function countRecords(
   return { active, archivedFormal, archivedDeadbeef }
 }
 
-/** List active and/or archived dated records (excluding `deadbeef/` discards unless requested). */
-export async function listRecords(
+interface RecordCandidate {
+  readonly name: string
+  readonly absDir: string
+  readonly state: 'active' | 'archived'
+  readonly archiveBucket?: ArchiveBucket
+}
+
+async function collectRecordCandidates(
   paths: ResolvedContextPaths,
-  options?: { readonly scope?: ListRecordsScope; readonly includeDeadbeef?: boolean; readonly signal?: AbortSignal },
-): Promise<readonly TaskRecordSummary[]> {
+  scope: ListRecordsScope,
+  options?: { readonly includeDeadbeef?: boolean; readonly signal?: AbortSignal },
+): Promise<readonly RecordCandidate[]> {
   options?.signal?.throwIfAborted()
-  const scope: ListRecordsScope = options?.scope ?? 'active'
-  const tasks: (() => Promise<TaskRecordSummary>)[] = []
+  const candidates: RecordCandidate[] = []
   if (scope === 'active' || scope === 'all') {
-    const [templateText, entries] = await Promise.all([
-      readRecordTemplateAsync(paths.contextDirAbs),
-      readSortedDirAsync(paths.contextDirAbs),
-    ])
+    const entries = await readSortedDirAsync(paths.contextDirAbs)
+    const active: RecordCandidate[] = []
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
-      const taskAbs = join(paths.contextDirAbs, entry.name)
-      tasks.push(() => summarizeTaskDir(paths, taskAbs, entry.name, 'active', { templateText }))
+      active.push({
+        name: entry.name,
+        absDir: join(paths.contextDirAbs, entry.name),
+        state: 'active',
+      })
     }
+    active.sort((a, b) => compareCodeUnits(b.name, a.name))
+    candidates.push(...active)
   }
   if (scope === 'archived' || scope === 'all') {
     const archived = await scanArchivedDirsAsync(paths, {
       includeDeadbeef: options?.includeDeadbeef,
       signal: options?.signal,
     })
-    for (const item of archived) {
-      tasks.push(() => summarizeTaskDir(paths, item.absDir, item.name, 'archived', { archiveBucket: item.bucket }))
+    const sortedArchived = [...archived].sort((a, b) => compareCodeUnits(b.name, a.name))
+    for (const item of sortedArchived) {
+      candidates.push({
+        name: item.name,
+        absDir: item.absDir,
+        state: 'archived',
+        archiveBucket: item.bucket,
+      })
     }
   }
-  const records: TaskRecordSummary[] = []
-  for (let i = 0; i < tasks.length; i += LIST_BATCH_SIZE) {
-    options?.signal?.throwIfAborted()
-    const batch = tasks.slice(i, i + LIST_BATCH_SIZE)
-    records.push(...await Promise.all(batch.map(run => run())))
+  return candidates
+}
+
+function sliceWindow<T>(items: readonly T[], offset = 0, limit?: number): WindowedRecordsPage<T> {
+  const total = items.length
+  const records = limit === undefined ? items.slice(offset) : items.slice(offset, offset + limit)
+  const nextOffset = offset + records.length < total ? offset + records.length : undefined
+  return {
+    total,
+    offset,
+    ...(limit !== undefined ? { limit } : {}),
+    ...(nextOffset !== undefined ? { nextOffset } : {}),
+    records,
   }
-  return records
+}
+
+async function collectSearchableFiles(
+  taskAbs: string,
+  hasReadme: boolean,
+): Promise<readonly string[]> {
+  const extraCap = Math.max(0, MAX_SEARCHABLE_FILES - (hasReadme ? 1 : 0))
+  const extra: string[] = []
+  if (extraCap > 0) {
+    const queue: { readonly dirAbs: string; readonly depth: number }[] = [{ dirAbs: taskAbs, depth: 0 }]
+    let scannedSubdirs = 0
+    while (queue.length > 0 && extra.length < extraCap) {
+      const { dirAbs: currentDir, depth } = queue.shift()!
+      const entries = await readSortedDirAsync(currentDir)
+      for (const entry of entries) {
+        if (entry.name === '.DS_Store') continue
+        if (currentDir === taskAbs && (entry.name === SCRATCH_DIR_NAME || entry.name === PLACEHOLDER_MARKER)) continue
+        if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+        const full = join(currentDir, entry.name)
+        if (entry.isDirectory()) {
+          if (
+            depth >= MAX_SUMMARY_FILE_DEPTH
+            || scannedSubdirs >= MAX_SUMMARY_DIRS
+            || SKIP_SCAN_DIRS.has(entry.name)
+            || entry.name.endsWith('.git')
+            || await hasVcsMarker(full)
+          ) {
+            continue
+          }
+          scannedSubdirs += 1
+          queue.push({ dirAbs: full, depth: depth + 1 })
+        } else if (entry.isFile()) {
+          const rel = toPosix(relative(taskAbs, full))
+          if (rel === TEMPLATE_FILE_NAME || BINARY_FILE_EXT_RE.test(entry.name)) continue
+          extra.push(rel)
+          if (extra.length >= extraCap) break
+        }
+      }
+    }
+    extra.sort(compareCodeUnits)
+  }
+  return hasReadme ? [TEMPLATE_FILE_NAME, ...extra] : extra
+}
+
+async function readSearchableFileText(fileAbs: string): Promise<string | undefined> {
+  let handle
+  try {
+    handle = await open(fileAbs, OPEN_READ_FLAGS)
+    const info = await handle.stat()
+    if (!info.isFile()) return undefined
+    const buffer = Buffer.alloc(SEARCH_FILE_MAX_BYTES)
+    let offset = 0
+    while (offset < SEARCH_FILE_MAX_BYTES) {
+      const { bytesRead } = await handle.read(buffer, offset, SEARCH_FILE_MAX_BYTES - offset, null)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    const slice = buffer.subarray(0, offset)
+    if (slice.includes(0)) return undefined
+    return new TextDecoder('utf-8', { fatal: false }).decode(slice)
+  } catch {
+    return undefined
+  } finally {
+    await handle?.close()
+  }
+}
+
+/** List active and/or archived dated records newest-first in a sliding window. */
+export async function listRecords(
+  paths: ResolvedContextPaths,
+  options?: {
+    readonly scope?: ListRecordsScope
+    readonly includeDeadbeef?: boolean
+    readonly limit?: number
+    readonly offset?: number
+    readonly signal?: AbortSignal
+  },
+): Promise<WindowedRecordsPage<TaskRecordSummary>> {
+  const scope: ListRecordsScope = options?.scope ?? 'active'
+  const candidates = await collectRecordCandidates(paths, scope, options)
+  const page = sliceWindow(candidates, options?.offset ?? 0, options?.limit)
+  const hasActiveInWindow = page.records.some(item => item.state === 'active')
+  const templateText = hasActiveInWindow ? await readRecordTemplateAsync(paths.contextDirAbs) : ''
+
+  const records: TaskRecordSummary[] = []
+  for (let i = 0; i < page.records.length; i += LIST_BATCH_SIZE) {
+    options?.signal?.throwIfAborted()
+    const batch = page.records.slice(i, i + LIST_BATCH_SIZE)
+    records.push(...await Promise.all(batch.map(item => summarizeTaskDir(
+      paths,
+      item.absDir,
+      item.name,
+      item.state,
+      item.state === 'active' ? { templateText } : { archiveBucket: item.archiveBucket },
+    ))))
+  }
+  return {
+    total: page.total,
+    offset: page.offset,
+    ...(page.limit !== undefined ? { limit: page.limit } : {}),
+    ...(page.nextOffset !== undefined ? { nextOffset: page.nextOffset } : {}),
+    records,
+  }
+}
+
+/** Search record metadata and durable UTF-8 files without external indexes. */
+export async function searchRecords(
+  paths: ResolvedContextPaths,
+  options: {
+    readonly query: string
+    readonly scope?: ListRecordsScope
+    readonly includeDeadbeef?: boolean
+    readonly limit?: number
+    readonly offset?: number
+    readonly signal?: AbortSignal
+  },
+): Promise<WindowedRecordsPage<SearchRecordHit> & { readonly query: string }> {
+  const compiled = compileRecordQuery(options.query)
+  const scope: ListRecordsScope = options.scope ?? 'all'
+  const candidates = await collectRecordCandidates(paths, scope, options)
+  const hasActive = candidates.some(item => item.state === 'active')
+  const templateText = hasActive ? await readRecordTemplateAsync(paths.contextDirAbs) : ''
+
+  const scored: { readonly score: number; readonly hit: SearchRecordHit }[] = []
+  for (let i = 0; i < candidates.length; i += SEARCH_BATCH_SIZE) {
+    options.signal?.throwIfAborted()
+    const batch = candidates.slice(i, i + SEARCH_BATCH_SIZE)
+    const results = await Promise.all(batch.map(async (item) => {
+      const summary = await summarizeTaskDir(
+        paths,
+        item.absDir,
+        item.name,
+        item.state,
+        item.state === 'active' ? { templateText } : { archiveBucket: item.archiveBucket },
+      )
+      const searchableFiles = await collectSearchableFiles(item.absDir, summary.readmePath !== undefined)
+      const fileTexts: { readonly file: string; readonly text: string }[] = []
+      for (const rel of searchableFiles) {
+        const text = await readSearchableFileText(join(item.absDir, rel))
+        if (text !== undefined) fileTexts.push({ file: rel, text })
+      }
+      const evaluated = evaluateRecordSearch({
+        query: compiled,
+        name: summary.name,
+        title: summary.title,
+        status: summary.status,
+        files: searchableFiles,
+        fileTexts,
+      })
+      if (evaluated === undefined) return undefined
+      return {
+        score: evaluated.score,
+        hit: { ...summary, matches: evaluated.matches },
+      }
+    }))
+    for (const item of results) {
+      if (item !== undefined) scored.push(item)
+    }
+  }
+
+  scored.sort((a, b) => {
+    const activeDiff = (b.hit.state === 'active' ? 1 : 0) - (a.hit.state === 'active' ? 1 : 0)
+    if (activeDiff !== 0) return activeDiff
+    if (b.score !== a.score) return b.score - a.score
+    return compareCodeUnits(b.hit.name, a.hit.name)
+  })
+
+  const page = sliceWindow(scored.map(entry => entry.hit), options.offset ?? 0, options.limit)
+  return {
+    query: compiled.raw,
+    ...page,
+  }
 }
 
 function findExistingArchive(paths: ResolvedContextPaths, year: string, name: string): string | undefined {

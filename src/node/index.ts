@@ -32,8 +32,10 @@ export {
   type PlaceholderAssessment,
   type PlaceholderEntry,
   type RecordCounts,
+  type RecordSearchMatch,
   type ResolvedContextPaths,
   type RestoreTaskResult,
+  type SearchRecordHit,
   type TaskRecordSummary,
 } from './records.js'
 
@@ -41,6 +43,9 @@ export {
   CONTEXT_RECORDS_ACTIONS,
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   CONTEXT_RECORDS_TOOL_DESCRIPTION,
+  DEFAULT_RECORDS_LIMIT,
+  MAX_RECORDS_LIMIT,
+  MAX_SEARCH_MATCHES_PER_RECORD,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,

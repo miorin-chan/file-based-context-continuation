@@ -30,8 +30,13 @@ test('service and MCP emit identical structured envelopes for the shared workflo
     assert.equal(mcpCreate.content[0]!.text, formatContextResult(svcCreate).text)
 
     for (const root of Object.values(roots)) {
-      writeFileSync(join(root, 'records', '2026-12-24-flow', 'plan.md'), '# Plan\n', 'utf8')
+      writeFileSync(join(root, 'records', '2026-12-24-flow', 'plan.md'), '# Plan\nCarry schema token.\n', 'utf8')
     }
+
+    const svcSearch = await svc.executeRecords({ action: 'search', query: 'schema token', limit: 5 })
+    const mcpSearch = await mcpCall('context_records', { action: 'search', query: 'schema token', limit: 5 })
+    assert.deepEqual(mcpSearch.structuredContent, svcSearch)
+    assert.equal(mcpSearch.content[0]!.text, formatContextResult(svcSearch).text)
 
     const svcHandoff = svc.prepareHandoff({ source: { kind: 'markdown', markdown } })
     const mcpHandoffPrompt = (await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { markdown } } }))!

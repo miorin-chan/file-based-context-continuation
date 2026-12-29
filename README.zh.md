@@ -14,17 +14,23 @@
   零 Node/DOM/React 依赖的类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、
   领域错误 `ContextContinuationError` / `ContextErrorCode`（含 `httpStatusForContextErrorCode`）、目录校验、
   点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
-  默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
+  默认 `scope: 'trailing'`）、`composeHandoffPayload`、纯生命周期规则与 `./core/search.ts` 零依赖查询解析、
+  评分及预览裁剪。
 - `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
   / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、
-  `RecordCounts`、`resolveEffectiveContextConfig`、`readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、
-  双模态 `formatContextResult`、共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
+  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD`、
+  `RecordCounts`、`RecordSearchMatch` / `SearchRecordHit`、`resolveEffectiveContextConfig`、
+  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
+  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`（含 `allowWindow`）、
   `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
-  `list` 异步返回按广度优先（BFS）限制的有界持久文件摘要（深度 ≤ 2、最多 32 个文件、最多 64 个子目录，
+  `list` 按最新优先返回滑动窗口（默认 `limit: 20`、`1..100`、`offset: 0`，先切片再读摘要；
+  `surface: 'ui'` 与 `--no-limit` 保持全量）；`search` 提供零依赖元数据 + UTF-8 全文检索（默认 `scope: 'all'`，
+  活跃优先 → 相关度降序 → 最新优先，每条记录最多 3 条 `file:line` 摘录）。
+  摘要异步返回按广度优先（BFS）限制的有界持久文件列表（深度 ≤ 2、最多 32 个文件、最多 64 个子目录，
   跳过含 `.git`/`.jj` 的嵌套仓库、`*.git` 裸仓与构建/缓存目录），以及 `includeDeadbeef`、顶层 `counts`、
   精确 `omittedFiles` 与非空跳过目录 `omittedDirs`（上限 16 项，超出时置 `omittedDirsTruncated: true`）。
   占位启发式同样在超过 5 项后停止并置 `extraFilesTruncated: true`。
-  文本输出与工具 Schema 显式披露被省略的文件、子目录、`deadbeef/` 废稿与正式归档计数；
+  文本输出与工具 Schema 显式披露窗口范围、被省略的文件、子目录、`deadbeef/` 废稿与未搜/正式归档计数；
   零命中的 `handoff` 返回 `exitCode: 1`（MCP `continue-from-context` 同步报错）。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
@@ -39,7 +45,9 @@ fbcc prompt --dir tasks --prompt "请把记录写在 {{dir}}/"
 fbcc create auth-flow --title "登录流程排查" --dir tasks --placeholder
 fbcc establish auth-flow --dir tasks
 fbcc list --dir tasks
-fbcc list --all --dir tasks
+fbcc list --archived --limit 10 --offset 20 --dir tasks
+fbcc list --all --no-limit --dir tasks
+fbcc search "schema carriers" --dir tasks
 fbcc extract reply.md --dir tasks --json
 fbcc extract reply.md --dir tasks --all --no-verify --json
 fbcc handoff --task auth-flow --dir tasks --locale zh
@@ -55,7 +63,8 @@ fbcc mcp --dir tasks --locale zh
 提取与交接参数：`--all`、`--no-verify`（纯语法 `extract`）、`--task <task>`、`--path <path>...`、`--stdin`。
 创建参数：`--require-template`、`--template <path>`、`--placeholder`、
 `--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
-列表参数：`--archived`、`--all`、`--include-deadbeef`（缺省排除 `deadbeef/`，需配合 `--archived` 或 `--all` 显式开启）。
+列表与搜索参数：`--active`、`--archived`、`--all`、`--include-deadbeef`（缺省排除 `deadbeef/`，
+需配合 `--archived` 或 `--all` 显式开启）、`--limit <n>`（`1..100`，默认 `20`）、`--offset <n>`、`--no-limit`。
 归档与恢复参数：`--drop-scratch`、`--establish`（在 `archive` 或 `restore` 时一步晋升 `.deadbeef`）、
 `--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
@@ -84,7 +93,7 @@ fbcc mcp --dir tasks --locale zh
 
 提供以下能力：
 
-- **Tools**：`context_records`（`list` / `create` / `establish` / `archive` / `restore` / `audit`）。
+- **Tools**：`context_records`（`list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`）。
 - **Prompts**：`context-continuation-instructions`（可选 `contextDir`、`promptTemplate`）、
   `continue-from-context`（支持 `task`、`markdown` 或换行分隔的 `paths`，仅返回 `@path` / `@folder/` 路径与开头提示）。
 
