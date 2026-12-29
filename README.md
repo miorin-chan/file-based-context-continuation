@@ -19,10 +19,12 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 and pure record lifecycle rules.
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
-  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `resolveEffectiveContextConfig`,
-  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
-  shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`,
-  `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `RecordCounts`,
+  `resolveEffectiveContextConfig`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
+  dual-modal `formatContextResult`, shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`,
+  `parseContextRecordsArgs`, `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  `list` returns async bounded durable `files` summaries (depth <= 2, max 32 items,
+  skipping nested `.git`/`.jj` repositories, bare `*.git` dirs, and build/cache dirs) together with top-level `counts`.
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),

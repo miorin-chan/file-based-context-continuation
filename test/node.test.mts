@@ -830,3 +830,55 @@ test('extractLinks and prepareHandoff preserve trailing spaces in POSIX filename
     }
   }, 'fbcc-space-')
 })
+
+test('listRecords bounds durable file summaries, skips nested VCS repos, preserves placeholder detection, and reports counts', async () => {
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks', placeholderByDefault: true })
+    const nested = await svc.executeRecords({ action: 'create', slug: 'nested-repos', date: '2026-12-28' })
+    const many = await svc.executeRecords({ action: 'create', slug: 'many-files', date: '2026-12-28', placeholder: false })
+    const archivedFormal = await svc.executeRecords({ action: 'create', slug: 'old-formal', date: '2026-12-20', placeholder: false })
+    const archivedDead = await svc.executeRecords({ action: 'create', slug: 'old-dead', date: '2026-12-21', placeholder: true })
+    assert.ok(nested.action === 'create' && many.action === 'create' && archivedFormal.action === 'create' && archivedDead.action === 'create')
+
+    // Populate nested git worktree, bare *.git repo, node_modules, and deep subtree inside a placeholder record.
+    mkdirSync(join(root, nested.taskDir, 'out', 'cloned', '.git'), { recursive: true })
+    writeFileSync(join(root, nested.taskDir, 'out', 'cloned', 'index.ts'), 'export {}\n', 'utf8')
+    mkdirSync(join(root, nested.taskDir, 'out', 'bare.git', 'objects', 'ab'), { recursive: true })
+    writeFileSync(join(root, nested.taskDir, 'out', 'bare.git', 'objects', 'ab', 'cdef'), 'blob\n', 'utf8')
+    mkdirSync(join(root, nested.taskDir, 'node_modules', 'pkg'), { recursive: true })
+    writeFileSync(join(root, nested.taskDir, 'node_modules', 'pkg', 'index.js'), 'module.exports = {}\n', 'utf8')
+    mkdirSync(join(root, nested.taskDir, 'a', 'b', 'c'), { recursive: true })
+    writeFileSync(join(root, nested.taskDir, 'a', 'b', 'c', 'deep.md'), '# deep\n', 'utf8')
+
+    // Create 45 regular files under many-files (depth 1).
+    mkdirSync(join(root, many.taskDir, 'docs'), { recursive: true })
+    for (let i = 0; i < 45; i += 1) {
+      writeFileSync(join(root, many.taskDir, 'docs', `f-${String(i).padStart(2, '0')}.md`), `# ${i}\n`, 'utf8')
+    }
+
+    await svc.executeRecords({ action: 'archive', task: archivedFormal.name })
+    await svc.executeRecords({ action: 'archive', task: archivedDead.name })
+
+    const activeList = await svc.executeRecords({ action: 'list', scope: 'active' })
+    assert.ok(activeList.action === 'list')
+    assert.deepEqual(activeList.counts, { active: 2, archivedFormal: 1, archivedDeadbeef: 1 })
+    const nestedRow = activeList.records.find(r => r.name === nested.name)!
+    assert.deepEqual(nestedRow.files, ['README.md'])
+    assert.equal(nestedRow.placeholderEstablished, true)
+    const manyRow = activeList.records.find(r => r.name === many.name)!
+    assert.equal(manyRow.files.length, 32)
+    assert.equal(manyRow.files[0], 'README.md')
+
+    // Plain archive still rejects the nested-repo placeholder because skipped non-empty subdirs count as extra content.
+    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: nested.name }), 'placeholder-established', /out\/cloned\/|out\/bare\.git\//)
+
+    const archivedList = await svc.executeRecords({ action: 'list', scope: 'archived' })
+    assert.ok(archivedList.action === 'list')
+    assert.deepEqual(archivedList.counts, { active: 2, archivedFormal: 1, archivedDeadbeef: 1 })
+    assert.deepEqual(archivedList.records.map(r => r.name), [archivedFormal.name])
+    const allList = await svc.executeRecords({ action: 'list', scope: 'all', includeDeadbeef: true })
+    assert.ok(allList.action === 'list')
+    assert.deepEqual(allList.counts, { active: 2, archivedFormal: 1, archivedDeadbeef: 1 })
+    assert.equal(allList.records.length, 4)
+  }, 'fbcc-bounded-list-')
+})

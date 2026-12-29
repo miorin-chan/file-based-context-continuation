@@ -15,11 +15,13 @@
   领域错误 `ContextContinuationError` / `ContextErrorCode`（含 `httpStatusForContextErrorCode`）、目录校验、
   点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
   默认 `scope: 'trailing'`）、`composeHandoffPayload` 与纯生命周期规则。
-- `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步
-  `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、`resolveEffectiveContextConfig`、
-  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
-  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
+- `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
+  / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、
+  `RecordCounts`、`resolveEffectiveContextConfig`、`readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、
+  双模态 `formatContextResult`、共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`、
   `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
+  `list` 异步返回有界持久文件摘要（深度 ≤ 2、最多 32 项，跳过含 `.git`/`.jj` 的嵌套仓库、
+  `*.git` 裸仓与构建/缓存目录）与顶层 `counts`。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。

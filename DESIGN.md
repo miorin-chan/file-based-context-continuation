@@ -75,11 +75,14 @@
   给出 HTTP 状态码映射），工具解析器按 `action` 精确校验参数键并拒绝跨动作无关参数，
   默认拒绝 `templatePath`（仅 CLI `--template` 开启 `allowTemplatePath: true`）、
   `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
-  不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`
-  （仅 MCP 工具入口开启 `allowPathOverrides: true` 且校验字符串类型）。
-  `list` 输出同时携带 `archiveDir`、记录 `state`（`active` / `archived`）、
-  归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、有效持久文件清单（`files`，
-  排除 `scratch/`）以及活跃 `.deadbeef` 是否已展开的
+  不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`（仅 MCP 工具
+  入口开启 `allowPathOverrides: true` 且校验字符串类型）。
+  - `list` 输出同时携带 `archiveDir`、`counts`（`{ active, archivedFormal, archivedDeadbeef }`，
+    仅做顶层目录枚举以支持前端按需分段加载并即时展示页签计数）、记录 `state`（`active` / `archived`）、
+    归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、
+    有界持久文件摘要（`files`，异步非阻塞枚举并排除 `scratch/`、点文件、符号链接、
+    `SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，限定深度 ≤ 2 且最多 32 项，
+    占位启发式对被跳过非空子目录仅记录单个 `<rel>/` 标记并在 6 项处短路）以及活跃 `.deadbeef` 是否已展开的
   `placeholderEstablished` 标记（未展开时省略），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
 缺省排除 `deadbeef/`）。面向模型的文本输出保持精简：`create` 不附加教学性 `nextStep` / `Next:` 提示，
 `list` 在 `scope: 'active'` 时省略重复目录前缀且仅在存在 `README.md` 之外的持久文件时展示 `(files: ...)`，

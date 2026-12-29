@@ -26,6 +26,7 @@ import {
   LIST_RECORDS_SCOPES,
   archiveRecord,
   auditRecords,
+  countRecords,
   createRecord,
   establishRecord,
   extractTargets,
@@ -39,6 +40,7 @@ import {
   type EstablishTaskResult,
   type HandoffSource,
   type ListRecordsScope,
+  type RecordCounts,
   type RestoreTaskResult,
   type TaskRecordSummary,
 } from './records.js'
@@ -112,6 +114,7 @@ export type ContextRecordsExecutionResult =
     readonly contextDir: string
     readonly archiveDir: string
     readonly scope: ListRecordsScope
+    readonly counts: RecordCounts
     readonly records: readonly TaskRecordSummary[]
   }
   | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string } & CreateTaskResult)
@@ -617,13 +620,18 @@ export function createContextContinuationService(
       switch (args.action) {
         case 'list': {
           const scope: ListRecordsScope = args.scope ?? 'active'
+          const [records, counts] = await Promise.all([
+            listRecords(paths, { scope, includeDeadbeef: args.includeDeadbeef, signal: options?.signal }),
+            countRecords(paths, options?.signal),
+          ])
           return {
             ok: true,
             action: 'list',
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
-            records: await listRecords(paths, { scope, includeDeadbeef: args.includeDeadbeef, signal: options?.signal }),
+            counts,
+            records,
           }
         }
         case 'audit':

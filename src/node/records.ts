@@ -5,10 +5,12 @@
  */
 
 import {
+  constants,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -18,7 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, open, opendir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import {
   DEFAULT_CONTEXT_DIR,
@@ -82,6 +84,7 @@ const MD_FILE_PATTERN = /\.(?:mdx?|markdown)$/i
 const REF_DEF_DEST_RE = /^ {0,3}\[[^\]]+\]:[ \t]*(?:<([^>\n]+)>|([^\s\n]+))/
 const SKIP_SCAN_DIRS = new Set([
   '.git',
+  '.jj',
   'node_modules',
   'dist',
   'build',
@@ -92,6 +95,14 @@ const SKIP_SCAN_DIRS = new Set([
   'vendor',
   'target',
 ])
+const SKIP_PLACEHOLDER_DOT_DIRS = new Set(['.git', '.jj', '.claude', '.dsh'])
+const MAX_SUMMARY_FILE_DEPTH = 2
+const MAX_SUMMARY_FILES = 32
+const MAX_ASSESS_EXTRA_FILES = 6
+const SUMMARY_README_BYTES = 8 * 1024
+const PLACEHOLDER_README_BYTES = 64 * 1024
+const LIST_BATCH_SIZE = 32
+const OPEN_READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
 
 /** Resolved filesystem and display paths for one context directory configuration. */
 export interface ResolvedContextPaths {
@@ -132,6 +143,13 @@ export const LIST_RECORDS_SCOPES = ['active', 'archived', 'all'] as const
 
 /** One record-listing scope identifier. */
 export type ListRecordsScope = (typeof LIST_RECORDS_SCOPES)[number]
+
+/** Lightweight top-level record counts returned alongside listings. */
+export interface RecordCounts {
+  readonly active: number
+  readonly archivedFormal: number
+  readonly archivedDeadbeef: number
+}
 
 /** Record summary returned by record listing (active, formal archive, or optional deadbeef discard). */
 export interface TaskRecordSummary {
@@ -318,10 +336,84 @@ export function isPathWithinRoots(targetPath: string, rootPaths: readonly string
   })
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 function readSortedDir(dir: string) {
   return existsSync(dir) && statSync(dir).isDirectory()
-    ? readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    ? readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name))
     : []
+}
+
+async function readSortedDirAsync(dir: string) {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true })
+    return entries.sort((a, b) => compareCodeUnits(a.name, b.name))
+  } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+    if (code === 'ENOENT' || code === 'ENOTDIR') return []
+    throw error
+  }
+}
+
+async function isNonEmptyDir(dir: string): Promise<boolean> {
+  try {
+    const handle = await opendir(dir)
+    try {
+      return (await handle.read()) !== null
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return false
+  }
+}
+
+function isNonEmptyDirSync(dir: string): boolean {
+  try {
+    const handle = opendirSync(dir)
+    try {
+      return handle.readSync() !== null
+    } finally {
+      handle.closeSync()
+    }
+  } catch {
+    return false
+  }
+}
+
+async function hasVcsMarker(dirAbs: string): Promise<boolean> {
+  for (const marker of ['.git', '.jj']) {
+    try {
+      await lstat(join(dirAbs, marker))
+      return true
+    } catch {
+      // Marker absent.
+    }
+  }
+  return false
+}
+
+function hasVcsMarkerSync(dirAbs: string): boolean {
+  return lstatSync(join(dirAbs, '.git'), { throwIfNoEntry: false }) !== undefined
+    || lstatSync(join(dirAbs, '.jj'), { throwIfNoEntry: false }) !== undefined
+}
+
+async function readFilePrefix(fileAbs: string, maxBytes: number): Promise<string> {
+  const handle = await open(fileAbs, OPEN_READ_FLAGS)
+  try {
+    const buffer = Buffer.alloc(maxBytes)
+    let offset = 0
+    while (offset < maxBytes) {
+      const { bytesRead } = await handle.read(buffer, offset, maxBytes - offset, null)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(buffer.subarray(0, offset), { stream: offset === maxBytes })
+  } finally {
+    await handle.close()
+  }
 }
 
 function moveDirectoryAtomic(sourceAbs: string, destAbs: string): void {
@@ -474,51 +566,133 @@ function readRecordTemplate(contextDirAbs: string): string {
     ? readFileSync(file, 'utf8') : ''
 }
 
-function collectTaskFiles(
+async function readRecordTemplateAsync(contextDirAbs: string): Promise<string> {
+  const dir = join(contextDirAbs, TEMPLATE_DIR_NAME)
+  const file = join(dir, TEMPLATE_FILE_NAME)
+  const dirInfo = await lstat(dir).catch(() => undefined)
+  if (!dirInfo?.isDirectory()) return ''
+  const fileInfo = await lstat(file).catch(() => undefined)
+  if (!fileInfo?.isFile()) return ''
+  return readFile(file, 'utf8').catch(() => '')
+}
+
+async function collectSummaryFiles(
+  taskAbs: string,
+  hasReadme: boolean,
+): Promise<{ readonly files: readonly string[]; readonly hasExtraContent: boolean }> {
+  const extraCap = Math.max(0, MAX_SUMMARY_FILES - (hasReadme ? 1 : 0))
+  const extra: string[] = []
+  let hasExtraContent = false
+
+  async function walk(currentDir: string, depth: number): Promise<void> {
+    if (extra.length >= extraCap && hasExtraContent) return
+    const entries = await readSortedDirAsync(currentDir)
+    for (const entry of entries) {
+      if (extra.length >= extraCap && hasExtraContent) return
+      if (entry.name === '.DS_Store') continue
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      if (currentDir === taskAbs && entry.name === SCRATCH_DIR_NAME) continue
+      const full = join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        if (
+          depth >= MAX_SUMMARY_FILE_DEPTH
+          || SKIP_SCAN_DIRS.has(entry.name)
+          || entry.name.endsWith('.git')
+          || await hasVcsMarker(full)
+        ) {
+          if (!hasExtraContent && await isNonEmptyDir(full)) hasExtraContent = true
+          continue
+        }
+        await walk(full, depth + 1)
+      } else if (entry.isFile()) {
+        const rel = toPosix(relative(taskAbs, full))
+        if (rel === TEMPLATE_FILE_NAME) continue
+        hasExtraContent = true
+        if (extra.length < extraCap) extra.push(rel)
+      }
+    }
+  }
+
+  await walk(taskAbs, 0)
+  extra.sort(compareCodeUnits)
+  return {
+    files: hasReadme ? [TEMPLATE_FILE_NAME, ...extra] : extra,
+    hasExtraContent,
+  }
+}
+
+function collectPlaceholderExtraFiles(
   taskDir: string,
   currentDir: string,
-  options: { readonly skipDotfiles: boolean; readonly skipScratch: boolean },
+  depth: number,
+  ignoreScratch: boolean,
   out: string[],
 ): void {
+  if (out.length >= MAX_ASSESS_EXTRA_FILES) return
   for (const entry of readSortedDir(currentDir)) {
+    if (out.length >= MAX_ASSESS_EXTRA_FILES) return
     if (entry.name === '.DS_Store') continue
-    if (options.skipDotfiles && (entry.isSymbolicLink() || entry.name.startsWith('.'))) continue
-    if (options.skipScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
+    if (ignoreScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
     const full = join(currentDir, entry.name)
     if (entry.isDirectory()) {
-      if (!entry.isSymbolicLink()) collectTaskFiles(taskDir, full, options, out)
-    } else if (!options.skipDotfiles || entry.isFile()) {
+      if (entry.isSymbolicLink()) {
+        const rel = toPosix(relative(taskDir, full))
+        if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER) out.push(rel)
+        continue
+      }
+      if (SKIP_PLACEHOLDER_DOT_DIRS.has(entry.name)) continue
+      if (
+        depth >= MAX_SUMMARY_FILE_DEPTH
+        || SKIP_SCAN_DIRS.has(entry.name)
+        || entry.name.endsWith('.git')
+        || hasVcsMarkerSync(full)
+      ) {
+        if (isNonEmptyDirSync(full)) out.push(`${toPosix(relative(taskDir, full))}/`)
+        continue
+      }
+      collectPlaceholderExtraFiles(taskDir, full, depth + 1, ignoreScratch, out)
+    } else {
       const rel = toPosix(relative(taskDir, full))
-      if (options.skipDotfiles || (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER)) {
+      if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER) {
         out.push(rel)
       }
     }
   }
 }
 
-function summarizeTaskDir(
+async function summarizeTaskDir(
   paths: ResolvedContextPaths,
   taskAbs: string,
   name: string,
   state: 'active' | 'archived',
   options?: { readonly archiveBucket?: ArchiveBucket; readonly templateText?: string },
-): TaskRecordSummary {
-  const files: string[] = []
-  collectTaskFiles(taskAbs, taskAbs, { skipDotfiles: true, skipScratch: true }, files)
-  files.sort((a, b) => (a === TEMPLATE_FILE_NAME ? -1 : b === TEMPLATE_FILE_NAME ? 1 : a.localeCompare(b)))
+): Promise<TaskRecordSummary> {
   const readmeAbs = join(taskAbs, TEMPLATE_FILE_NAME)
-  const hasReadme = isRegularFile(readmeAbs)
-  const readmeText = hasReadme ? readFileSync(readmeAbs, 'utf8') : ''
+  const [readmeInfo, markerInfo, scratchInfo] = await Promise.all([
+    lstat(readmeAbs).catch(() => undefined),
+    lstat(join(taskAbs, PLACEHOLDER_MARKER)).catch(() => undefined),
+    lstat(join(taskAbs, SCRATCH_DIR_NAME)).catch(() => undefined),
+  ])
+  const hasReadme = readmeInfo?.isFile() === true
+  const hasPlaceholder = markerInfo !== undefined
+  const [{ files, hasExtraContent }, readmeText, scratchEntries] = await Promise.all([
+    collectSummaryFiles(taskAbs, hasReadme),
+    hasReadme
+      ? readFilePrefix(readmeAbs, state === 'active' && hasPlaceholder ? PLACEHOLDER_README_BYTES : SUMMARY_README_BYTES).catch(() => '')
+      : Promise.resolve(''),
+    scratchInfo?.isDirectory()
+      ? readdir(join(taskAbs, SCRATCH_DIR_NAME)).then(items => items.length, () => 0)
+      : Promise.resolve(0),
+  ])
   const meta = hasReadme ? extractRecordReadmeMeta(readmeText, name) : { title: name }
-  const hasPlaceholder = existsSync(join(taskAbs, PLACEHOLDER_MARKER))
+  const listedExtras = files.filter(file => file !== TEMPLATE_FILE_NAME)
+  const extraFiles = listedExtras.length > 0 ? listedExtras : (hasExtraContent ? ['(nested content)'] : [])
   const placeholderEstablished = state === 'active' && hasPlaceholder
     && !evaluatePlaceholderContent({
       readmeText,
       templateText: options?.templateText ?? '',
-      extraFiles: files.filter(file => file !== TEMPLATE_FILE_NAME),
+      extraFiles,
     }).looksLikePlaceholder
-  const scratchAbs = join(taskAbs, SCRATCH_DIR_NAME)
-  const scratchEntries = lstatSync(scratchAbs, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(scratchAbs).length : 0
   return {
     name,
     title: meta.title,
@@ -570,7 +744,64 @@ function scanArchivedDirs(
       })
     }
   }
-  return entries.sort((a, b) => a.name.localeCompare(b.name))
+  return entries.sort((a, b) => compareCodeUnits(a.name, b.name))
+}
+
+async function scanArchivedDirsAsync(
+  paths: ResolvedContextPaths,
+  options?: { readonly includeDeadbeef?: boolean; readonly signal?: AbortSignal },
+): Promise<readonly ScannedArchiveEntry[]> {
+  const includeDeadbeef = options?.includeDeadbeef === true
+  const entries: ScannedArchiveEntry[] = []
+  for (const bucketEntry of await readSortedDirAsync(paths.archiveBaseAbs)) {
+    options?.signal?.throwIfAborted()
+    if (!bucketEntry.isDirectory() || bucketEntry.isSymbolicLink()) continue
+    const isDeadbeef = bucketEntry.name === DEADBEEF_ARCHIVE_DIR
+    if (!YEAR_PATTERN.test(bucketEntry.name) && !(includeDeadbeef && isDeadbeef)) continue
+    const bucketAbs = join(paths.archiveBaseAbs, bucketEntry.name)
+    if (!isInsidePath(paths.canonicalArchiveBaseAbs, canonicalizeNearest(bucketAbs))) continue
+    for (const taskEntry of await readSortedDirAsync(bucketAbs)) {
+      options?.signal?.throwIfAborted()
+      if (!taskEntry.isDirectory() || taskEntry.isSymbolicLink()) continue
+      const parsed = parseRecordName(taskEntry.name)
+      if (!includeDeadbeef && (parsed === undefined || parsed.year !== bucketEntry.name)) continue
+      const absDir = join(bucketAbs, taskEntry.name)
+      if (!isInsidePath(paths.canonicalArchiveBaseAbs, canonicalizeNearest(absDir))) continue
+      entries.push({
+        name: taskEntry.name,
+        ...(parsed !== undefined ? { year: parsed.year, slug: parsed.slug } : {}),
+        bucket: isDeadbeef ? 'deadbeef' : 'formal',
+        absDir,
+        archiveDir: displayPath(paths, absDir),
+      })
+    }
+  }
+  return entries.sort((a, b) => compareCodeUnits(a.name, b.name))
+}
+
+/** Count active, formal archived, and discarded deadbeef records using top-level directory reads only. */
+export async function countRecords(
+  paths: ResolvedContextPaths,
+  signal?: AbortSignal,
+): Promise<RecordCounts> {
+  signal?.throwIfAborted()
+  const [activeEntries, archivedEntries] = await Promise.all([
+    readSortedDirAsync(paths.contextDirAbs),
+    scanArchivedDirsAsync(paths, { includeDeadbeef: true, signal }),
+  ])
+  let active = 0
+  for (const entry of activeEntries) {
+    if (entry.isDirectory() && !entry.isSymbolicLink() && parseRecordName(entry.name) !== undefined) {
+      active += 1
+    }
+  }
+  let archivedFormal = 0
+  let archivedDeadbeef = 0
+  for (const item of archivedEntries) {
+    if (item.bucket === 'deadbeef') archivedDeadbeef += 1
+    else archivedFormal += 1
+  }
+  return { active, archivedFormal, archivedDeadbeef }
 }
 
 /** List active and/or archived dated records (excluding `deadbeef/` discards unless requested). */
@@ -580,20 +811,32 @@ export async function listRecords(
 ): Promise<readonly TaskRecordSummary[]> {
   options?.signal?.throwIfAborted()
   const scope: ListRecordsScope = options?.scope ?? 'active'
-  const records: TaskRecordSummary[] = []
+  const tasks: (() => Promise<TaskRecordSummary>)[] = []
   if (scope === 'active' || scope === 'all') {
-    const templateText = readRecordTemplate(paths.contextDirAbs)
-    for (const entry of readSortedDir(paths.contextDirAbs)) {
-      options?.signal?.throwIfAborted()
+    const [templateText, entries] = await Promise.all([
+      readRecordTemplateAsync(paths.contextDirAbs),
+      readSortedDirAsync(paths.contextDirAbs),
+    ])
+    for (const entry of entries) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
-      records.push(summarizeTaskDir(paths, join(paths.contextDirAbs, entry.name), entry.name, 'active', { templateText }))
+      const taskAbs = join(paths.contextDirAbs, entry.name)
+      tasks.push(() => summarizeTaskDir(paths, taskAbs, entry.name, 'active', { templateText }))
     }
   }
   if (scope === 'archived' || scope === 'all') {
-    for (const item of scanArchivedDirs(paths, { includeDeadbeef: options?.includeDeadbeef })) {
-      options?.signal?.throwIfAborted()
-      records.push(summarizeTaskDir(paths, item.absDir, item.name, 'archived', { archiveBucket: item.bucket }))
+    const archived = await scanArchivedDirsAsync(paths, {
+      includeDeadbeef: options?.includeDeadbeef,
+      signal: options?.signal,
+    })
+    for (const item of archived) {
+      tasks.push(() => summarizeTaskDir(paths, item.absDir, item.name, 'archived', { archiveBucket: item.bucket }))
     }
+  }
+  const records: TaskRecordSummary[] = []
+  for (let i = 0; i < tasks.length; i += LIST_BATCH_SIZE) {
+    options?.signal?.throwIfAborted()
+    const batch = tasks.slice(i, i + LIST_BATCH_SIZE)
+    records.push(...await Promise.all(batch.map(run => run())))
   }
   return records
 }
@@ -1167,7 +1410,7 @@ function assessPlaceholderTask(
   ignoreScratch = false,
 ): PlaceholderAssessment {
   const extraFiles: string[] = []
-  collectTaskFiles(absTaskDir, absTaskDir, { skipDotfiles: false, skipScratch: ignoreScratch }, extraFiles)
+  collectPlaceholderExtraFiles(absTaskDir, absTaskDir, 0, ignoreScratch, extraFiles)
   const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   return evaluatePlaceholderContent({
     readmeText: isRegularFile(readmePath) ? readFileSync(readmePath, 'utf8') : '',
