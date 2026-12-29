@@ -1,7 +1,6 @@
 {
   "name": "@miorin/file-based-context-continuation",
   "version": "0.1.0",
-  "private": true,
   "license": "MIT",
   "type": "module",
   "description": "Shared core, filesystem record lifecycle, and zero-dependency stdio MCP server for file-based context continuation across agent sessions.",
@@ -55,5 +54,17 @@
   "devDependencies": {
     "@types/node": "22.20.5",
     "typescript": "5.7.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/file-based-context-continuation.git"
+  },
+  "homepage": "https://github.com/miorin-chan/file-based-context-continuation#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/file-based-context-continuation/issues"
   }
 }
