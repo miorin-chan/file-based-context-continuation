@@ -2,8 +2,9 @@
 
 [English](README.md) | 中文
 
-零运行时依赖的文件化上下文接续共享包，统一提供纯逻辑核心（`./core`）、
-适配任意 `contextDir` 的文件系统记录生命周期（`./node`）、`fbcc` CLI 与 stdio MCP Server（`./mcp`）。
+零运行时依赖的文件化上下文接续纯共享库，统一提供纯逻辑核心（`./core`）、
+适配任意 `contextDir` 的文件系统记录生命周期（`./node`）与 stdio MCP Server（`./mcp`）。
+`fbcc` 命令行与 stdio MCP 启动壳独立位于工作区 `mio/fbcc/`（经 `miobin` 全局分发）。
 
 命名理由、架构设计、不变量、其余前端规划及 `tools/task-*.mts` 退役对照见 [DESIGN.md](DESIGN.md)。
 
@@ -22,7 +23,8 @@
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
-- `./cli` / `fbcc`：命令行与 MCP 启动入口。
+
+本包不包含 `bin` 或 `./cli` 导出；命令行入口 `fbcc` 由工作区 `mio/fbcc/cli.mts` 提供。
 
 ## CLI 速览
 
@@ -65,12 +67,14 @@ fbcc mcp --dir tasks --locale zh
 {
   "mcpServers": {
     "context-continuation": {
-      "command": "node",
-      "args": ["/path/to/packages/file-based-context-continuation/dist/cli.js", "mcp", "--dir", "tasks", "--locale", "zh"]
+      "command": "fbcc",
+      "args": ["mcp", "--dir", "tasks", "--locale", "zh"]
     }
   }
 }
 ```
+
+也可以直接从 `@miorin/file-based-context-continuation/mcp` 调用 `runMcpStdioServer` 嵌入宿主进程。
 
 提供以下能力：
 

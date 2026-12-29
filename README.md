@@ -2,9 +2,11 @@
 
 English | [中文](README.zh.md)
 
-Zero-dependency shared package for file-based context continuation across agent sessions.
-It combines a pure isomorphic core (`./core`), a Node.js record lifecycle (`./node`) that works with any relative,
-nested, or external `contextDir`, the `fbcc` CLI, and a stdio MCP server (`./mcp`).
+Zero-dependency shared library for file-based context continuation across agent sessions.
+It provides a pure isomorphic core (`./core`), a Node.js record lifecycle (`./node`) that works with any relative,
+nested, or external `contextDir`, and a stdio MCP server (`./mcp`).
+The `fbcc` CLI and stdio MCP launcher shell live outside this library
+in the workspace's `mio/fbcc/` (distributed globally via `miobin`).
 
 See [DESIGN.md](DESIGN.md) (Chinese) for the naming rationale, architecture invariants, future frontend plans,
 and the mapping to retire workspace `tools/task-*.mts` scripts.
@@ -25,7 +27,9 @@ and pure record lifecycle rules.
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
-- `./cli` / `fbcc`: command-line and stdio MCP entrypoint.
+
+This package ships no `bin` or `./cli` export; install `fbcc` from the enclosing workspace
+via `miobin` (`mio/fbcc/cli.mts`).
 
 ## CLI Quick Start
 
@@ -72,12 +76,14 @@ the placeholder rules are appended automatically.
 {
   "mcpServers": {
     "context-continuation": {
-      "command": "node",
-      "args": ["/path/to/packages/file-based-context-continuation/dist/cli.js", "mcp", "--dir", "tasks", "--locale", "en"]
+      "command": "fbcc",
+      "args": ["mcp", "--dir", "tasks", "--locale", "en"]
     }
   }
 }
 ```
+
+Or invoke `runMcpStdioServer` programmatically from `@miorin/file-based-context-continuation/mcp`.
 
 Capabilities:
 

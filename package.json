@@ -4,12 +4,11 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Shared core, filesystem record lifecycle, CLI (fbcc), and zero-dependency stdio MCP server for file-based context continuation across agent sessions.",
+  "description": "Shared core, filesystem record lifecycle, and zero-dependency stdio MCP server for file-based context continuation across agent sessions.",
   "keywords": [
     "context-continuation",
     "continuation",
     "mcp",
-    "cli",
     "tasks",
     "markdown",
     "handoff",
@@ -18,9 +17,6 @@
   "sideEffects": false,
   "engines": {
     "node": ">=22.18.0"
-  },
-  "bin": {
-    "fbcc": "./dist/cli.js"
   },
   "exports": {
     ".": {
@@ -38,10 +34,6 @@
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",
       "default": "./dist/mcp/index.js"
-    },
-    "./cli": {
-      "types": "./dist/cli.d.ts",
-      "default": "./dist/cli.js"
     }
   },
   "files": [

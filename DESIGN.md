@@ -22,8 +22,10 @@
    将占位目录晋升为正式记录、列出活跃记录、清理 `scratch/`、递归扫描外部 Markdown 引用并原子归档至推导或指定的归档目录，
    以及生成只传路径（不内联正文）的新会话交接目标。
 
-本包把这两类职责收敛进零运行时依赖的共享仓库，向 **DSH 插件**、
-**CLI (`fbcc`)** 与 **stdio MCP Server (`fbcc mcp`)** 三个前端提供同一份实现，避免各自复制解析逻辑或目录规则。
+本包把这两类职责收敛进零运行时依赖的纯共享库（导出 `./core`、
+`./node`、`./mcp`，不含 `bin` 或 CLI 入口），向 **DSH 插件**、
+工作区 `mio/fbcc/` 提供的 **CLI (`fbcc`)** 以及 **stdio MCP Server (`fbcc mcp`)** 三个前端提供同一份实现，
+避免各自复制解析逻辑或目录规则。
 
 ## 分层与导出契约
 
@@ -32,7 +34,9 @@
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload` 以及 `./core/lifecycle.ts` 纯规则。 |
 | `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、双模态渲染器 `formatContextResult`、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
 | `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），仅向模型暴露 1 个统一工具 `context_records`（`list` / `create` / `establish` / `archive` / `restore` / `audit`，开启 `allowPathOverrides` 以支持 `contextDir` / `archiveRootDir` 覆盖；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`），不暴露 `resources/*`。 |
-| `./cli` / `bin.fbcc` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的 CLI 薄适配器：`prompt`（含 `--prompt`）、`extract`（默认尾簇与磁盘核验，`--all` 全文，`--no-verify` 仅语法）、`handoff`（支持 `--task`、`--path`、`--stdin` 或单参数自动识别）、`create`（支持 `--template`）、`establish`、`list`（`--archived` / `--all` / `--include-deadbeef`）、`archive`（`--drop-scratch` / `--establish` / `--force-placeholder`）、`restore`（`--establish` / `--dry-run`）、`audit`、`mcp`。 |
+
+`fbcc` 命令行与 `fbcc mcp` 启动壳作为独立工具置于工作区 `mio/fbcc/`（经 `miobin` 全局分发），只通过本包的 `./core`、
+`./node` 和 `./mcp` 公开模块接线。
 
 ### 核心不变量
 
@@ -116,8 +120,9 @@
    归档与恢复并接续）、工作区右键菜单（管理记录跳转与相对路径 `Modal`）与详情页实时设置面板；
    宿主消费 `./core` 与 `./node` 提供根会话 `systemPrompt.section` 注入、
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
-2. **CLI `fbcc`**：覆盖提示词输出、链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，
-   支持 `--dir`、`--archive-dir`、`--require-template`、`--template`、`--force-placeholder`、`--json` 与 `--dry-run`。
+2. **CLI `fbcc`**（位于工作区 `mio/fbcc/`，经 `miobin` 全局分发）：覆盖提示词输出、链接提取、交接文本生成、
+   记录创建/晋升/列表/归档/审计与启动 MCP Server，支持 `--dir`、`--archive-dir`、`--require-template`、
+   `--template`、`--force-placeholder`、`--json` 与 `--dry-run`。
 3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、
    Antigravity 等），通过 1 个统一工具 `context_records` 管理记录生命周期，
    通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。
@@ -138,15 +143,16 @@
 | `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--force-placeholder`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描（审计统一使用 `fbcc audit`，已移除旧别名 `--longer-than-usual-deadbeef` 与 `archive --audit`）。 |
 | `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与内部 `assessPlaceholderTask`（由 `archive` / `audit` 调用） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
 
-`default-workspace` 已退役 `tools/task-*.mts`，并在 `AGENTS.local.md`、`tasks/README.md`
-与 `tasks/_template/README.md` 中直接调用完整入口 `node packages/file-based-context-continuation/dist/cli.js`（传
-入 `--placeholder --require-template` 保持本地占位习惯）。
+`default-workspace` 已退役 `tools/task-*.mts`，并在 `AGENTS.local.md`、
+`tasks/README.md` 与 `tasks/_template/README.md` 中改用 `fbcc`（源码位于 `mio/fbcc/cli.mts`，
+通过 `.dsh/context-continuation.json` 保持本地占位与模板要求）。
 
 ## 验收标准
 
 - `tsconfig.core.json` 严格通过，确保 `./core` 不引入 Node、DOM 或 React 符号。
-- `npm run check` 覆盖 `core`、`node`、`mcp`、`cli` 全部单测与子进程端到端测试、类型检查及 `dist/` 新鲜度检查，
-  完整覆盖原 `tools/task-*.test.mts` 语义及嵌套/外部 `contextDir`、`establish` 与含 `%` 文件名场景。
+- `npm run check` 覆盖 `core`、`node`、`mcp` 全部单测、类型检查及 `dist/` 新鲜度检查，
+  完整覆盖原 `tools/task-*.test.mts` 语义及嵌套/外部 `contextDir`、
+  `establish` 与含 `%` 文件名场景（`fbcc` CLI 子进程测试位于工作区 `mio/fbcc/cli.test.mts`）。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
   不暴露 `resources/list` 与 `resources/read`，且 `continue-from-context` 仅返回纯路径提示文本。
 - `plugins/dsh-file-based-context-continuation` 仅通过 `link:` 依赖消费 `./core` 与 `./node`，不重复维护链接解析、
