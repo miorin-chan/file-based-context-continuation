@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 — 2026-12-29
+
+- Added windowed record listing and full-text search.
+- Bounded record file summaries, added async scoped list counts, and disclosed omitted files, subdirectories,
+  and `.deadbeef` counts in agent outputs.
+- Synced common `.gitignore` rules.
+
 ## 0.1.0
 
 - Initial extraction of the pure core (`./core`), Node filesystem record lifecycle (`./node`),
