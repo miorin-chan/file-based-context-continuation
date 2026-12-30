@@ -79,6 +79,12 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   const lifecycle = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: '{{lifecycle}}' } })
   assert.ok(placeholder.includes(lifecycle) && lifecycle.includes('placeholder: false') && lifecycle.includes('`body`'))
   assert.ok(placeholder.includes('context_records') && placeholder.includes('read-only background') && !placeholder.includes('.deadbeef'))
+  for (const prompt of [active, placeholder]) {
+    assert.equal(prompt.match(/session history/g)?.length, 1)
+    assert.ok(prompt.includes('only on request or for missing evidence that affects the next step'))
+    assert.ok(prompt.includes('Verify attribution against the original message'))
+  }
+  assert.doesNotMatch(lifecycle, /session history/)
   // Custom template identical to built-in text stays custom (appends lifecycle rather than swapping templates).
   assert.equal(
     resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: DEFAULT_PROMPT_TEMPLATE } }),

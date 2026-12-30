@@ -31,7 +31,8 @@ export const PLACEHOLDER_LIFECYCLE_RULE = lifecycleRule(
 function composeBuiltinPrompt(lifecycleRule: string): string {
   return [
     lifecycleRule,
-    '- Keep README.md current for the next session with goals, decisions, verified progress and remaining steps. FBCC manages metadata.',
+    '- Keep README.md current with goals, decisions, verified progress and next steps. FBCC handles metadata.',
+    '- Use available session history only on request or for missing evidence that affects the next step. Verify attribution against the original message.',
     '- End the final reply with a single trailing list of Markdown links to this task’s active record directory (trailing `/`) or its files, if any.',
   ].join('\n')
 }
