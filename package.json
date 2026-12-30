@@ -1,6 +1,6 @@
 {
   "name": "@miorin/file-based-context-continuation",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "type": "module",
   "description": "Shared core, filesystem record lifecycle, and zero-dependency stdio MCP server for file-based context continuation across agent sessions.",

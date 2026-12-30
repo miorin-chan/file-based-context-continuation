@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 — 2026-12-30
+
+- Create records from verbatim Markdown and track draft status in separate metadata.
+
 ## 0.1.1 — 2026-12-29
 
 - Added windowed record listing and full-text search.
