@@ -88,16 +88,15 @@ export type ParsedContextRecordsArgs =
     readonly offset?: number
   }
   | { readonly action: 'audit' }
-  | {
+  | ({
     readonly action: 'create'
     readonly slug: string
     readonly title?: string
     readonly date?: string
     readonly placeholder?: boolean
     readonly requireTemplate?: boolean
-    readonly templatePath?: string
     readonly dryRun?: boolean
-  }
+  } & ({ readonly body: string; readonly templatePath?: never } | { readonly templatePath?: string; readonly body?: never }))
   | { readonly action: 'establish'; readonly task: string; readonly dryRun?: boolean }
   | {
     readonly action: 'archive'
@@ -276,7 +275,7 @@ export interface ContextContinuationService {
 }
 
 /** Shared model-facing tool description for `context_records`. */
-export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated working-record directories in the configured context folder (list, search, create, establish, archive, restore, or audit). Pass only parameters valid for the chosen action; list returns newest-first records in a sliding window (default limit 20, max 100) with bounded durable file excerpts (up to 32 files at depth <= 2, reporting omittedFiles and omittedDirs when truncated or skipped); search matches record metadata and durable UTF-8 text (default scope "all", returning up to 3 file:line excerpts per record); both omit discarded deadbeef/ placeholders.'
+export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated work records. List and search omit discarded drafts. Restore accepts them by name, slug or path.'
 
 /** Shared JSON Schema for `context_records` parameters. */
 export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
@@ -284,38 +283,29 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
   additionalProperties: false,
   required: ['action'],
   properties: {
-    action: {
-      type: 'string',
-      enum: CONTEXT_RECORDS_ACTIONS,
-      description: 'Lifecycle action: list, search, create, establish, archive, restore, or audit records.',
-    },
+    action: { type: 'string', enum: CONTEXT_RECORDS_ACTIONS },
     scope: {
       type: 'string',
       enum: LIST_RECORDS_SCOPES,
-      description: 'For list (default: active) and search (default: all): active, archived, or all. Discarded deadbeef/ placeholders are omitted.',
+      description: 'Defaults to active for list, all for search.',
     },
     query: {
       type: 'string',
-      description: 'For search only: non-empty query matching record dates/slugs, titles, statuses, filenames, and durable text (space-separated terms use AND; quote exact phrases with "...").',
+      description: 'Search metadata and text. Terms use AND. Quote phrases.',
     },
-    limit: {
-      type: 'integer',
-      description: 'For list and search only: maximum records to return (integer 1..100, default 20).',
-    },
-    offset: {
-      type: 'integer',
-      description: 'For list and search only: 0-based record offset to slide the window (integer >= 0, default 0).',
-    },
-    slug: { type: 'string', description: 'For create only: ASCII kebab-case slug without YYYY-MM-DD prefix.' },
-    title: { type: 'string', description: 'For create only: optional display title.' },
-    date: { type: 'string', description: 'For create only: optional YYYY-MM-DD date (defaults to local today).' },
-    placeholder: { type: 'boolean', description: 'For create only: write .deadbeef placeholder on create; defaults to placeholderByDefault.' },
-    requireTemplate: { type: 'boolean', description: 'For create only: fail when _template/README.md is missing.' },
-    task: { type: 'string', description: 'For establish, archive, and restore only: record name, slug, or path (restore also accepts deadbeef/ records).' },
-    dropScratch: { type: 'boolean', description: 'For archive only: allow deleting non-empty scratch/.' },
-    establish: { type: 'boolean', description: 'For archive and restore only: promote a .deadbeef placeholder to a formal record.' },
-    forcePlaceholder: { type: 'boolean', description: 'For archive only: allow routing a substantive .deadbeef record into deadbeef/.' },
-    dryRun: { type: 'boolean', description: 'For create, establish, archive, and restore only: preview without writing.' },
+    limit: { type: 'integer', description: `List/search page size 1..${MAX_RECORDS_LIMIT} (default ${DEFAULT_RECORDS_LIMIT}).` },
+    offset: { type: 'integer', description: 'List/search starting index (>= 0).' },
+    slug: { type: 'string', description: 'Create requires ASCII kebab-case without date.' },
+    title: { type: 'string', description: 'Create display title.' },
+    body: { type: 'string', description: 'Create README.md verbatim. Omit for template.' },
+    date: { type: 'string', description: 'Create date YYYY-MM-DD (default today).' },
+    placeholder: { type: 'boolean', description: 'Create as draft (true) or established (false).' },
+    requireTemplate: { type: 'boolean', description: 'Require a template when creating without body.' },
+    task: { type: 'string', description: 'Establish/archive/restore by name, slug or path.' },
+    dropScratch: { type: 'boolean', description: 'Archive and delete scratch/ contents.' },
+    establish: { type: 'boolean', description: 'Promote draft on archive or restore.' },
+    forcePlaceholder: { type: 'boolean', description: 'Archive as discarded draft despite protection.' },
+    dryRun: { type: 'boolean', description: 'Preview writes.' },
   },
 } as const
 
@@ -382,7 +372,7 @@ const ALLOWED_KEYS_BY_ACTION: Readonly<Record<ContextRecordsAction, ReadonlySet<
   list: new Set(['action', 'scope', 'includeDeadbeef', 'limit', 'offset']),
   search: new Set(['action', 'query', 'scope', 'includeDeadbeef', 'limit', 'offset']),
   audit: new Set(['action']),
-  create: new Set(['action', 'slug', 'title', 'date', 'placeholder', 'requireTemplate', 'templatePath', 'dryRun']),
+  create: new Set(['action', 'slug', 'title', 'body', 'date', 'placeholder', 'requireTemplate', 'templatePath', 'dryRun']),
   establish: new Set(['action', 'task', 'dryRun']),
   archive: new Set(['action', 'task', 'dropScratch', 'establish', 'forcePlaceholder', 'dryRun']),
   restore: new Set(['action', 'task', 'establish', 'dryRun']),
@@ -472,14 +462,18 @@ export function parseContextRecordsArgs(
         if (templatePath !== undefined && options?.allowTemplatePath !== true) {
           throw new ContextContinuationError('invalid-input', '"templatePath" is not allowed in this context. Use _template/README.md inside the context directory or omit templatePath.')
         }
+        const body = optString(obj, 'body')
+        if (body !== undefined && templatePath !== undefined) {
+          throw new ContextContinuationError('invalid-input', 'Cannot combine "body" and "templatePath" on create.')
+        }
         return {
           action: 'create',
           slug,
           title: optString(obj, 'title'),
+          ...(body === undefined ? { templatePath } : { body }),
           date: optString(obj, 'date'),
           placeholder: optBoolean(obj, 'placeholder'),
           requireTemplate: optBoolean(obj, 'requireTemplate'),
-          templatePath,
           dryRun: optBoolean(obj, 'dryRun'),
         }
       }
@@ -579,23 +573,11 @@ export function parseHandoffArgs(
 
 function formatRecordSummaryRow(record: TaskRecordSummary, scope: ListRecordsScope): string {
   const labelPath = scope === 'active' ? record.name : record.taskDir
-  const rawFlags = [
+  const flags = [
     record.state === 'archived' ? (record.archiveBucket === 'deadbeef' ? 'deadbeef' : 'archived') : '',
-    record.status,
     record.hasPlaceholder ? 'placeholder' : '',
-    record.placeholderEstablished === true ? 'established' : '',
     record.scratchEntries > 0 ? `scratch=${record.scratchEntries}` : '',
-  ]
-  const seenFlags = new Set<string>()
-  const dedupedFlags: string[] = []
-  for (const flag of rawFlags) {
-    if (!flag) continue
-    const key = flag.toLowerCase()
-    if (seenFlags.has(key)) continue
-    seenFlags.add(key)
-    dedupedFlags.push(flag)
-  }
-  const flags = dedupedFlags.join(', ')
+  ].filter(Boolean).join(', ')
 
   const details: string[] = []
   const hasReadme = record.readmePath !== undefined || record.files.includes('README.md')
@@ -732,12 +714,12 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
     }
     case 'create': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
-      const marker = result.placeholderPath !== undefined ? ' [placeholder]' : ''
+      const marker = result.hasPlaceholder ? ' [placeholder]' : ''
       return finish([`${prefix}Created ${result.readmePath}${marker}`])
     }
     case 'establish': {
       const prefix = result.dryRun ? '[dry-run] ' : ''
-      const note = !result.hadPlaceholder && !result.updatedStatus ? ' (already active)' : ''
+      const note = result.hadPlaceholder ? '' : ' (already active)'
       return finish([`${prefix}Established ${result.taskDir}${note}`])
     }
     case 'archive': {
@@ -761,10 +743,10 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
         ...result.duplicates.map(dup => `duplicate: ${dup.taskDir} also exists at ${dup.archiveDir}`),
         ...result.nonEmptyScratch.map(item => `non-empty scratch: ${item.scratchDir} (${item.entries.length} entries: ${previewList(item.entries)})`),
         ...result.placeholders.map((item) => {
-          const state = item.assessment.looksLikePlaceholder
-            ? `unestablished (${item.assessment.substantiveLines} line(s), ${item.assessment.substantiveChars} char(s) beyond template)`
-            : `established: ${item.assessment.reasons.join('; ')}`
-          return `warning: placeholder ${item.taskDir} (${state})`
+          const protection = item.assessment.discardProtected
+            ? ` (discard protected: ${item.assessment.reasons.join('; ')})`
+            : ''
+          return `warning: placeholder ${item.taskDir}${protection}`
         }),
       ]
       if (result.duplicates.length > 0 || result.nonEmptyScratch.length > 0) {
@@ -890,6 +872,7 @@ export function createContextContinuationService(
           const created = createRecord(paths, {
             slug: args.slug,
             title: args.title,
+            body: args.body,
             date: args.date,
             placeholder: args.placeholder ?? effective.placeholderByDefault,
             requireTemplate: args.requireTemplate ?? effective.requireTemplate,

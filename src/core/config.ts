@@ -15,22 +15,24 @@ export const DEFAULT_ARCHIVE_DIR = 'archive'
 /** Workspace-relative path for project-committed continuation settings. */
 export const WORKSPACE_CONFIG_RELATIVE_PATH = '.dsh/context-continuation.json'
 
-/** Built-in lifecycle rule for active-record-by-default mode. */
-export const ACTIVE_LIFECYCLE_RULE = '- For substantive work (investigation, design, multi-step implementation, or staged debugging; skip trivial one-off Q&A), manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check existing records first (`list` or `search`), reuse an existing record when continuing that task (including active `{{dir}}/` paths referenced with `@` at session start; treat archived references as read-only background and `create` a new record under `{{dir}}/` for follow-up work), or scaffold `{{dir}}/YYYY-MM-DD-<slug>/README.md` (`create`); archive completed or discarded records (`archive`, with `dropScratch: true` when `scratch/` is non-empty) once no open items remain.'
+function lifecycleRule(scope: string, creation: string): string {
+  return [
+    `- ${scope}, manage \`{{dir}}/\` via \`context_records\` or \`fbcc\`. Reuse the active record (\`@\` reference, \`list\` or \`search\`). Archives are read-only background.`,
+    `- For new work, \`create\` with the full Markdown \`body\`. ${creation} Use \`archive\` when no open items remain.`,
+  ].join('\n')
+}
 
-/** Built-in lifecycle rules for `.deadbeef` placeholder-by-default mode. */
-export const PLACEHOLDER_LIFECYCLE_RULE = [
-  '- Manage records under `{{dir}}/` with `context_records` (or the `fbcc` CLI) instead of manual `mkdir`/`mv`: check existing records first (`list` or `search`) and reuse an existing record when continuing that task (including active `{{dir}}/` paths referenced with `@` at session start; treat archived references as read-only background and `create` a new record under `{{dir}}/` for follow-up work). Otherwise start every new session—including exploratory discussions—by creating a `.deadbeef` placeholder record under `{{dir}}/YYYY-MM-DD-<slug>/` (`create`).',
-  '- Keep `.deadbeef` intact while an idea remains exploratory (brief notes only: <= 8 substantive lines / 400 chars, no checked items or extra files): call `establish` only once active work is confirmed (removing `.deadbeef` and promoting status), or call `archive` directly with `.deadbeef` intact to route unestablished ideas into `deadbeef/` (pass `forcePlaceholder: true` if an abandoned draft outgrew the heuristic limits; pass `dropScratch: true` when `scratch/` is non-empty).',
-].join('\n')
+export const ACTIVE_LIFECYCLE_RULE = lifecycleRule('For substantive work', 'Records start established.')
+export const PLACEHOLDER_LIFECYCLE_RULE = lifecycleRule(
+  'For every session, including exploration',
+  'Drafts are the default. Use `placeholder: false` for confirmed work or `establish` an existing draft when confirmed.',
+)
 
 function composeBuiltinPrompt(lifecycleRule: string): string {
   return [
-    'File-based context continuation (`{{dir}}/`):',
-    '- Maintain concise, durable working records under `{{dir}}/` so a fresh session can continue from files alone without prior chat history.',
     lifecycleRule,
-    '- Keep only high-signal state in those files: goal and scope, confirmed decisions, current progress and verification status, and concrete remaining steps—update them in place instead of dumping raw logs.',
-    '- Whenever an active record under `{{dir}}/` exists for the current task, cite the record directory (with a trailing `/`, e.g. `{{dir}}/YYYY-MM-DD-<slug>/`) or specific files inside `{{dir}}/` as Markdown links in a single trailing list at the end of your final response (without splitting across headings) so the user can continue in a fresh session directly from those paths.',
+    '- Keep README.md current for the next session with goals, decisions, verified progress and remaining steps. FBCC manages metadata.',
+    '- End the final reply with a single trailing list of Markdown links to this task’s active record directory (trailing `/`) or its files, if any.',
   ].join('\n')
 }
 
@@ -41,11 +43,7 @@ function composeBuiltinPrompt(lifecycleRule: string): string {
  */
 export const DEFAULT_PROMPT_TEMPLATE = composeBuiltinPrompt(ACTIVE_LIFECYCLE_RULE)
 
-/**
- * Built-in prompt template used when `placeholderByDefault` is enabled,
- * guiding agents to start new sessions with a `.deadbeef` placeholder record
- * and promote (`establish`) it once confirmed for active work.
- */
+/** Built-in prompt for workspaces that record exploratory drafts by default. */
 export const DEFAULT_PLACEHOLDER_PROMPT_TEMPLATE = composeBuiltinPrompt(PLACEHOLDER_LIFECYCLE_RULE)
 
 /** Return the built-in system-prompt template for the given placeholder mode. */
@@ -126,11 +124,7 @@ export interface ContextContinuationConfig {
   readonly opening: TemplateConfig
 }
 
-/**
- * Default global configuration values. `placeholderByDefault` stays `false` so
- * general installs create active records without `.deadbeef`, while `prompt`
- * and `opening` track the built-in templates cleanly as `{ mode: 'builtin' }`.
- */
+/** Default installations create established records and use built-in templates. */
 export const DEFAULT_CONFIG: ContextContinuationConfig = {
   placeholderByDefault: false,
   prompt: { mode: 'builtin' },
@@ -446,7 +440,7 @@ export function resolvePromptText(config: {
     case 'custom': {
       const lifecycleRule = placeholder ? PLACEHOLDER_LIFECYCLE_RULE : ACTIVE_LIFECYCLE_RULE
       let assembled = promptCfg.template.replaceAll('{{lifecycle}}', () => lifecycleRule)
-      if (placeholder && !promptCfg.template.includes('{{lifecycle}}') && !promptCfg.template.includes('.deadbeef')) {
+      if (placeholder && !promptCfg.template.includes('{{lifecycle}}')) {
         assembled = `${assembled.trimEnd()}\n\n${PLACEHOLDER_LIFECYCLE_RULE}`
       }
       return expandDirPlaceholder(assembled, dir).trim()

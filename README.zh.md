@@ -29,8 +29,8 @@
   摘要异步返回按广度优先（BFS）限制的有界持久文件列表（深度 ≤ 2、最多 32 个文件、最多 64 个子目录，
   跳过含 `.git`/`.jj` 的嵌套仓库、`*.git` 裸仓与构建/缓存目录），以及 `includeDeadbeef`、顶层 `counts`、
   精确 `omittedFiles` 与非空跳过目录 `omittedDirs`（上限 16 项，超出时置 `omittedDirsTruncated: true`）。
-  占位启发式同样在超过 5 项后停止并置 `extraFilesTruncated: true`。
-  文本输出与工具 Schema 显式披露窗口范围、被省略的文件、子目录、`deadbeef/` 废稿与未搜/正式归档计数；
+  草稿附件检查在超过 5 项后停止并置 `extraFilesTruncated: true`。
+  文本输出披露窗口范围、被省略的文件、子目录、`deadbeef/` 废稿与未搜/正式归档计数；
   零命中的 `handoff` 返回 `exitCode: 1`（MCP `continue-from-context` 同步报错）。
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
@@ -38,12 +38,15 @@
 
 本包不包含 `bin` 或 `./cli` 导出；命令行入口 `fbcc` 由工作区 `mio/fbcc/cli.mts` 提供。
 
+`executeRecords` 和 MCP 的 `create` 都接受 `body`，直接写入完整 Markdown，省略时才使用模板。
+`placeholder: false` 直接立项，`true` 保留草稿。FBCC 独立维护 `.fbcc.json`，编辑正文即可。
+旧记录的识别范围和误弃保护见[产品设计](DESIGN.md#正文和记录阶段)。
+
 ## CLI 速览
 
 ```sh
 fbcc prompt --dir tasks --prompt "请把记录写在 {{dir}}/"
-fbcc create auth-flow --title "登录流程排查" --dir tasks --placeholder
-fbcc establish auth-flow --dir tasks
+fbcc create auth-flow --title "登录流程排查" --no-placeholder --body "复现登录跳转失败。"
 fbcc list --dir tasks
 fbcc list --archived --limit 10 --offset 20 --dir tasks
 fbcc list --all --no-limit --dir tasks
@@ -61,12 +64,11 @@ fbcc mcp --dir tasks --locale zh
 常用参数：`--dir <dir>`、`--archive-dir <dir>`、`--cwd <dir>`、`--placeholder-by-default`、
 `--prompt <template>`、`--opening <template>`、`--json`、`--dry-run`。
 提取与交接参数：`--all`、`--no-verify`（纯语法 `extract`）、`--task <task>`、`--path <path>...`、`--stdin`。
-创建参数：`--require-template`、`--template <path>`、`--placeholder`、
-`--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
+创建参数：`--body <Markdown>` 或 `--stdin`、`--require-template`、`--template <path>`、
+`--placeholder`、`--no-placeholder`、`--date YYYY-MM-DD`、`--title <text>`。
 列表与搜索参数：`--active`、`--archived`、`--all`、`--include-deadbeef`（缺省排除 `deadbeef/`，
 需配合 `--archived` 或 `--all` 显式开启）、`--limit <n>`（`1..100`，默认 `20`）、`--offset <n>`、`--no-limit`。
-归档与恢复参数：`--drop-scratch`、`--establish`（在 `archive` 或 `restore` 时一步晋升 `.deadbeef`）、
-`--force-placeholder`。
+归档与恢复参数：`--drop-scratch`、`--establish`（在 `archive` 或 `restore` 时一步立项）、`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
 工作区配置文件：`<rootDir>/.dsh/context-continuation.json` 支持相对 `contextDir`、
 `archiveRootDir`（不得与 `contextDir` 重叠）、`placeholderByDefault`、
@@ -74,7 +76,7 @@ fbcc mcp --dir tasks --locale zh
 优先级为 **显式参数 / CLI 标志 > 工作区文件 > 全局配置 > 默认值**。
 全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 仅包含 `placeholderByDefault`、`prompt` 与 `opening`。
 自定义提示词模板支持 `{{dir}}` 与 `{{lifecycle}}`；
-开启 `placeholderByDefault` 且非空自定义模板未出现 `{{lifecycle}}` 或 `.deadbeef` 时会自动追加占位状态机规则。
+开启 `placeholderByDefault` 且非空自定义模板未出现 `{{lifecycle}}` 时会自动追加占位状态机规则。
 
 ## MCP 配置示例
 

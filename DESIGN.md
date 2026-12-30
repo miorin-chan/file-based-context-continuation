@@ -8,7 +8,7 @@
    在这里，工作状态被落盘为目录中的文档，新会话脱离旧对话栈与过程噪音直接接续推进。
 2. **覆盖完整生命周期并避免歧义**：*context switching* 容易让人联想到多任务切换成本或工
    作区/预设切换器（如 `dsh-workspace-switcher`、`dsh-agent-preset-switch`），
-   而 *context continuation* 准确概括 `create → establish → continue/handoff → archive/audit` 整套流程。
+   而 *context continuation* 准确概括 `create → continue/handoff → archive/audit` 整套流程。
 3. **与相邻插件分工清晰**：与 `dsh-session-distill` 形成对照——后者面向事后转录提炼，本系列面向进行中的文件化接续。
 
 ## 问题与目标
@@ -16,8 +16,7 @@
 文件化上下文接续同时涉及两类职责：
 
 1. **宿主无关的语义与协议规则**：默认上下文目录校验、系统提示词模板展开、八语默认开场白、
-   Markdown 文件链接机械提取、新会话交接文本组装，以及纯记录生命周期规则（日期与 slug 校验、中英文/占位符模板渲染、
-   占位状态晋升与 `.deadbeef` 启发式）。
+   Markdown 文件链接机械提取、新会话交接文本组装，以及纯记录生命周期规则（日期与 slug 校验、备用模板渲染和废稿保护）。
 2. **工作区文件系统生命周期**：在任意 `contextDir`（工作区相对、嵌套、符号链接或外部绝对路径）下创建带日期的记录目录、
    将占位目录晋升为正式记录、列出活跃记录、清理 `scratch/`、递归扫描外部 Markdown 引用并原子归档至推导或指定的归档目录，
    以及生成只传路径（不内联正文）的新会话交接目标。
@@ -26,6 +25,35 @@
 `./node`、`./mcp`，不含 `bin` 或 CLI 入口），向 **DSH 插件**、
 工作区 `mio/fbcc/` 提供的 **CLI (`fbcc`)** 以及 **stdio MCP Server (`fbcc mcp`)** 三个前端提供同一份实现，
 避免各自复制解析逻辑或目录规则。
+
+## 正文和记录阶段
+
+用户可能已经明确要开工，也可能写了很长的提案仍在考虑。
+FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时切换阶段。
+正文的长度、排版和附件都不决定是否立项。
+
+- `create` 接受 `slug`、可选 `title` 和完整 Markdown `body`。
+  提供正文时直接写入 `README.md`，保留空字符串、首尾空白、换行和模板字面量。
+  返回路径和阶段信息，不回显正文。
+- `placeholder: false` 一次建立正式记录，`true` 建立草稿。
+  省略时沿用 `placeholderByDefault`（通用默认关闭）。
+  已有草稿确认开工时调用 `establish`。
+  后续只编辑正文，立项、归档与恢复均保持原文。
+- 每个新目录的 `.fbcc.json` 由 FBCC 独立维护，只存 `version: 1`、
+  显示标题 `title`（默认取 slug）和 `stage`（`draft` 或 `established`）。
+  日期和 slug 来自目录名，归档位置来自路径。
+  列表从元数据取标题和 `hasPlaceholder`，搜索还可匹配阶段和正文。
+  元数据文件不列作附件或正文命中。
+- `archive` 默认把正式记录放入年份目录，草稿放入 `deadbeef/`。
+  仅在废弃和 `audit` 时检查误弃风险。
+  非空正文与当前默认模板渲染结果不同、有附件或存在外部引用时，草稿受保护。
+  模板变更或使用专用模板也可能触发保护。
+  `establish: true` 正式留存，明确放弃才传 `forcePlaceholder: true`。
+  两者互斥。`scratch/` 仍需单独授权清理。
+- 手动迁移前，缺少元数据的旧目录只从首个一级标题或目录名取显示标题，用 `.deadbeef` 标记识别草稿。
+  旧草稿立项只移除标记。读取不补写文件，不解析状态行，不批量转换。
+  存在但损坏、版本未知或为符号链接的元数据会报错，避免误按旧格式操作。
+  完成一次性迁移后即可移除旧格式分支。
 
 ## 分层与导出契约
 
@@ -83,43 +111,37 @@
     返回值携带 `total`、`offset`、`limit`（有界时）、`nextOffset`（尚有更早记录时）、`archiveDir`、`includeDeadbeef`、
     `counts`（`{ active, archivedFormal, archivedDeadbeef }`，仅做顶层目录枚举且年份桶始终校验 `YYYY` 前缀匹配）、
     记录 `state`（`active` / `archived`）、归档桶 `archiveBucket`（`formal` / `deadbeef`）、完整 `taskDir`、
-    有界持久文件摘要（`files`，按广度优先 BFS 异步非阻塞枚举以保留浅层文档，排除 `scratch/`、
-    点文件、符号链接、`SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，
-    限定深度 ≤ 2、最多 32 个文件与 64 个子目录；被截断时补充精确 `omittedFiles`，
-    被跳过的非空子目录记录在 `omittedDirs`（上限 16 项，超出时置 `omittedDirsTruncated: true`）；
-    占位启发式同样按广度优先扫描并在超过 5 项时置 `extraFilesTruncated: true`）以及活跃 `.deadbeef` 是否已展开的
-  `placeholderEstablished` 标记（未展开时省略），并支持 `scope: 'active' | 'archived' | 'all'`（默认 `active`，
-缺省排除 `deadbeef/`）。
+    有界持久文件摘要（`files`，按广度优先 BFS 异步非阻塞枚举以保留浅层文档，排除 `scratch/`、点文件、符号链接、
+    `SKIP_SCAN_DIRS`、`*.git` 裸仓与含 `.git`/`.jj` 的嵌套仓库，限定深度 ≤ 2、最多 32 个文件与 64 个子目录；
+    被截断时补充精确 `omittedFiles`，被跳过的非空子目录记录在 `omittedDirs`（上限 16 项，
+    超出时置 `omittedDirsTruncated: true`）；
+    草稿检查在超过 5 项附件时置 `extraFilesTruncated: true`），并支持 `scope: 'active' | 'archived' | 'all'`
+    （默认 `active`，缺省排除 `deadbeef/`）。
   - `search` 提供零依赖元数据 + 全文检索（默认 `scope: 'all'`，支持空格 AND 多词、双引号短语与 NFKC/大小写折叠），
     跳过符号链接、点路径、`scratch/`、嵌套 VCS 与构建/缓存目录以及二进制文件（单文件上限 256 KiB、每记录最多 64 个文件、
     深度 ≤ 2），按 **活跃优先 → 相关度降序 → 最新优先** 排序，复用相同滑动窗口（默认 `limit: 20`、`offset: 0`），
     每条记录最多返回 3 条 `file:line` 摘录（多文件命中时尽量兼顾伴生文件，单行预览上限 160 字符）。
     DSH 界面路由通过 `surface: 'ui'` 与 `allowWindow: false` 保持全量列表并拒绝 `limit`/`offset`/`search`。
 面向模型的文本输出显式披露截断、窗口偏移与省略：`create` 不附加教学性 `nextStep` / `Next:` 提示，
-`list` / `search` 在 `scope: 'active'` 时省略重复目录前缀、
-对 `[placeholder]` / `[archived]` 标签去重并标注 `established`、在 `README.md` 缺失时始终标注 `no README.md`、
-按真实总数输出 `+N more` 与 `omitted subdirs:`，在有剩余记录或 `offset > 0` 时提示范围与下一个 `offset`，
-并在省略 `deadbeef/` 记录、`list` 活跃为空但存在正式归档或 `search` 仅查活跃但存在未搜正式归档时给出计数说明；
+`list` / `search` 在 `scope: 'active'` 时省略重复目录前缀、用 `[placeholder]` 标注草稿、
+在 `README.md` 缺失时始终标注 `no README.md`、按真实总数输出 `+N more` 与 `omitted subdirs:`，
+在有剩余记录或 `offset > 0` 时提示范围与下一个 `offset`，并在省略 `deadbeef/` 记录、
+`list` 活跃为空但存在正式归档或 `search` 仅查活跃但存在未搜正式归档时给出计数说明；
 `handoff` 未匹配到任何上下文链接时返回 `exitCode: 1` 与提示（MCP `continue-from-context` 同步报错）；
 `archive` 与 `restore` 仅在检出旧路径外部引用时附加警告行。
-`archive` 支持 `establish: true`（`--establish`，与 `forcePlaceholder` 互斥）一步完成移除 `.deadbeef`、
-晋升状态并正式归档至 `<year>/`；对称动作 `restore` 从 `<archiveBase>/<year>/`（优先）或 `deadbeef/` 将
-记录原子迁回活跃 `contextDir/`（默认保留 `.deadbeef`，传 `establish: true` 可一步晋升），
+`restore` 从 `<archiveBase>/<year>/`（优先）或 `deadbeef/` 将记录迁回活跃 `contextDir/`，
+默认保留记录阶段，传 `establish: true` 可一步立项。
 拦截符号链接、缺失 `README.md`、同名活跃目录与跨日期同 `slug` 活跃记录冲突，并异步扫描指向旧归档路径的外部引用。
 `create` 在活跃 `contextDir` 下拦截跨日期同 `slug` 重复记录（已归档的同 `slug` 记录仍允许在新日期重建）。
 所有路径均拒绝 `contextDir` 根目录本身、`..` 越界、相似前缀（如 `tasks-old/`、
 `archive/tasks/`）、外部 URL、指向普通文件的尾斜杠路径以及逃出目录的符号链接。
 `matchContextTargets` 直接处理已解码路径，避免 `%` 文件名（如 `100%-coverage.md`）被二次解码损坏。
-- **零侵入模板与占位默认开关**：`<contextDir>/_template/README.md`（或显式 `templatePath`）存在时直接复用并
-  支持 `{{title}}` / `{{date}}` / `{{slug}}` / `{{name}}` / `{{dir}}` / `{{status}}` 与中英文状态/日期行；
-  缺省时使用内置精简英文模板，传 `--require-template` / `requireTemplate: true` 时严格报错。
-  通用默认值 `placeholderByDefault: false`（直接建正式记录，内置提示词不提 `.deadbeef`）；
-  启用 `placeholderByDefault: true`（或 `--placeholder-by-default` / `FBCC_PLACEHOLDER_BY_DEFAULT=1` / 单
-  次 `--placeholder`）时默认写入 `.deadbeef` 并切换到包含 `list` → 保留占位 → `establish` / `archive` 状
-  态机的内置规则（自定义非空提示词也可用 `{{lifecycle}}` 定位，未包含时自动追加；
-  `prompt`/`opening` 通过 `{ mode: 'builtin' | 'disabled' | 'custom', template? }` 明确区分三态，不再靠字符串比对）；
-`create` / `archive` / `restore` 报错均给出可操作提示，`establish`、
-`archive` 与 `restore` 使用 `lstatSync` 拒绝符号链接记录目录。
+- **备用模板**：仅在省略 `body` 时渲染 `<contextDir>/_template/README.md` 或显式 `templatePath`。
+  显式模板和 `body` 互斥。只展开 `{{title}}`、`{{date}}`、`{{slug}}`、`{{name}}` 和 `{{dir}}`。
+  缺省模板只写标题。显式指定或要求模板（`requireTemplate: true`）却找不到时返回错误。
+- **提示词**：只提示复用、一次建档、切换阶段与交接，参数细节留在工具定义，错误恢复说明随失败返回。
+  `prompt` 和 `opening` 使用 `builtin`、`disabled`、`custom` 三态。
+  自定义提示用 `{{lifecycle}}` 定位生命周期说明，默认草稿模式下非空自定义提示若省略该标记则自动追加。
 - **通用外部引用扫描与单一异步服务入口**：
   `service.executeRecords` 统一返回 `Promise`（MCP `handleMessage` 同步升级为异步，
   并在流队列中对异常做隔离恢复以防止单帧故障卡死后续请求），不再维护同步/异步双轨扫描代码。
@@ -140,7 +162,7 @@
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
 2. **CLI `fbcc`**（位于工作区 `mio/fbcc/`，经 `miobin` 全局分发）：覆盖提示词输出、链接提取、交接文本生成、
    记录创建/晋升/列表/归档/审计与启动 MCP Server，支持 `--dir`、`--archive-dir`、`--require-template`、
-   `--template`、`--force-placeholder`、`--json` 与 `--dry-run`。
+   `--body`、`--stdin`、`--template`、`--force-placeholder`、`--json` 与 `--dry-run`。
 3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、
    Antigravity 等），通过 1 个统一工具 `context_records` 管理记录生命周期，
    通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。
@@ -155,21 +177,15 @@
 
 ## 与工作区 `tools/task-*.mts` 的退役对应关系
 
-| 原工作区脚本 | 本包替代入口 | 差异说明 |
-| --- | --- | --- |
-| `tools/task-new.mts` | `fbcc create <slug>` / `service.executeRecords({ action: 'create', ... })` | 完全兼容 `tasks/_template/README.md`、日期/slug 校验与归档碰撞检测；需强制要求模板时传 `--require-template`，需占位标记时传 `--placeholder`，晋升用 `fbcc establish`。 |
-| `tools/task-archive.mts` | `fbcc archive <task>` / `fbcc audit` | 支持 `dropScratch`、`--force-placeholder`、跨分区 `EXDEV` 搬迁及一般仓库 Markdown 引用扫描（审计统一使用 `fbcc audit`，已移除旧别名 `--longer-than-usual-deadbeef` 与 `archive --audit`）。 |
-| `tools/task-deadbeef-heuristics.mts` | `evaluatePlaceholderContent`（`./core`）与内部 `assessPlaceholderTask`（由 `archive` / `audit` 调用） | 保持 `8 lines / 400 chars` 阈值，并从模板动态识别元数据键，覆盖中英文与自定义字段。 |
-
-`default-workspace` 已退役 `tools/task-*.mts`，并在 `AGENTS.local.md`、
-`tasks/README.md` 与 `tasks/_template/README.md` 中改用 `fbcc`（源码位于 `mio/fbcc/cli.mts`，
-通过 `.dsh/context-continuation.json` 保持本地占位与模板要求）。
+`fbcc create` 和 `fbcc establish` 接管 `task-new` 的建档与立项。
+`fbcc archive` 和 `fbcc audit` 接管 `task-archive` 的分流与检查。
+旧的 `task-deadbeef-heuristics` 已退役，废稿保护规则见[正文和记录阶段](#正文和记录阶段)。
 
 ## 验收标准
 
 - `tsconfig.core.json` 严格通过，确保 `./core` 不引入 Node、DOM 或 React 符号。
 - `npm run check` 覆盖 `core`、`node`、`mcp` 全部单测、类型检查及 `dist/` 新鲜度检查，
-  完整覆盖原 `tools/task-*.test.mts` 语义及嵌套/外部 `contextDir`、
+  覆盖完整正文、模板回退、长草稿误弃保护、旧目录只读识别、嵌套/外部 `contextDir`、
   `establish` 与含 `%` 文件名场景（`fbcc` CLI 子进程测试位于工作区 `mio/fbcc/cli.test.mts`）。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
   不暴露 `resources/list` 与 `resources/read`，且 `continue-from-context` 仅返回纯路径提示文本。

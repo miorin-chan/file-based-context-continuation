@@ -15,7 +15,7 @@ export type ContextErrorCode =
   | 'outside-context'
   | 'not-a-directory'
   | 'scratch-not-empty'
-  | 'placeholder-established'
+  | 'discard-protected'
 
 /** Domain error carrying a stable {@link ContextErrorCode}. */
 export class ContextContinuationError extends Error {
@@ -50,7 +50,7 @@ export function httpStatusForContextErrorCode(code: ContextErrorCode): 400 | 404
       return 404
     case 'already-exists':
     case 'scratch-not-empty':
-    case 'placeholder-established':
+    case 'discard-protected':
       return 409
     case 'invalid-input':
     case 'missing-template':

@@ -5,11 +5,13 @@
  */
 
 import {
+  closeSync,
   constants,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   opendirSync,
   readFileSync,
   readdirSync,
@@ -33,19 +35,16 @@ import {
   DEADBEEF_ARCHIVE_DIR,
   DEFAULT_ARCHIVE_DIR,
   EXTERNAL_ROOT_ARCHIVE_DIR,
-  PLACEHOLDER_LIMITS,
-  PLACEHOLDER_MARKER,
+  RECORD_METADATA_FILE,
+  type RecordMetadata,
   RESERVED_RECORD_DIRS,
   SCRATCH_DIR_NAME,
   TEMPLATE_DIR_NAME,
   TEMPLATE_FILE_NAME,
   evaluatePlaceholderContent,
-  extractRecordReadmeMeta,
   formatLocalDate,
   parseRecordName,
   previewList,
-  promoteRecordReadmeStatus,
-  renderDefaultRecordTemplate,
   renderRecordTemplate,
   validateRecordDate,
   validateRecordSlug,
@@ -72,8 +71,8 @@ export {
   DEADBEEF_ARCHIVE_DIR,
   DEFAULT_ARCHIVE_DIR,
   EXTERNAL_ROOT_ARCHIVE_DIR,
-  PLACEHOLDER_LIMITS,
-  PLACEHOLDER_MARKER,
+  RECORD_METADATA_FILE,
+  type RecordMetadata,
   RESERVED_RECORD_DIRS,
   SCRATCH_DIR_NAME,
   TEMPLATE_DIR_NAME,
@@ -113,7 +112,7 @@ const SEARCH_FILE_MAX_BYTES = 256 * 1024
 const SEARCH_BATCH_SIZE = 16
 const BINARY_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|bz2|xz|7z|tar|wasm|woff2?|ttf|otf|mp[34]|wav|ogg|webm|sqlite3?|db)$/i
 const SUMMARY_README_BYTES = 8 * 1024
-const PLACEHOLDER_README_BYTES = 64 * 1024
+const LEGACY_MARKER = '.deadbeef'
 const LIST_BATCH_SIZE = 32
 const OPEN_READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
 
@@ -136,18 +135,18 @@ export interface CreateTaskResult {
   readonly name: string
   readonly taskDir: string
   readonly readmePath: string
-  readonly placeholderPath?: string
+  readonly metadataPath: string
+  readonly hasPlaceholder: boolean
   readonly dryRun: boolean
 }
 
-/** Result returned by promoting a `.deadbeef` placeholder record. */
+/** Result returned by establishing a draft. */
 export interface EstablishTaskResult {
   readonly name: string
   readonly taskDir: string
   readonly readmePath?: string
-  readonly placeholderPath: string
+  readonly metadataPath?: string
   readonly hadPlaceholder: boolean
-  readonly updatedStatus: boolean
   readonly dryRun: boolean
 }
 
@@ -168,7 +167,6 @@ export interface RecordCounts {
 export interface TaskRecordSummary {
   readonly name: string
   readonly title: string
-  readonly status?: string
   readonly state: 'active' | 'archived'
   readonly archiveBucket?: ArchiveBucket
   readonly taskDir: string
@@ -178,7 +176,6 @@ export interface TaskRecordSummary {
   readonly omittedDirs?: readonly string[]
   readonly omittedDirsTruncated?: true
   readonly hasPlaceholder: boolean
-  readonly placeholderEstablished?: true
   readonly scratchEntries: number
 }
 
@@ -462,6 +459,7 @@ export function createRecord(
   params: {
     readonly slug: string
     readonly title?: string
+    readonly body?: string
     readonly date?: string
     readonly placeholder: boolean
     readonly requireTemplate?: boolean
@@ -473,14 +471,12 @@ export function createRecord(
   const { date, year } = validateRecordDate(params.date ?? formatLocalDate())
   const name = `${date}-${slug}`
 
-  const explicitTemplate = params.templatePath !== undefined
-    ? (isAbsoluteAny(params.templatePath) ? resolve(params.templatePath) : resolve(paths.rootDir, params.templatePath))
-    : undefined
-  const templateAbs = explicitTemplate ?? resolve(paths.contextDirAbs, TEMPLATE_DIR_NAME, TEMPLATE_FILE_NAME)
-  const hasTemplate = existsSync(templateAbs) && statSync(templateAbs).isFile()
-  if ((params.requireTemplate || explicitTemplate !== undefined) && !hasTemplate) {
-    throw new ContextContinuationError('missing-template', `Task template is missing: ${displayPath(paths, templateAbs)}`)
+  if (params.body !== undefined && params.templatePath !== undefined) {
+    throw new ContextContinuationError('invalid-input', 'Cannot combine body and templatePath.')
   }
+  const title = params.title?.trim() || slug
+  const metadata: RecordMetadata = { version: 1, title, stage: params.placeholder ? 'draft' : 'established' }
+  const body = params.body ?? renderScaffold(paths, name, title, params)
 
   const absTaskDir = resolve(paths.contextDirAbs, name)
   if (existsSync(absTaskDir)) {
@@ -505,32 +501,25 @@ export function createRecord(
     }
   }
 
-  const title = params.title?.trim() || slug
-  const rendered = hasTemplate
-    ? renderRecordTemplate({
-      template: readFileSync(templateAbs, 'utf8'),
-      title,
-      date,
-      slug,
-      name,
-      contextDir: paths.contextRef,
-      placeholder: params.placeholder,
-    })
-    : renderDefaultRecordTemplate({ title, date, placeholder: params.placeholder })
-
   const absReadme = join(absTaskDir, TEMPLATE_FILE_NAME)
-  const absMarker = join(absTaskDir, PLACEHOLDER_MARKER)
   if (!params.dryRun) {
-    mkdirSync(absTaskDir, { recursive: true })
-    writeFileSync(absReadme, rendered, 'utf8')
-    if (params.placeholder) writeFileSync(absMarker, '', 'utf8')
+    mkdirSync(paths.contextDirAbs, { recursive: true })
+    mkdirSync(absTaskDir)
+    try {
+      writeFileSync(join(absTaskDir, RECORD_METADATA_FILE), serializeMetadata(metadata), { flag: 'wx' })
+      writeFileSync(absReadme, body, { flag: 'wx' })
+    } catch (error) {
+      rmSync(absTaskDir, { recursive: true, force: true })
+      throw error
+    }
   }
 
   return {
     name,
     taskDir: displayPath(paths, absTaskDir),
     readmePath: displayPath(paths, absReadme),
-    ...(params.placeholder ? { placeholderPath: displayPath(paths, absMarker) } : {}),
+    metadataPath: displayPath(paths, join(absTaskDir, RECORD_METADATA_FILE)),
+    hasPlaceholder: params.placeholder,
     dryRun: Boolean(params.dryRun),
   }
 }
@@ -589,21 +578,57 @@ function assertRecordLocation(path: string, expected: string): void {
   }
 }
 
-function readRecordTemplate(contextDirAbs: string): string {
-  const dir = join(contextDirAbs, TEMPLATE_DIR_NAME)
-  const file = join(dir, TEMPLATE_FILE_NAME)
-  return lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && isRegularFile(file)
-    ? readFileSync(file, 'utf8') : ''
+function renderScaffold(
+  paths: ResolvedContextPaths,
+  name: string,
+  title: string,
+  options?: { readonly templatePath?: string; readonly requireTemplate?: boolean },
+): string {
+  const dir = join(paths.contextDirAbs, TEMPLATE_DIR_NAME)
+  const file = options?.templatePath !== undefined
+    ? resolve(paths.rootDir, options.templatePath)
+    : join(dir, TEMPLATE_FILE_NAME)
+  const available = (options?.templatePath !== undefined || lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+    && isRegularFile(file)
+  if (!available && (options?.requireTemplate || options?.templatePath !== undefined)) {
+    throw new ContextContinuationError('missing-template', `Task template is missing: ${displayPath(paths, file)}`)
+  }
+  return renderRecordTemplate({
+    ...parseRecordName(name)!, title, dir: paths.contextRef,
+    template: available ? readFileSync(file, 'utf8') : undefined,
+  })
 }
 
-async function readRecordTemplateAsync(contextDirAbs: string): Promise<string> {
-  const dir = join(contextDirAbs, TEMPLATE_DIR_NAME)
-  const file = join(dir, TEMPLATE_FILE_NAME)
-  const dirInfo = await lstat(dir).catch(() => undefined)
-  if (!dirInfo?.isDirectory()) return ''
-  const fileInfo = await lstat(file).catch(() => undefined)
-  if (!fileInfo?.isFile()) return ''
-  return readFile(file, 'utf8').catch(() => '')
+function serializeMetadata(metadata: RecordMetadata): string {
+  return `${JSON.stringify(metadata, null, 2)}\n`
+}
+
+function parseMetadata(text: string, file: string): RecordMetadata {
+  let value: unknown
+  try { value = JSON.parse(text) } catch { /* Report malformed and unsupported metadata alike. */ }
+  if (value && typeof value === 'object' && 'version' in value && value.version === 1
+      && 'title' in value && typeof value.title === 'string' && value.title.trim()
+      && 'stage' in value && (value.stage === 'draft' || value.stage === 'established')) {
+    return { version: 1, title: value.title, stage: value.stage }
+  }
+  throw new ContextContinuationError('invalid-input', `Invalid record metadata: ${file}`)
+}
+
+function readMetadata(dir: string): RecordMetadata | undefined {
+  const file = join(dir, RECORD_METADATA_FILE)
+  const info = lstatSync(file, { throwIfNoEntry: false })
+  if (!info) return undefined
+  if (!info.isFile()) throw new ContextContinuationError('invalid-input', `Expected a regular file: ${file}`)
+  const fd = openSync(file, OPEN_READ_FLAGS)
+  try {
+    return parseMetadata(readFileSync(fd, 'utf8'), file)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function isDraft(dir: string, metadata: RecordMetadata | undefined): boolean {
+  return metadata ? metadata.stage === 'draft' : isRegularFile(join(dir, LEGACY_MARKER))
 }
 
 async function collectSummaryFiles(
@@ -614,7 +639,6 @@ async function collectSummaryFiles(
   readonly omittedFiles: number
   readonly omittedDirs: readonly string[]
   readonly omittedDirsTruncated: boolean
-  readonly hasExtraContent: boolean
 }> {
   const extraCap = Math.max(0, MAX_SUMMARY_FILES - (hasReadme ? 1 : 0))
   const extra: string[] = []
@@ -623,19 +647,14 @@ async function collectSummaryFiles(
   let omittedFiles = 0
   let omittedDirsTruncated = false
   let scannedSubdirs = 0
-  let hasHiddenExtra = false
 
   while (queue.length > 0) {
     const { dirAbs: currentDir, depth } = queue.shift()!
     const entries = await readSortedDirAsync(currentDir)
     for (const entry of entries) {
       if (entry.name === '.DS_Store') continue
-      if (currentDir === taskAbs && (entry.name === SCRATCH_DIR_NAME || entry.name === PLACEHOLDER_MARKER)) continue
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) {
-        if (entry.isDirectory() && !entry.isSymbolicLink() && SKIP_PLACEHOLDER_DOT_DIRS.has(entry.name)) continue
-        hasHiddenExtra = true
-        continue
-      }
+      if (currentDir === taskAbs && entry.name === SCRATCH_DIR_NAME) continue
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
       const full = join(currentDir, entry.name)
       if (entry.isDirectory()) {
         if (
@@ -665,13 +684,11 @@ async function collectSummaryFiles(
 
   extra.sort(compareCodeUnits)
   omittedDirs.sort(compareCodeUnits)
-  const hasExtraContent = extra.length > 0 || omittedFiles > 0 || omittedDirs.length > 0 || hasHiddenExtra
   return {
     files: hasReadme ? [TEMPLATE_FILE_NAME, ...extra] : extra,
     omittedFiles,
     omittedDirs,
     omittedDirsTruncated,
-    hasExtraContent,
   }
 }
 
@@ -693,16 +710,10 @@ function collectPlaceholderExtraFiles(
     const { dirAbs: currentDir, depth } = queue.shift()!
     for (const entry of readSortedDir(currentDir)) {
       if (entry.name === '.DS_Store') continue
-      if (ignoreScratch && currentDir === taskDir && entry.name === SCRATCH_DIR_NAME) continue
+      if (currentDir === taskDir && (entry.name === RECORD_METADATA_FILE || entry.name === LEGACY_MARKER
+        || entry.name === TEMPLATE_FILE_NAME || (ignoreScratch && entry.name === SCRATCH_DIR_NAME))) continue
       const full = join(currentDir, entry.name)
-      if (entry.isDirectory()) {
-        if (entry.isSymbolicLink()) {
-          const rel = toPosix(relative(taskDir, full))
-          if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER && recordExtra(rel)) {
-            return { extraFiles, extraFilesTruncated: true }
-          }
-          continue
-        }
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
         if (SKIP_PLACEHOLDER_DOT_DIRS.has(entry.name)) continue
         if (
           depth >= MAX_SUMMARY_FILE_DEPTH
@@ -718,7 +729,7 @@ function collectPlaceholderExtraFiles(
         queue.push({ dirAbs: full, depth: depth + 1 })
       } else {
         const rel = toPosix(relative(taskDir, full))
-        if (rel !== TEMPLATE_FILE_NAME && rel !== PLACEHOLDER_MARKER && recordExtra(rel)) {
+        if (recordExtra(rel)) {
           return { extraFiles, extraFilesTruncated: true }
         }
       }
@@ -733,46 +744,39 @@ async function summarizeTaskDir(
   taskAbs: string,
   name: string,
   state: 'active' | 'archived',
-  options?: { readonly archiveBucket?: ArchiveBucket; readonly templateText?: string },
+  archiveBucket?: ArchiveBucket,
 ): Promise<TaskRecordSummary> {
   const readmeAbs = join(taskAbs, TEMPLATE_FILE_NAME)
-  const [readmeInfo, markerInfo, scratchInfo] = await Promise.all([
+  const metadataFile = join(taskAbs, RECORD_METADATA_FILE)
+  const [readmeInfo, metadataInfo, scratchInfo] = await Promise.all([
     lstat(readmeAbs).catch(() => undefined),
-    lstat(join(taskAbs, PLACEHOLDER_MARKER)).catch(() => undefined),
+    lstat(metadataFile).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    }),
     lstat(join(taskAbs, SCRATCH_DIR_NAME)).catch(() => undefined),
   ])
   const hasReadme = readmeInfo?.isFile() === true
-  const hasPlaceholder = markerInfo !== undefined
-  const [{ files, omittedFiles, omittedDirs, omittedDirsTruncated, hasExtraContent }, readmeText, scratchEntries] = await Promise.all([
+  if (metadataInfo && !metadataInfo.isFile()) throw new ContextContinuationError('invalid-input', `Expected a regular file: ${metadataFile}`)
+  const [{ files, omittedFiles, omittedDirs, omittedDirsTruncated }, metadata, scratchEntries] = await Promise.all([
     collectSummaryFiles(taskAbs, hasReadme),
-    hasReadme
-      ? readFilePrefix(readmeAbs, state === 'active' && hasPlaceholder ? PLACEHOLDER_README_BYTES : SUMMARY_README_BYTES).catch(() => '')
-      : Promise.resolve(''),
+    metadataInfo ? readFile(metadataFile, { encoding: 'utf8', flag: OPEN_READ_FLAGS }).then(text => parseMetadata(text, metadataFile)) : undefined,
     scratchInfo?.isDirectory()
       ? readdir(join(taskAbs, SCRATCH_DIR_NAME)).then(items => items.length, () => 0)
       : Promise.resolve(0),
   ])
-  const meta = hasReadme ? extractRecordReadmeMeta(readmeText, name) : { title: name }
-  const listedExtras = files.filter(file => file !== TEMPLATE_FILE_NAME)
-  const extraFiles = listedExtras.length > 0
-    ? listedExtras
-    : omittedDirs.length > 0
-      ? omittedDirs
-      : hasExtraContent
-        ? ['(nested content)']
-        : []
-  const placeholderEstablished = state === 'active' && hasPlaceholder
-    && !evaluatePlaceholderContent({
-      readmeText,
-      templateText: options?.templateText ?? '',
-      extraFiles,
-    }).looksLikePlaceholder
+  // Until the one-off migration, only use the old marker and first heading for legacy entries.
+  const [legacyText, marker] = metadata ? ['', undefined] as const : await Promise.all([
+    hasReadme ? readFilePrefix(readmeAbs, SUMMARY_README_BYTES).catch(() => '') : '',
+    lstat(join(taskAbs, LEGACY_MARKER)).catch(() => undefined),
+  ])
+  const title = metadata?.title ?? (/^# (.+)$/m.exec(legacyText)?.[1]?.trim() || name)
+  const hasPlaceholder = metadata ? metadata.stage === 'draft' : marker?.isFile() === true
   return {
     name,
-    title: meta.title,
-    ...(meta.status === undefined ? {} : { status: meta.status }),
+    title,
     state,
-    ...(state === 'archived' && options?.archiveBucket !== undefined ? { archiveBucket: options.archiveBucket } : {}),
+    ...(state === 'archived' && archiveBucket !== undefined ? { archiveBucket } : {}),
     taskDir: displayPath(paths, taskAbs),
     ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
     files,
@@ -780,7 +784,6 @@ async function summarizeTaskDir(
     ...(omittedDirs.length > 0 ? { omittedDirs } : {}),
     ...(omittedDirsTruncated ? { omittedDirsTruncated: true as const } : {}),
     hasPlaceholder,
-    ...(placeholderEstablished ? { placeholderEstablished: true as const } : {}),
     scratchEntries,
   }
 }
@@ -954,7 +957,7 @@ async function collectSearchableFiles(
       const entries = await readSortedDirAsync(currentDir)
       for (const entry of entries) {
         if (entry.name === '.DS_Store') continue
-        if (currentDir === taskAbs && (entry.name === SCRATCH_DIR_NAME || entry.name === PLACEHOLDER_MARKER)) continue
+        if (currentDir === taskAbs && entry.name === SCRATCH_DIR_NAME) continue
         if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
         const full = join(currentDir, entry.name)
         if (entry.isDirectory()) {
@@ -1019,9 +1022,6 @@ export async function listRecords(
   const scope: ListRecordsScope = options?.scope ?? 'active'
   const candidates = await collectRecordCandidates(paths, scope, options)
   const page = sliceWindow(candidates, options?.offset ?? 0, options?.limit)
-  const hasActiveInWindow = page.records.some(item => item.state === 'active')
-  const templateText = hasActiveInWindow ? await readRecordTemplateAsync(paths.contextDirAbs) : ''
-
   const records: TaskRecordSummary[] = []
   for (let i = 0; i < page.records.length; i += LIST_BATCH_SIZE) {
     options?.signal?.throwIfAborted()
@@ -1031,7 +1031,7 @@ export async function listRecords(
       item.absDir,
       item.name,
       item.state,
-      item.state === 'active' ? { templateText } : { archiveBucket: item.archiveBucket },
+      item.archiveBucket,
     ))))
   }
   return {
@@ -1058,9 +1058,6 @@ export async function searchRecords(
   const compiled = compileRecordQuery(options.query)
   const scope: ListRecordsScope = options.scope ?? 'all'
   const candidates = await collectRecordCandidates(paths, scope, options)
-  const hasActive = candidates.some(item => item.state === 'active')
-  const templateText = hasActive ? await readRecordTemplateAsync(paths.contextDirAbs) : ''
-
   const scored: { readonly score: number; readonly hit: SearchRecordHit }[] = []
   for (let i = 0; i < candidates.length; i += SEARCH_BATCH_SIZE) {
     options.signal?.throwIfAborted()
@@ -1071,7 +1068,7 @@ export async function searchRecords(
         item.absDir,
         item.name,
         item.state,
-        item.state === 'active' ? { templateText } : { archiveBucket: item.archiveBucket },
+        item.archiveBucket,
       )
       const searchableFiles = await collectSearchableFiles(item.absDir, summary.readmePath !== undefined)
       const fileTexts: { readonly file: string; readonly text: string }[] = []
@@ -1083,7 +1080,7 @@ export async function searchRecords(
         query: compiled,
         name: summary.name,
         title: summary.title,
-        status: summary.status,
+        status: summary.hasPlaceholder ? 'draft' : 'established',
         files: searchableFiles,
         fileTexts,
       })
@@ -1303,7 +1300,7 @@ function resolveRecordTarget(
   throw notFound()
 }
 
-/** Promote an active `.deadbeef` placeholder record to an established record. */
+/** Establish a draft without touching its body. */
 export function establishRecord(
   paths: ResolvedContextPaths,
   params: { readonly task: string; readonly dryRun?: boolean },
@@ -1313,26 +1310,18 @@ export function establishRecord(
   if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
     throw new ContextContinuationError('not-found', `Task directory does not exist: ${sourceRel}`)
   }
-  const markerAbs = join(absDir, PLACEHOLDER_MARKER)
-  const hadPlaceholder = existsSync(markerAbs)
+  const metadata = readMetadata(absDir)
+  const hadPlaceholder = isDraft(absDir, metadata)
   const readmeAbs = join(absDir, TEMPLATE_FILE_NAME)
   const hasReadme = isRegularFile(readmeAbs)
-  const promoted = hasReadme
-    ? promoteRecordReadmeStatus(readFileSync(readmeAbs, 'utf8'))
-    : { text: '', updated: false }
-
-  if (!params.dryRun) {
-    if (hadPlaceholder) rmSync(markerAbs, { force: true })
-    if (promoted.updated) writeFileSync(readmeAbs, promoted.text, 'utf8')
-  }
+  if (hadPlaceholder && !params.dryRun) promotePlaceholderInDir(absDir, metadata)
 
   return {
     name,
     taskDir: sourceRel,
     ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
-    placeholderPath: displayPath(paths, markerAbs),
+    ...(metadata ? { metadataPath: displayPath(paths, join(absDir, RECORD_METADATA_FILE)) } : {}),
     hadPlaceholder,
-    updatedStatus: promoted.updated,
     dryRun: Boolean(params.dryRun),
   }
 }
@@ -1675,7 +1664,8 @@ function activeReferenceSpec(paths: ResolvedContextPaths, taskName: string): Ref
 }
 
 function assessPlaceholderTask(
-  contextDirAbs: string,
+  paths: ResolvedContextPaths,
+  metadata: RecordMetadata | undefined,
   absTaskDir: string,
   externalReferences: readonly ExternalTaskReference[],
   ignoreScratch = false,
@@ -1684,7 +1674,7 @@ function assessPlaceholderTask(
   const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   return evaluatePlaceholderContent({
     readmeText: isRegularFile(readmePath) ? readFileSync(readmePath, 'utf8') : '',
-    templateText: readRecordTemplate(contextDirAbs),
+    templateText: metadata ? renderScaffold(paths, basename(absTaskDir), metadata.title) : undefined,
     extraFiles,
     extraFilesTruncated,
     externalReferences,
@@ -1708,13 +1698,19 @@ interface ArchiveParams {
   readonly dryRun?: boolean
 }
 
-function promotePlaceholderInDir(absDir: string): void {
-  const markerAbs = join(absDir, PLACEHOLDER_MARKER)
-  if (existsSync(markerAbs)) rmSync(markerAbs, { force: true })
-  const readmeAbs = join(absDir, TEMPLATE_FILE_NAME)
-  if (isRegularFile(readmeAbs)) {
-    const promoted = promoteRecordReadmeStatus(readFileSync(readmeAbs, 'utf8'))
-    if (promoted.updated) writeFileSync(readmeAbs, promoted.text, 'utf8')
+function promotePlaceholderInDir(absDir: string, metadata: RecordMetadata | undefined): void {
+  if (!metadata) {
+    rmSync(join(absDir, LEGACY_MARKER))
+    return
+  }
+  const file = join(absDir, RECORD_METADATA_FILE)
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  writeFileSync(temporary, serializeMetadata({ ...metadata, stage: 'established' }), { flag: 'wx' })
+  try {
+    renameSync(temporary, file)
+  } catch (error) {
+    rmSync(temporary, { force: true })
+    throw error
   }
 }
 
@@ -1758,22 +1754,23 @@ function finalizeArchive(
   assertRecordLocation(prep.absDir, join(paths.canonicalContextDirAbs, prep.name))
   assertRecordLocation(prep.scratchDir, join(paths.canonicalContextDirAbs, prep.name, SCRATCH_DIR_NAME))
   requireRecordReadme(prep.absDir, prep.sourceRel)
-  const hasPlaceholder = existsSync(join(prep.absDir, PLACEHOLDER_MARKER))
+  const metadata = readMetadata(prep.absDir)
+  const hasPlaceholder = isDraft(prep.absDir, metadata)
   const establishedPlaceholder = Boolean(hasPlaceholder && params.establish)
   const bucket: ArchiveBucket = hasPlaceholder && !params.establish ? 'deadbeef' : 'formal'
   let forcedPlaceholder = false
 
   if (hasPlaceholder && !params.establish) {
-    const assessment = assessPlaceholderTask(paths.contextDirAbs, prep.absDir, externalReferences, Boolean(params.dropScratch))
-    if (!assessment.looksLikePlaceholder) {
+    const assessment = assessPlaceholderTask(paths, metadata, prep.absDir, externalReferences, Boolean(params.dropScratch))
+    if (assessment.discardProtected) {
       if (!params.forcePlaceholder) {
         const details = assessment.reasons.map(reason => `  - ${reason}`).join('\n')
         throw new ContextContinuationError(
-          'placeholder-established',
+          'discard-protected',
           [
-            `Refusing to route ${prep.sourceRel} to ${paths.archiveBaseRef}/${DEADBEEF_ARCHIVE_DIR}/ because it looks established:`,
+            `Protected draft: ${prep.sourceRel}`,
             details,
-            `Pass establish: true (--establish) to promote and archive as a formal record, or forcePlaceholder: true (--force-placeholder) to route into ${DEADBEEF_ARCHIVE_DIR}/.`,
+            'Keep with establish: true (--establish). Discard only if intended with forcePlaceholder: true (--force-placeholder).',
           ].join('\n'),
         )
       }
@@ -1811,7 +1808,7 @@ function finalizeArchive(
       }
       droppedScratchEntries = []
     }
-    if (establishedPlaceholder) promotePlaceholderInDir(prep.absDir)
+    if (establishedPlaceholder) promotePlaceholderInDir(prep.absDir, metadata)
     mkdirSync(dirname(absDest), { recursive: true })
     moveDirectoryAtomic(prep.absDir, absDest)
   }
@@ -1886,11 +1883,12 @@ export async function restoreRecord(
   assertRecordLocation(destAbs, join(paths.canonicalContextDirAbs, located.name))
   requireRecordReadme(located.absDir, sourceRel)
   assertRestoreDestinationFree(paths, located.name, destAbs)
-  const establishedPlaceholder = Boolean(params.establish && existsSync(join(located.absDir, PLACEHOLDER_MARKER)))
+  const metadata = readMetadata(located.absDir)
+  const establishedPlaceholder = Boolean(params.establish && isDraft(located.absDir, metadata))
   if (!params.dryRun) {
     mkdirSync(paths.contextDirAbs, { recursive: true })
     moveDirectoryAtomic(located.absDir, destAbs)
-    if (params.establish) promotePlaceholderInDir(destAbs)
+    if (establishedPlaceholder) promotePlaceholderInDir(destAbs, metadata)
   }
 
   return {
@@ -1927,7 +1925,7 @@ function collectAuditCandidates(paths: ResolvedContextPaths): AuditCandidates {
       const entries = readdirSync(scratchAbs).sort()
       if (entries.length > 0) nonEmptyScratch.push({ name: entry.name, scratchDir: displayPath(paths, scratchAbs), entries })
     }
-    if (existsSync(join(taskAbs, PLACEHOLDER_MARKER))) {
+    if (isDraft(taskAbs, readMetadata(taskAbs))) {
       placeholderDirs.push({ name: entry.name, taskAbs, taskRel })
     }
   }
@@ -1942,7 +1940,7 @@ function finalizeAudit(
   const placeholders: PlaceholderEntry[] = candidates.placeholderDirs.map(item => ({
     name: item.name,
     taskDir: item.taskRel,
-    assessment: assessPlaceholderTask(paths.contextDirAbs, item.taskAbs, refsByTask.get(item.name) ?? []),
+    assessment: assessPlaceholderTask(paths, readMetadata(item.taskAbs), item.taskAbs, refsByTask.get(item.name) ?? []),
   }))
   return { duplicates: candidates.duplicates, nonEmptyScratch: candidates.nonEmptyScratch, placeholders }
 }

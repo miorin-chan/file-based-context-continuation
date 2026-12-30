@@ -34,9 +34,8 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   and build/cache dirs) together with `includeDeadbeef`, top-level `counts`, exact `omittedFiles`,
   and non-empty skipped `omittedDirs` (capped at 16 with `omittedDirsTruncated: true`).
   Placeholder audits also stop after 5 extra entries with `extraFilesTruncated: true`.
-  Text outputs and tool schemas disclose window ranges, omitted files, subdirs,
-  `deadbeef/` discards, and unsearched/formal archives; empty `handoff` results return `exitCode: 1`
-  (and MCP `continue-from-context` returns an error).
+  Text outputs disclose window ranges, omitted files, subdirs, `deadbeef/` discards, and unsearched/formal archives;
+  empty `handoff` results return `exitCode: 1` (and MCP `continue-from-context` returns an error).
   `extractLinks` and `prepareHandoff` verify links on disk by default (bare directories upgraded to trailing `/`,
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
@@ -45,12 +44,16 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
 This package ships no `bin` or `./cli` export; install `fbcc` from the enclosing workspace
 via `miobin` (`mio/fbcc/cli.mts`).
 
+Pass the complete Markdown as `body` to `create` in `executeRecords` or MCP.
+Omit it to use a template. Use `placeholder: false` to start work directly or `true` to keep a draft.
+Edit the body freely. FBCC maintains `.fbcc.json` separately.
+See [record stages](DESIGN.md#正文和记录阶段) for legacy records and discard protection.
+
 ## CLI Quick Start
 
 ```sh
 fbcc prompt --dir tasks --prompt "Keep records under {{dir}}/"
-fbcc create auth-flow --title "Auth flow review" --dir tasks --placeholder
-fbcc establish auth-flow --dir tasks
+fbcc create auth-flow --title "Auth flow review" --no-placeholder --body "Reproduce the login redirect failure."
 fbcc list --dir tasks
 fbcc list --archived --limit 10 --offset 20 --dir tasks
 fbcc list --all --no-limit --dir tasks
@@ -69,8 +72,8 @@ Common flags: `--dir <dir>`, `--archive-dir <dir>`, `--cwd <dir>`, `--placeholde
 `--prompt <template>`, `--opening <template>`, `--json`, `--dry-run`.
 Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
 `--task <task>`, `--path <path>...`, `--stdin`.
-Creation flags: `--require-template`, `--template <path>`, `--placeholder`,
-`--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
+Creation flags: `--body <markdown>` or `--stdin`, `--require-template`, `--template <path>`,
+`--placeholder`, `--no-placeholder`, `--date YYYY-MM-DD`, `--title <text>`.
 List/search flags: `--active`, `--archived`, `--all`, `--include-deadbeef` (`deadbeef/` is excluded
 unless requested with `--archived` or `--all`), `--limit <n>` (1..100, default 20), `--offset <n>`, `--no-limit`.
 Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `archive`
@@ -83,8 +86,7 @@ Workspace config: `<rootDir>/.dsh/context-continuation.json` accepts relative `c
 with precedence **explicit call/CLI flags > workspace file > global config > defaults**.
 Global `ContextContinuationConfig` / `DEFAULT_CONFIG` holds `placeholderByDefault`, `prompt`, and `opening` only.
 Custom prompt templates support `{{dir}}` and `{{lifecycle}}`; when `placeholderByDefault` is enabled
-and a non-empty custom template mentions neither `{{lifecycle}}` nor `.deadbeef`,
-the placeholder rules are appended automatically.
+and a non-empty custom template omits `{{lifecycle}}`, the placeholder rules are appended automatically.
 
 ## MCP Server Configuration
 

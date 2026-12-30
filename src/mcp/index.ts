@@ -122,8 +122,8 @@ const TOOL_DEFINITIONS = [
       ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
       properties: {
         ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
-        contextDir: { type: 'string', description: 'Override context directory (defaults to server setting).' },
-        archiveRootDir: { type: 'string', description: 'Override archive root directory (defaults to server setting).' },
+        contextDir: { type: 'string', description: 'Override context directory.' },
+        archiveRootDir: { type: 'string', description: 'Override archive root.' },
       },
     },
   },

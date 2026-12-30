@@ -12,7 +12,6 @@ import {
   expandDirPlaceholder,
   extractAssistantMarkdown,
   extractContextTargets,
-  extractRecordReadmeMeta,
   formatContextMention,
   formatLocalDate,
   httpStatusForContextErrorCode,
@@ -23,8 +22,6 @@ import {
   parseMarkdownPathTarget,
   parseRecordName,
   previewList,
-  promoteRecordReadmeStatus,
-  renderDefaultRecordTemplate,
   renderRecordTemplate,
   resolveOpeningText,
   resolvePromptText,
@@ -79,8 +76,9 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
-  const lifecycle = placeholder.split('\n').slice(2, 4).join('\n')
-  assert.ok(placeholder.includes('.deadbeef') && placeholder.includes('context_records') && placeholder.includes('read-only background'))
+  const lifecycle = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: '{{lifecycle}}' } })
+  assert.ok(placeholder.includes(lifecycle) && lifecycle.includes('placeholder: false') && lifecycle.includes('`body`'))
+  assert.ok(placeholder.includes('context_records') && placeholder.includes('read-only background') && !placeholder.includes('.deadbeef'))
   // Custom template identical to built-in text stays custom (appends lifecycle rather than swapping templates).
   assert.equal(
     resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: DEFAULT_PROMPT_TEMPLATE } }),
@@ -96,7 +94,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   )
   assert.equal(
     resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: 'Already .deadbeef in {{dir}}' } }),
-    'Already .deadbeef in notes',
+    `Already .deadbeef in notes\n\n${lifecycle}`,
   )
   assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'disabled' } }), '')
 
@@ -233,7 +231,7 @@ test('markdown link scanning, target matching (file & directory), and handoff co
   }
 })
 
-test('pure lifecycle rules: naming, template rendering, promotion, and placeholder thresholds', () => {
+test('pure lifecycle rules: naming, literal template rendering and discard protection', () => {
   assert.equal(formatLocalDate(new Date(2026, 11, 21, 23, 30, 0)), '2026-12-21')
   assert.deepEqual(validateRecordDate('2026-12-24'), { date: '2026-12-24', year: '2026' })
   assert.throws(() => validateRecordDate('2026-02-30'), /Invalid calendar date/)
@@ -248,49 +246,22 @@ test('pure lifecycle rules: naming, template rendering, promotion, and placehold
   assert.equal(parseRecordName('2026-02-30-alpha'), undefined)
   assert.equal(parseRecordName('not-dated'), undefined)
 
-  const doc = renderDefaultRecordTemplate({ title: 'Price $100', date: '2026-12-24', placeholder: true })
-  assert.deepEqual(extractRecordReadmeMeta(doc, 'fallback'), { title: 'Price $100', status: 'placeholder' })
-  const promoted = promoteRecordReadmeStatus(doc)
-  assert.equal(promoted.updated, true)
-  assert.ok(promoted.text.includes('- Status: in-progress'))
-  assert.equal(promoteRecordReadmeStatus(promoted.text).updated, false)
-
   const rendered = renderRecordTemplate({
-    template: '# {{title}}\n- Status: {{status}}\n- Record: {{dir}}/{{name}} ({{slug}})\n',
-    title: 'Save $& literally',
-    date: '2026-12-24',
-    slug: 'save-cost',
-    name: '2026-12-24-save-cost',
-    contextDir: 'docs/context',
-    placeholder: true,
+    ...parseRecordName('2026-12-24-save-cost')!,
+    template: '# {{title}}\n{{date}} {{dir}}/{{name}} ({{slug}})\n',
+    title: 'Save $& {{date}} literally',
+    dir: 'docs/context',
   })
-  assert.ok(rendered.includes('# Save $& literally') && rendered.includes('- Record: docs/context/2026-12-24-save-cost (save-cost)'))
-
-  // Exact placeholder heuristic thresholds: 8 lines pass; 9 lines or 401 chars fail.
-  const tpl = '# <Title>\n\n- Status: placeholder\n- Area: \n'
-  const atLimit = evaluatePlaceholderContent({
-    templateText: tpl,
-    readmeText: ['# Note', '- Status: placeholder', '- Area: pay', ...Array.from({ length: 8 }, (_, i) => `- ${i}`)].join('\n'),
-  })
-  assert.equal(atLimit.looksLikePlaceholder, true)
-  assert.equal(atLimit.substantiveLines, 8)
-
-  assert.match(
-    evaluatePlaceholderContent({ templateText: tpl, readmeText: ['# N', ...Array.from({ length: 9 }, (_, i) => `- ${i}`)].join('\n') }).reasons[0]!,
-    /substantive line/,
-  )
-  assert.match(
-    evaluatePlaceholderContent({ templateText: tpl, readmeText: `# L\n\n${'a'.repeat(401)}\n` }).reasons[0]!,
-    /char\(s\) beyond template/,
-  )
+  assert.equal(rendered, '# Save $& {{date}} literally\n2026-12-24 docs/context/2026-12-24-save-cost (save-cost)\n')
+  assert.equal(evaluatePlaceholderContent({ readmeText: rendered, templateText: rendered }).discardProtected, false)
+  assert.equal(evaluatePlaceholderContent({ readmeText: `${rendered}- 做：确认`, templateText: rendered }).discardProtected, true)
   const established = evaluatePlaceholderContent({
     readmeText: '# Real\n- [x] Done\n',
     extraFiles: ['out/report.md'],
     externalReferences: [{ file: 'docs/DESIGN.md', line: 12 }],
   })
-  assert.equal(established.looksLikePlaceholder, false)
+  assert.equal(established.discardProtected, true)
   assert.equal(established.extraFilesTruncated, undefined)
-  assert.equal(established.completedCheckboxes, 1)
   assert.equal(established.reasons.length, 3)
 
   const truncated = evaluatePlaceholderContent({
@@ -298,16 +269,16 @@ test('pure lifecycle rules: naming, template rendering, promotion, and placehold
     extraFiles: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
     extraFilesTruncated: true,
   })
-  assert.equal(truncated.looksLikePlaceholder, false)
+  assert.equal(truncated.discardProtected, true)
   assert.equal(truncated.extraFilesTruncated, true)
   assert.equal(truncated.reasons[0], 'extra files present (more than 5, first 5: a.md, b.md, c.md, d.md, e.md)')
 
   const emptyTruncated = evaluatePlaceholderContent({
-    readmeText: '# Stub\n',
+    readmeText: '  \n',
     extraFiles: [],
     extraFilesTruncated: true,
   })
-  assert.equal(emptyTruncated.looksLikePlaceholder, true)
+  assert.equal(emptyTruncated.discardProtected, false)
   assert.equal(emptyTruncated.extraFilesTruncated, undefined)
 
   assert.equal(isPlainObject({}), true)
@@ -316,7 +287,7 @@ test('pure lifecycle rules: naming, template rendering, promotion, and placehold
   assert.equal(previewList(['a', 'b', 'c'], 2), 'a, b, +1 more')
 
   assert.equal(httpStatusForContextErrorCode('not-found'), 404)
-  for (const code of ['already-exists', 'scratch-not-empty', 'placeholder-established'] as const) {
+  for (const code of ['already-exists', 'scratch-not-empty', 'discard-protected'] as const) {
     assert.equal(httpStatusForContextErrorCode(code), 409)
   }
   for (const code of ['invalid-input', 'missing-template', 'reserved-directory', 'outside-context', 'not-a-directory'] as const) {
