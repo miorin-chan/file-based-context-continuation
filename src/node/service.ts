@@ -32,7 +32,6 @@ import {
   LIST_RECORDS_SCOPES,
   archiveRecord,
   auditRecords,
-  countRecords,
   createRecord,
   establishRecord,
   extractTargets,
@@ -821,50 +820,22 @@ export function createContextContinuationService(
       const cfg = readConfig()
       const { paths, effective } = pathsFor(cfg, overrides)
       switch (args.action) {
-        case 'list': {
-          const scope: ListRecordsScope = args.scope ?? 'active'
-          const limit = args.limit ?? (overrides?.unbounded === true || cfg.surface === 'ui' ? undefined : DEFAULT_RECORDS_LIMIT)
-          const offset = args.offset ?? 0
-          const [page, counts] = await Promise.all([
-            listRecords(paths, { scope, includeDeadbeef: args.includeDeadbeef, limit, offset, signal: options?.signal }),
-            countRecords(paths, options?.signal),
-          ])
-          return {
-            ok: true,
-            action: 'list',
-            contextDir: paths.contextDir,
-            archiveDir: paths.archiveBaseRef,
-            scope,
-            includeDeadbeef: args.includeDeadbeef === true,
-            counts,
-            ...page,
-          }
-        }
+        case 'list':
         case 'search': {
-          const scope: ListRecordsScope = args.scope ?? 'all'
+          const scope = args.scope ?? (args.action === 'list' ? 'active' : 'all')
           const limit = args.limit ?? (overrides?.unbounded === true || cfg.surface === 'ui' ? undefined : DEFAULT_RECORDS_LIMIT)
-          const offset = args.offset ?? 0
-          const [page, counts] = await Promise.all([
-            searchRecords(paths, {
-              query: args.query,
-              scope,
-              includeDeadbeef: args.includeDeadbeef,
-              limit,
-              offset,
-              signal: options?.signal,
-            }),
-            countRecords(paths, options?.signal),
-          ])
-          return {
-            ok: true,
-            action: 'search',
+          const includeDeadbeef = args.includeDeadbeef === true
+          const queryOptions = { scope, includeDeadbeef, limit, offset: args.offset, signal: options?.signal }
+          const common = {
+            ok: true as const,
             contextDir: paths.contextDir,
             archiveDir: paths.archiveBaseRef,
             scope,
-            includeDeadbeef: args.includeDeadbeef === true,
-            counts,
-            ...page,
+            includeDeadbeef,
           }
+          return args.action === 'list'
+            ? { ...common, action: 'list', ...await listRecords(paths, queryOptions) }
+            : { ...common, action: 'search', ...await searchRecords(paths, { ...queryOptions, query: args.query }) }
         }
         case 'audit':
           return { ok: true, action: 'audit', contextDir: paths.contextDir, ...await auditRecords(paths, options?.signal) }

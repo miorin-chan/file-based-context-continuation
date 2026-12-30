@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -1067,6 +1069,31 @@ test('listRecords bounds durable file summaries, skips nested VCS repos, preserv
       rmSync(emptyRoot, { recursive: true, force: true })
     }
   }, 'fbcc-bounded-list-')
+})
+
+test('list and search enumerate each record root and archive bucket once per request', async (t) => {
+  await withTemp(async (root) => {
+    const active = join(root, 'tasks')
+    const archive = join(root, 'archive', 'tasks')
+    const dirs = [active, archive, join(archive, '2026'), join(archive, 'deadbeef')]
+    for (const dir of dirs) mkdirSync(dir, { recursive: true })
+    const svc = createContextContinuationService({ rootDir: root })
+    const reads = t.mock.method(fs, 'readdir')
+    syncBuiltinESMExports()
+    try {
+      for (const args of [{ action: 'list', scope: 'all' }, { action: 'search', query: 'term' }] as const) {
+        reads.mock.resetCalls()
+        await svc.executeRecords(args)
+        const paths = reads.mock.calls.map(call => call.arguments[0])
+        for (const dir of dirs) {
+          assert.equal(paths.filter(path => path === dir).length, 1, `${args.action}: ${dir}`)
+        }
+      }
+    } finally {
+      reads.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
 })
 
 test('list uses newest-first sliding windows, countRecords ignores malformed year bucket entries, and search ranks hits safely', async () => {

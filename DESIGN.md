@@ -105,7 +105,8 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
   `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
   不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`（仅 MCP 工具
   入口开启 `allowPathOverrides: true` 且校验字符串类型）。
-  - `list` 改为**最新优先**（`scope: 'all'` 时活跃记录在前、正式归档在后，组内均按目录名倒序），
+  - `list` 和 `search` 每次请求只枚举一次活跃根目录、归档根目录及各有效归档桶。先统计全部记录，再按范围和废稿可见性筛选候选。
+  - `list` 按**最新优先**排列（`scope: 'all'` 时活跃记录在前、正式归档在后，组内均按目录名倒序），
     并在工具与 CLI 面启用滑动窗口（`limit` 默认 `20`，范围 `1..100`；`offset` 默认 `0`；
     先对目录候选切片再读取摘要，`surface: 'ui'` 与 `unbounded: true` / `--no-limit` 保持全量）。
     返回值携带 `total`、`offset`、`limit`（有界时）、`nextOffset`（尚有更早记录时）、`archiveDir`、`includeDeadbeef`、
