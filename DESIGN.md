@@ -39,7 +39,7 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
   省略时沿用 `placeholderByDefault`（通用默认关闭）。
   已有草稿确认开工时调用 `establish`。
   后续只编辑正文，立项、归档与恢复均保持原文。
-- 每个新目录的 `.fbcc.json` 由 FBCC 独立维护，只存 `version: 1`、
+- 每条记录的 `.fbcc.json` 由 FBCC 独立维护，只存 `version: 1`、
   显示标题 `title`（默认取 slug）和 `stage`（`draft` 或 `established`）。
   日期和 slug 来自目录名，归档位置来自路径。
   列表从元数据取标题和 `hasPlaceholder`，搜索还可匹配阶段和正文。
@@ -50,10 +50,9 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
   模板变更或使用专用模板也可能触发保护。
   `establish: true` 正式留存，明确放弃才传 `forcePlaceholder: true`。
   两者互斥。`scratch/` 仍需单独授权清理。
-- 手动迁移前，缺少元数据的旧目录只从首个一级标题或目录名取显示标题，用 `.deadbeef` 标记识别草稿。
-  旧草稿立项只移除标记。读取不补写文件，不解析状态行，不批量转换。
-  存在但损坏、版本未知或为符号链接的元数据会报错，避免误按旧格式操作。
-  完成一次性迁移后即可移除旧格式分支。
+- 标题和草稿阶段只取自元数据。读取记录时若元数据缺失、损坏、版本未知或为符号链接，返回 `invalid-input`。
+  不从正文或其他文件推断，不自动补写。
+  立项、归档和恢复在变更文件前校验元数据。
 
 ## 分层与导出契约
 
@@ -105,7 +104,8 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
   `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
   不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`）以及 `contextDir` / `archiveRootDir`（仅 MCP 工具
   入口开启 `allowPathOverrides: true` 且校验字符串类型）。
-  - `list` 和 `search` 每次请求只枚举一次活跃根目录、归档根目录及各有效归档桶。先统计全部记录，再按范围和废稿可见性筛选候选。
+  - `list` 和 `search` 每次请求只枚举一次活跃根目录、归档根目录及各有效归档桶。
+    先统计全部记录，再按范围和废稿可见性筛选候选。
   - `list` 按**最新优先**排列（`scope: 'all'` 时活跃记录在前、正式归档在后，组内均按目录名倒序），
     并在工具与 CLI 面启用滑动窗口（`limit` 默认 `20`，范围 `1..100`；`offset` 默认 `0`；
     先对目录候选切片再读取摘要，`surface: 'ui'` 与 `unbounded: true` / `--no-limit` 保持全量）。
@@ -140,8 +140,9 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
 - **备用模板**：仅在省略 `body` 时渲染 `<contextDir>/_template/README.md` 或显式 `templatePath`。
   显式模板和 `body` 互斥。只展开 `{{title}}`、`{{date}}`、`{{slug}}`、`{{name}}` 和 `{{dir}}`。
   缺省模板只写标题。显式指定或要求模板（`requireTemplate: true`）却找不到时返回错误。
-- **提示词**：内置提示指导复用、一次建档、切换阶段与交接。仅在用户要求回查或缺少影响下一步的依据时，
-  才查阅可用的会话历史，涉及归因时核对原始消息。参数细节留在工具定义，错误恢复说明随失败返回。
+- **提示词**：内置提示指导复用、一次建档、切换阶段与交接。
+  仅在用户要求回查或缺少影响下一步的依据时，才查阅可用的会话历史，涉及归因时核对原始消息。
+  参数细节留在工具定义，错误恢复说明随失败返回。
   `prompt` 和 `opening` 使用 `builtin`、`disabled`、`custom` 三态。
   自定义提示用 `{{lifecycle}}` 定位生命周期说明，默认草稿模式下非空自定义提示若省略该标记则自动追加。
 - **通用外部引用扫描与单一异步服务入口**：
@@ -187,7 +188,7 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
 
 - `tsconfig.core.json` 严格通过，确保 `./core` 不引入 Node、DOM 或 React 符号。
 - `npm run check` 覆盖 `core`、`node`、`mcp` 全部单测、类型检查及 `dist/` 新鲜度检查，
-  覆盖完整正文、模板回退、长草稿误弃保护、旧目录只读识别、嵌套/外部 `contextDir`、
+  覆盖完整正文、模板回退、长草稿误弃保护、元数据缺失时拒绝变更、嵌套/外部 `contextDir`、
   `establish` 与含 `%` 文件名场景（`fbcc` CLI 子进程测试位于工作区 `mio/fbcc/cli.test.mts`）。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
   不暴露 `resources/list` 与 `resources/read`，且 `continue-from-context` 仅返回纯路径提示文本。

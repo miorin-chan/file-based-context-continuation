@@ -40,7 +40,7 @@
 
 `executeRecords` 和 MCP 的 `create` 都接受 `body`，直接写入完整 Markdown，省略时才使用模板。
 `placeholder: false` 直接立项，`true` 保留草稿。FBCC 独立维护 `.fbcc.json`，编辑正文即可。
-旧记录的识别范围和误弃保护见[产品设计](DESIGN.md#正文和记录阶段)。
+必需的元数据和误弃保护见[产品设计](DESIGN.md#正文和记录阶段)。
 
 ## CLI 速览
 

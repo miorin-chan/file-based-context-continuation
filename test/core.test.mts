@@ -73,12 +73,12 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'Store in records/ and keep {{other}} literal (records).',
   )
   const active = resolvePromptText({})
-  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}') && !active.includes('.deadbeef'))
+  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: '{{lifecycle}}' } })
   assert.ok(placeholder.includes(lifecycle) && lifecycle.includes('placeholder: false') && lifecycle.includes('`body`'))
-  assert.ok(placeholder.includes('context_records') && placeholder.includes('read-only background') && !placeholder.includes('.deadbeef'))
+  assert.ok(placeholder.includes('context_records') && placeholder.includes('read-only background'))
   for (const prompt of [active, placeholder]) {
     assert.equal(prompt.match(/session history/g)?.length, 1)
     assert.ok(prompt.includes('only on request or for missing evidence that affects the next step'))
@@ -97,10 +97,6 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(
     resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: 'H {{dir}}\n{{lifecycle}}\nF' } }),
     `H notes\n${lifecycle}\nF`,
-  )
-  assert.equal(
-    resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: 'Already .deadbeef in {{dir}}' } }),
-    `Already .deadbeef in notes\n\n${lifecycle}`,
   )
   assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'disabled' } }), '')
 

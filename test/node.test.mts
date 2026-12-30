@@ -120,7 +120,6 @@ test('body bypasses templates, stays out of metadata, and never establishes a dr
     const body = '# 不同标题\r\n- 状态：已完成\r\n- [x] 完成\r\n' + '  {{date}}  \n'.repeat(6000)
     const draft = await svc.executeRecords({ ...args, body })
     assert.ok(draft.action === 'create' && draft.hasPlaceholder)
-    assert.ok(!existsSync(join(root, draft.taskDir, '.deadbeef')))
     const found = await svc.executeRecords({ action: 'search', query: '独立标题 draft' })
     assert.ok(found.action === 'search' && found.total === 1 && found.records[0]?.hasPlaceholder)
     assert.deepEqual(found.records[0].files, ['README.md'])
@@ -134,28 +133,34 @@ test('body bypasses templates, stays out of metadata, and never establishes a dr
   })
 })
 
-test('legacy records use only a heading and marker, without rewriting or migrating their text', async () => {
+test('missing metadata rejects record reads and mutations without touching files', async () => {
   await withTemp(async root => {
     const svc = createContextContinuationService({ rootDir: root })
-    const dir = join(root, 'tasks/2026-12-24-legacy')
-    mkdirSync(dir, { recursive: true })
-    const body = '# 原有任务\n- 状态：占位\n\n原始记录\n'
-    writeFileSync(join(dir, 'README.md'), body)
+    const task = '2026-12-24-incomplete'
+    const dir = join(root, 'tasks', task)
+    mkdirSync(join(dir, 'scratch'), { recursive: true })
+    writeFileSync(join(dir, 'scratch', 'pending'), 'work')
+    writeFileSync(join(dir, 'README.md'), '# Heading')
     writeFileSync(join(dir, '.deadbeef'), '')
-    const listed = await svc.executeRecords({ action: 'list' })
-    assert.ok(listed.action === 'list' && listed.records[0]?.hasPlaceholder && listed.records[0].title === '原有任务')
-    await assertErrorAsync(() => svc.executeRecords({ action: 'archive', task: 'legacy' }), 'discard-protected')
-    await svc.executeRecords({ action: 'establish', task: 'legacy' })
-    assert.ok(!existsSync(join(dir, '.deadbeef')))
-    const archived = await svc.executeRecords({ action: 'archive', task: 'legacy' })
-    assert.ok(archived.action === 'archive' && archived.bucket === 'formal')
-    await svc.executeRecords({ action: 'restore', task: 'legacy' })
-    assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), body)
+    for (const args of [
+      { action: 'list' }, { action: 'search', query: 'Heading' }, { action: 'audit' },
+      { action: 'establish', task }, { action: 'archive', task, establish: true, dropScratch: true },
+    ] as const) {
+      await assertErrorAsync(() => svc.executeRecords(args), 'invalid-input', /[.]fbcc[.]json/)
+    }
+    assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), '# Heading')
+    assert.equal(readFileSync(join(dir, 'scratch', 'pending'), 'utf8'), 'work')
+    assert.ok(existsSync(join(dir, '.deadbeef')))
     assert.ok(!existsSync(join(dir, RECORD_METADATA_FILE)))
+    const archived = join(root, 'archive/tasks/2026/2026-12-24-incomplete-archive')
+    mkdirSync(archived, { recursive: true })
+    writeFileSync(join(archived, 'README.md'), 'saved')
+    await assertErrorAsync(() => svc.executeRecords({ action: 'restore', task: 'incomplete-archive' }), 'invalid-input', /[.]fbcc[.]json/)
+    assert.equal(readFileSync(join(archived, 'README.md'), 'utf8'), 'saved')
   })
 })
 
-test('invalid or linked metadata cannot fall back to legacy or trigger destructive changes', async () => {
+test('invalid or linked metadata cannot trigger destructive changes', async () => {
   await withTemp(async root => {
     const svc = createContextContinuationService({ rootDir: root })
     const task = '2026-12-24-invalid'
@@ -213,6 +218,7 @@ test('service archive and audit enforce deadbeef, scratch, reserved, duplicate, 
     const dupStub = await svc.executeRecords({ action: 'create', slug: 'dup-stub', date: '2026-12-21' })
     assert.ok(dupStub.action === 'create')
     mkdirSync(join(root, 'archive', 'tasks', 'deadbeef', dupStub.name), { recursive: true })
+    mkdirSync(join(root, 'tasks', 'notes'))
     const report = await svc.executeRecords({ action: 'audit' })
     assert.ok(report.action === 'audit')
     assert.equal(report.duplicates.length, 1)
@@ -273,18 +279,18 @@ test('record summaries and lifecycle operations never follow linked READMEs', as
     writeFileSync(external, text)
     for (const task of ['tasks/2026-12-28-first', 'archive/tasks/2026/2026-12-28-second']) {
       mkdirSync(join(root, task), { recursive: true })
-      writeFileSync(join(root, task, '.deadbeef'), '')
+      writeFileSync(join(root, task, RECORD_METADATA_FILE), JSON.stringify({ version: 1, title: 'Local', stage: 'draft' }))
       symlinkSync(external, join(root, task, 'README.md'))
     }
     const listed = await svc.executeRecords({ action: 'list', scope: 'all' })
     assert.ok(listed.action === 'list')
     assert.equal(listed.records.length, 2)
     for (const row of listed.records) {
-      assert.equal(row.title, row.name)
+      assert.equal(row.title, 'Local')
       assert.equal(row.readmePath, undefined)
       const action = row.state === 'active' ? 'archive' : 'restore'
       await assertErrorAsync(() => svc.executeRecords({ action, task: row.taskDir, establish: true }), 'invalid-input', /README\.md/)
-      assert.ok(existsSync(join(root, row.taskDir, '.deadbeef')))
+      assert.equal(metadata(root, row.taskDir).stage, 'draft')
     }
     assert.equal(readFileSync(external, 'utf8'), text)
   }))
@@ -966,6 +972,7 @@ test('listRecords bounds durable file summaries, skips nested VCS repos, preserv
     // Record missing README.md but containing an extra file.
     const noReadmeDir = join(root, 'tasks', '2026-12-28-no-readme')
     mkdirSync(noReadmeDir, { recursive: true })
+    writeFileSync(join(noReadmeDir, RECORD_METADATA_FILE), JSON.stringify({ version: 1, title: 'Notes', stage: 'established' }))
     writeFileSync(join(noReadmeDir, 'notes.md'), '# Notes\n', 'utf8')
 
     // Record with English placeholder status and > 5 extra files for extraFilesTruncated + flag dedup.
@@ -1002,7 +1009,7 @@ test('listRecords bounds durable file summaries, skips nested VCS repos, preserv
     assert.ok(activeText.includes(`- ${many.name} — many-files (files: docs/f-00.md, docs/f-01.md, docs/f-02.md, +43 more)`), activeText)
     assert.ok(activeText.includes(`- ${nested.name} [placeholder] — nested-repos (omitted subdirs: a/b/c/, node_modules/, out/bare.git/, +1 more)`), activeText)
     assert.ok(activeText.includes(`- ${manyDirs.name} — many-dirs (omitted subdirs: repo-00.git/, repo-01.git/, repo-02.git/, +13+ more)`), activeText)
-    assert.ok(activeText.includes('- 2026-12-28-no-readme — 2026-12-28-no-readme (no README.md; files: notes.md)'), activeText)
+    assert.ok(activeText.includes('- 2026-12-28-no-readme — Notes (no README.md; files: notes.md)'), activeText)
     assert.ok(activeText.includes(`- ${enStub.name} [placeholder] — en-stub`), activeText)
     assert.ok(!activeText.includes('[placeholder, placeholder]'), activeText)
     assert.ok(activeText.includes(`- ${enHeavy.name} [placeholder] — en-heavy`), activeText)

@@ -21,6 +21,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs'
 import { lstat, open, opendir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
@@ -111,8 +112,6 @@ const MAX_SEARCHABLE_FILES = 64
 const SEARCH_FILE_MAX_BYTES = 256 * 1024
 const SEARCH_BATCH_SIZE = 16
 const BINARY_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|bz2|xz|7z|tar|wasm|woff2?|ttf|otf|mp[34]|wav|ogg|webm|sqlite3?|db)$/i
-const SUMMARY_README_BYTES = 8 * 1024
-const LEGACY_MARKER = '.deadbeef'
 const LIST_BATCH_SIZE = 32
 const OPEN_READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
 
@@ -145,7 +144,7 @@ export interface EstablishTaskResult {
   readonly name: string
   readonly taskDir: string
   readonly readmePath?: string
-  readonly metadataPath?: string
+  readonly metadataPath: string
   readonly hadPlaceholder: boolean
   readonly dryRun: boolean
 }
@@ -427,22 +426,6 @@ function hasVcsMarkerSync(dirAbs: string): boolean {
     || lstatSync(join(dirAbs, '.jj'), { throwIfNoEntry: false }) !== undefined
 }
 
-async function readFilePrefix(fileAbs: string, maxBytes: number): Promise<string> {
-  const handle = await open(fileAbs, OPEN_READ_FLAGS)
-  try {
-    const buffer = Buffer.alloc(maxBytes)
-    let offset = 0
-    while (offset < maxBytes) {
-      const { bytesRead } = await handle.read(buffer, offset, maxBytes - offset, null)
-      if (bytesRead === 0) break
-      offset += bytesRead
-    }
-    return new TextDecoder('utf-8', { fatal: false }).decode(buffer.subarray(0, offset), { stream: offset === maxBytes })
-  } finally {
-    await handle.close()
-  }
-}
-
 function moveDirectoryAtomic(sourceAbs: string, destAbs: string): void {
   try {
     renameSync(sourceAbs, destAbs)
@@ -614,21 +597,20 @@ function parseMetadata(text: string, file: string): RecordMetadata {
   throw new ContextContinuationError('invalid-input', `Invalid record metadata: ${file}`)
 }
 
-function readMetadata(dir: string): RecordMetadata | undefined {
-  const file = join(dir, RECORD_METADATA_FILE)
-  const info = lstatSync(file, { throwIfNoEntry: false })
-  if (!info) return undefined
+function requireMetadataFile(file: string, info: Stats | undefined): void {
+  if (!info) throw new ContextContinuationError('invalid-input', `Missing record metadata: ${file}`)
   if (!info.isFile()) throw new ContextContinuationError('invalid-input', `Expected a regular file: ${file}`)
+}
+
+function readMetadata(dir: string): RecordMetadata {
+  const file = join(dir, RECORD_METADATA_FILE)
+  requireMetadataFile(file, lstatSync(file, { throwIfNoEntry: false }))
   const fd = openSync(file, OPEN_READ_FLAGS)
   try {
     return parseMetadata(readFileSync(fd, 'utf8'), file)
   } finally {
     closeSync(fd)
   }
-}
-
-function isDraft(dir: string, metadata: RecordMetadata | undefined): boolean {
-  return metadata ? metadata.stage === 'draft' : isRegularFile(join(dir, LEGACY_MARKER))
 }
 
 async function collectSummaryFiles(
@@ -710,7 +692,7 @@ function collectPlaceholderExtraFiles(
     const { dirAbs: currentDir, depth } = queue.shift()!
     for (const entry of readSortedDir(currentDir)) {
       if (entry.name === '.DS_Store') continue
-      if (currentDir === taskDir && (entry.name === RECORD_METADATA_FILE || entry.name === LEGACY_MARKER
+      if (currentDir === taskDir && (entry.name === RECORD_METADATA_FILE
         || entry.name === TEMPLATE_FILE_NAME || (ignoreScratch && entry.name === SCRATCH_DIR_NAME))) continue
       const full = join(currentDir, entry.name)
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
@@ -757,24 +739,17 @@ async function summarizeTaskDir(
     lstat(join(taskAbs, SCRATCH_DIR_NAME)).catch(() => undefined),
   ])
   const hasReadme = readmeInfo?.isFile() === true
-  if (metadataInfo && !metadataInfo.isFile()) throw new ContextContinuationError('invalid-input', `Expected a regular file: ${metadataFile}`)
+  requireMetadataFile(metadataFile, metadataInfo)
   const [{ files, omittedFiles, omittedDirs, omittedDirsTruncated }, metadata, scratchEntries] = await Promise.all([
     collectSummaryFiles(taskAbs, hasReadme),
-    metadataInfo ? readFile(metadataFile, { encoding: 'utf8', flag: OPEN_READ_FLAGS }).then(text => parseMetadata(text, metadataFile)) : undefined,
+    readFile(metadataFile, { encoding: 'utf8', flag: OPEN_READ_FLAGS }).then(text => parseMetadata(text, metadataFile)),
     scratchInfo?.isDirectory()
       ? readdir(join(taskAbs, SCRATCH_DIR_NAME)).then(items => items.length, () => 0)
       : Promise.resolve(0),
   ])
-  // Until the one-off migration, only use the old marker and first heading for legacy entries.
-  const [legacyText, marker] = metadata ? ['', undefined] as const : await Promise.all([
-    hasReadme ? readFilePrefix(readmeAbs, SUMMARY_README_BYTES).catch(() => '') : '',
-    lstat(join(taskAbs, LEGACY_MARKER)).catch(() => undefined),
-  ])
-  const title = metadata?.title ?? (/^# (.+)$/m.exec(legacyText)?.[1]?.trim() || name)
-  const hasPlaceholder = metadata ? metadata.stage === 'draft' : marker?.isFile() === true
   return {
     name,
-    title,
+    title: metadata.title,
     state,
     ...(state === 'archived' && archiveBucket !== undefined ? { archiveBucket } : {}),
     taskDir: displayPath(paths, taskAbs),
@@ -783,7 +758,7 @@ async function summarizeTaskDir(
     ...(omittedFiles > 0 ? { omittedFiles } : {}),
     ...(omittedDirs.length > 0 ? { omittedDirs } : {}),
     ...(omittedDirsTruncated ? { omittedDirsTruncated: true as const } : {}),
-    hasPlaceholder,
+    hasPlaceholder: metadata.stage === 'draft',
     scratchEntries,
   }
 }
@@ -1257,7 +1232,7 @@ export function establishRecord(
     throw new ContextContinuationError('not-found', `Task directory does not exist: ${sourceRel}`)
   }
   const metadata = readMetadata(absDir)
-  const hadPlaceholder = isDraft(absDir, metadata)
+  const hadPlaceholder = metadata.stage === 'draft'
   const readmeAbs = join(absDir, TEMPLATE_FILE_NAME)
   const hasReadme = isRegularFile(readmeAbs)
   if (hadPlaceholder && !params.dryRun) promotePlaceholderInDir(absDir, metadata)
@@ -1266,7 +1241,7 @@ export function establishRecord(
     name,
     taskDir: sourceRel,
     ...(hasReadme ? { readmePath: displayPath(paths, readmeAbs) } : {}),
-    ...(metadata ? { metadataPath: displayPath(paths, join(absDir, RECORD_METADATA_FILE)) } : {}),
+    metadataPath: displayPath(paths, join(absDir, RECORD_METADATA_FILE)),
     hadPlaceholder,
     dryRun: Boolean(params.dryRun),
   }
@@ -1611,7 +1586,7 @@ function activeReferenceSpec(paths: ResolvedContextPaths, taskName: string): Ref
 
 function assessPlaceholderTask(
   paths: ResolvedContextPaths,
-  metadata: RecordMetadata | undefined,
+  metadata: RecordMetadata,
   absTaskDir: string,
   externalReferences: readonly ExternalTaskReference[],
   ignoreScratch = false,
@@ -1620,7 +1595,7 @@ function assessPlaceholderTask(
   const readmePath = join(absTaskDir, TEMPLATE_FILE_NAME)
   return evaluatePlaceholderContent({
     readmeText: isRegularFile(readmePath) ? readFileSync(readmePath, 'utf8') : '',
-    templateText: metadata ? renderScaffold(paths, basename(absTaskDir), metadata.title) : undefined,
+    templateText: renderScaffold(paths, basename(absTaskDir), metadata.title),
     extraFiles,
     extraFilesTruncated,
     externalReferences,
@@ -1644,11 +1619,7 @@ interface ArchiveParams {
   readonly dryRun?: boolean
 }
 
-function promotePlaceholderInDir(absDir: string, metadata: RecordMetadata | undefined): void {
-  if (!metadata) {
-    rmSync(join(absDir, LEGACY_MARKER))
-    return
-  }
+function promotePlaceholderInDir(absDir: string, metadata: RecordMetadata): void {
   const file = join(absDir, RECORD_METADATA_FILE)
   const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
   writeFileSync(temporary, serializeMetadata({ ...metadata, stage: 'established' }), { flag: 'wx' })
@@ -1701,7 +1672,7 @@ function finalizeArchive(
   assertRecordLocation(prep.scratchDir, join(paths.canonicalContextDirAbs, prep.name, SCRATCH_DIR_NAME))
   requireRecordReadme(prep.absDir, prep.sourceRel)
   const metadata = readMetadata(prep.absDir)
-  const hasPlaceholder = isDraft(prep.absDir, metadata)
+  const hasPlaceholder = metadata.stage === 'draft'
   const establishedPlaceholder = Boolean(hasPlaceholder && params.establish)
   const bucket: ArchiveBucket = hasPlaceholder && !params.establish ? 'deadbeef' : 'formal'
   let forcedPlaceholder = false
@@ -1830,7 +1801,7 @@ export async function restoreRecord(
   requireRecordReadme(located.absDir, sourceRel)
   assertRestoreDestinationFree(paths, located.name, destAbs)
   const metadata = readMetadata(located.absDir)
-  const establishedPlaceholder = Boolean(params.establish && isDraft(located.absDir, metadata))
+  const establishedPlaceholder = params.establish === true && metadata.stage === 'draft'
   if (!params.dryRun) {
     mkdirSync(paths.contextDirAbs, { recursive: true })
     moveDirectoryAtomic(located.absDir, destAbs)
@@ -1861,7 +1832,7 @@ function collectAuditCandidates(paths: ResolvedContextPaths): AuditCandidates {
   const placeholderDirs: { name: string; taskAbs: string; taskRel: string }[] = []
 
   for (const entry of readSortedDir(paths.contextDirAbs)) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || RESERVED_RECORD_DIRS.has(entry.name) || entry.name.startsWith('.')) continue
+    if (!entry.isDirectory() || entry.isSymbolicLink() || parseRecordName(entry.name) === undefined) continue
     const taskAbs = join(paths.contextDirAbs, entry.name)
     const taskRel = displayPath(paths, taskAbs)
     const archiveRel = archivedByName.get(entry.name)
@@ -1871,7 +1842,7 @@ function collectAuditCandidates(paths: ResolvedContextPaths): AuditCandidates {
       const entries = readdirSync(scratchAbs).sort()
       if (entries.length > 0) nonEmptyScratch.push({ name: entry.name, scratchDir: displayPath(paths, scratchAbs), entries })
     }
-    if (isDraft(taskAbs, readMetadata(taskAbs))) {
+    if (readMetadata(taskAbs).stage === 'draft') {
       placeholderDirs.push({ name: entry.name, taskAbs, taskRel })
     }
   }

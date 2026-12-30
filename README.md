@@ -47,7 +47,7 @@ via `miobin` (`mio/fbcc/cli.mts`).
 Pass the complete Markdown as `body` to `create` in `executeRecords` or MCP.
 Omit it to use a template. Use `placeholder: false` to start work directly or `true` to keep a draft.
 Edit the body freely. FBCC maintains `.fbcc.json` separately.
-See [record stages](DESIGN.md#正文和记录阶段) for legacy records and discard protection.
+See [record stages](DESIGN.md#正文和记录阶段) for required metadata and discard protection.
 
 ## CLI Quick Start
 
