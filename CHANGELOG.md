@@ -14,6 +14,8 @@
 - Accept `workspace`, any path in a project, on every `context_records` action and both MCP prompts.
   A path outside every workspace is an error.
   It replaces the MCP argument `rootDir` and the service override of the same name.
+- Report a `.fbcc/` folder without `config.json` as an error that names the restore command,
+  instead of showing an empty list.
 - Report the absolute `workspace` in every `context_records` result and on its own line in the text.
 
 ## 0.1.2 — 2026-12-30

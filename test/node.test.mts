@@ -591,8 +591,6 @@ test('calls land in the nearest workspace at or above the path, and a wrong path
     assert.equal(resolveWorkspaceRoot(deep), deep)
     assertError(() => resolveWorkspaceRoot(outer, 'apps/inner'), 'not-found', /No \.fbcc\/ folder/)
 
-    // A folder without config.json does not count as a workspace.
-    mkdirSync(join(inner, '.fbcc'))
     await initWorkspaceContext({ rootDir: outer })
     assert.equal(resolveWorkspaceRoot(deep), outer)
     await initWorkspaceContext({ rootDir: inner, patch: { contextDir: 'notes' } })
@@ -619,6 +617,37 @@ test('calls land in the nearest workspace at or above the path, and a wrong path
     await assertErrorAsync(() => locked.executeRecords({ action: 'list', workspace: inner }), 'invalid-input', /locked/)
     assert.equal(parseContextRecordsArgs({ action: 'list', workspace: inner }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', workspace: inner }, { allowWorkspace: true }).ok, true)
+  } finally {
+    rmSync(outer, { recursive: true, force: true })
+  }
+})
+
+test('a .fbcc folder that lost config.json is reported with the command that restores it', async () => {
+  const outer = mkdtempSync(join(tmpdir(), 'fbcc-lost-config-'))
+  try {
+    const inner = join(outer, 'inner')
+    mkdirSync(join(inner, 'src'), { recursive: true })
+    await initWorkspaceContext({ rootDir: outer })
+    await initWorkspaceContext({ rootDir: inner, patch: CONTAINED_LAYOUT })
+    const svc = createContextContinuationService({ rootDir: join(inner, 'src') })
+    await svc.executeRecords({ action: 'create', slug: 'kept', date: '2026-12-31' })
+    rmSync(join(inner, '.fbcc', 'config.json'))
+
+    // Neither the default folder nor the healthy workspace above is used instead.
+    const locked = createContextContinuationService({ rootDir: inner, lockRoot: true })
+    const hint = new RegExp(`Run "fbcc init --contained" in ${inner} to restore it`)
+    for (const target of [svc, locked]) {
+      await assertErrorAsync(() => target.executeRecords({ action: 'create', slug: 'lost' }), 'not-found', hint)
+    }
+    assert.ok(!existsSync(join(inner, 'tasks')) && !existsSync(join(outer, 'tasks')))
+
+    await initWorkspaceContext({ rootDir: inner, patch: CONTAINED_LAYOUT })
+    const restored = await svc.executeRecords({ action: 'list' })
+    assert.ok(restored.action === 'list' && restored.workspace === inner && restored.total === 1)
+
+    // With no records inside .fbcc/, the plain command is suggested.
+    rmSync(join(outer, '.fbcc', 'config.json'))
+    assertError(() => resolveWorkspaceRoot(outer), 'not-found', /Run "fbcc init" in /)
   } finally {
     rmSync(outer, { recursive: true, force: true })
   }

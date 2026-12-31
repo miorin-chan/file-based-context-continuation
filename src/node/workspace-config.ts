@@ -1,8 +1,9 @@
 /**
  * Reads, initializes, and atomically writes `<rootDir>/.fbcc/config.json`.
  *
- * Reads fail open to `{}` so a missing, unreadable, or malformed repository
- * file never breaks prompt assembly, tools, or session creation. Writes
+ * Reads fail open to `{}` so an unreadable or malformed repository file never
+ * breaks prompt assembly, tools, or session creation. Locating a workspace
+ * rejects a `.fbcc/` folder without the file, since its records would look gone. Writes
  * validate strictly and serialize keys in canonical order. Clearing every
  * override leaves `{}`, because the file also marks the workspace as opted in.
  */
@@ -10,6 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
+  CONTAINED_LAYOUT,
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONTEXT_DIR,
   WORKSPACE_CONFIG_RELATIVE_PATH,
@@ -38,10 +40,24 @@ export function workspaceContextConfigPath(rootDir: string): string {
   return join(resolve(rootDir), WORKSPACE_CONFIG_RELATIVE_PATH)
 }
 
+/**
+ * Whether `dir` is a workspace. A `.fbcc/` folder that lost its `config.json` is an error: only that
+ * file says where the records are, so guessing would show an empty list and write to the wrong place.
+ */
+export function isWorkspaceRoot(dir: string): boolean {
+  if (statSync(workspaceContextConfigPath(dir), { throwIfNoEntry: false })?.isFile()) return true
+  if (!statSync(join(dir, WORKSPACE_HOME_DIR), { throwIfNoEntry: false })?.isDirectory()) return false
+  const contained = Object.values(CONTAINED_LAYOUT).some(path => existsSync(join(dir, path)))
+  throw new ContextContinuationError(
+    'not-found',
+    `${join(dir, WORKSPACE_CONFIG_RELATIVE_PATH)} is missing, so the location of the records is unknown. Run "fbcc init${contained ? ' --contained' : ''}" in ${dir} to restore it.`,
+  )
+}
+
 function findWorkspaceRoot(startPath: string): string | undefined {
   let dir = startPath
   while (true) {
-    if (statSync(workspaceContextConfigPath(dir), { throwIfNoEntry: false })?.isFile()) return dir
+    if (isWorkspaceRoot(dir)) return dir
     const parent = dirname(dir)
     if (parent === dir) return undefined
     dir = parent

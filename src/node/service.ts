@@ -68,7 +68,7 @@ export {
   type RecordSearchMatch,
   type SearchRecordHit,
 }
-import { contextPathFrom, readWorkspaceContextConfig, resolveWorkspaceRoot, type InitWorkspaceResult } from './workspace-config.js'
+import { contextPathFrom, isWorkspaceRoot, readWorkspaceContextConfig, resolveWorkspaceRoot, type InitWorkspaceResult } from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
 export const CONTEXT_RECORDS_ACTIONS = ['list', 'search', 'create', 'establish', 'archive', 'restore', 'audit'] as const
@@ -836,6 +836,8 @@ export function createContextContinuationService(
     if (workspace !== undefined) {
       throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not allowed when the workspace root is locked.')
     }
+    // Skips the lookup, but a missing config must still be reported.
+    if (cfg.ignoreWorkspaceConfig !== true) isWorkspaceRoot(base)
     return base
   }
   const effectiveFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
