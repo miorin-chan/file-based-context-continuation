@@ -4,6 +4,7 @@
  * and DSH Plugin Host adapter.
  */
 
+import { resolve } from 'node:path'
 import {
   DEFAULT_ACTIVE_WARNING_THRESHOLD,
   DEFAULT_CONTEXT_DIR,
@@ -67,7 +68,7 @@ export {
   type RecordSearchMatch,
   type SearchRecordHit,
 }
-import { readWorkspaceContextConfig, type InitWorkspaceResult } from './workspace-config.js'
+import { contextPathFrom, readWorkspaceContextConfig, resolveWorkspaceRoot, type InitWorkspaceResult } from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
 export const CONTEXT_RECORDS_ACTIONS = ['list', 'search', 'create', 'establish', 'archive', 'restore', 'audit'] as const
@@ -75,8 +76,10 @@ export const CONTEXT_RECORDS_ACTIONS = ['list', 'search', 'create', 'establish',
 /** One lifecycle action identifier for `context_records`. */
 export type ContextRecordsAction = (typeof CONTEXT_RECORDS_ACTIONS)[number]
 
-/** Validated input union for `context_records`. */
-export type ParsedContextRecordsArgs =
+/** Validated input union for `context_records`. `workspace` selects the project the call applies to. */
+export type ParsedContextRecordsArgs = ContextRecordsActionArgs & { readonly workspace?: string }
+
+type ContextRecordsActionArgs =
   | {
     readonly action: 'list'
     readonly scope?: ListRecordsScope
@@ -140,8 +143,10 @@ export interface PromptExecutionResult {
   readonly prompt: string
 }
 
-/** Structured result union returned by `executeRecords`. */
-export type ContextRecordsExecutionResult =
+/** Structured result union returned by `executeRecords`. Paths in it are relative to `workspace`. */
+export type ContextRecordsExecutionResult = ContextRecordsActionResult & { readonly workspace: string }
+
+type ContextRecordsActionResult =
   | {
     readonly ok: true
     readonly action: 'list'
@@ -212,7 +217,10 @@ export interface FormattedContextOutput {
 
 /** Configuration bound to a {@link ContextContinuationService} instance. */
 export interface ContextServiceConfig {
+  /** Directory the session runs in. The workspace is located from here unless `lockRoot` is set. */
   readonly rootDir?: string
+  /** Use exactly `rootDir`: no lookup in parent directories and no per-call `workspace`. */
+  readonly lockRoot?: boolean
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
@@ -235,9 +243,9 @@ export interface EffectiveContextConfig {
   readonly opening: TemplateConfig
 }
 
-type PathOverrides = { readonly rootDir?: string; readonly contextDir?: string; readonly archiveRootDir?: string }
-type PromptOverrides = { readonly rootDir?: string; readonly contextDir?: string; readonly placeholderByDefault?: boolean; readonly prompt?: TemplateConfig }
-type RecordsOverrides = PathOverrides & {
+type PathOverrides = { readonly workspace?: string; readonly contextDir?: string; readonly archiveRootDir?: string }
+type PromptOverrides = { readonly workspace?: string; readonly contextDir?: string; readonly placeholderByDefault?: boolean; readonly prompt?: TemplateConfig }
+type RecordsOverrides = Omit<PathOverrides, 'workspace'> & {
   readonly placeholderByDefault?: boolean
   readonly requireTemplate?: boolean
   readonly activeWarningThreshold?: number
@@ -293,6 +301,10 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
   required: ['action'],
   properties: {
     action: { type: 'string', enum: CONTEXT_RECORDS_ACTIONS },
+    workspace: {
+      type: 'string',
+      description: 'Any path in the project concerned, if not the current folder. Uses the nearest .fbcc/ at or above it.',
+    },
     scope: {
       type: 'string',
       enum: LIST_RECORDS_SCOPES,
@@ -386,130 +398,143 @@ const ALLOWED_KEYS_BY_ACTION: Readonly<Record<ContextRecordsAction, ReadonlySet<
   restore: new Set(['action', 'task', 'establish', 'dryRun']),
 }
 
+interface ParseRecordsOptions {
+  readonly allowTemplatePath?: boolean
+  readonly allowIncludeDeadbeef?: boolean
+  readonly allowWindow?: boolean
+  /** Accept `workspace`. Off by default because callers that already fixed the root must reject it. */
+  readonly allowWorkspace?: boolean
+}
+
 /** Validate and narrow untrusted `context_records` arguments. */
-export function parseContextRecordsArgs(
-  raw: unknown,
-  options?: {
-    readonly allowTemplatePath?: boolean
-    readonly allowIncludeDeadbeef?: boolean
-    readonly allowWindow?: boolean
-  },
-): ParseResult<ParsedContextRecordsArgs> {
-  return parseWith(raw, (obj) => {
-    if (typeof obj.action !== 'string' || !Object.hasOwn(ALLOWED_KEYS_BY_ACTION, obj.action)) {
-      throw new ContextContinuationError('invalid-input', 'action must be "list", "search", "create", "establish", "archive", "restore", or "audit".')
+export function parseContextRecordsArgs(raw: unknown, options?: ParseRecordsOptions): ParseResult<ParsedContextRecordsArgs> {
+  return parseWith(raw, ({ workspace: rawWorkspace, ...obj }) => {
+    const args = parseActionArgs(obj, options)
+    if (rawWorkspace === undefined) return args
+    if (options?.allowWorkspace !== true) {
+      throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not supported here.')
     }
-    const action = obj.action as ContextRecordsAction
-    const allowedKeys = ALLOWED_KEYS_BY_ACTION[action]
-    for (const key of Object.keys(obj)) {
-      if (!allowedKeys.has(key)) {
-        throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}" for action "${action}".`)
-      }
+    if (typeof rawWorkspace !== 'string') {
+      throw new ContextContinuationError('invalid-input', 'Argument "workspace" must be a string.')
     }
-    if (options?.allowWindow === false && (obj.limit !== undefined || obj.offset !== undefined)) {
-      const badKey = obj.limit !== undefined ? 'limit' : 'offset'
-      throw new ContextContinuationError('invalid-input', `Unsupported argument "${badKey}" for action "${action}".`)
-    }
-    switch (action) {
-      case 'list': {
-        const scope = optListScope(obj)
-        const includeDeadbeef = optBoolean(obj, 'includeDeadbeef')
-        if (includeDeadbeef !== undefined && options?.allowIncludeDeadbeef !== true) {
-          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context. context_records list/search omit discarded deadbeef/ placeholders, while restore accepts deadbeef/ records by name, slug, or path.')
-        }
-        if (includeDeadbeef === true && (scope ?? 'active') === 'active') {
-          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" requires scope "archived" or "all".')
-        }
-        const limit = optLimit(obj)
-        const offset = optOffset(obj)
-        return {
-          action: 'list',
-          ...(scope !== undefined ? { scope } : {}),
-          ...(includeDeadbeef !== undefined ? { includeDeadbeef } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-          ...(offset !== undefined ? { offset } : {}),
-        }
-      }
-      case 'search': {
-        const query = compileRecordQuery(optString(obj, 'query') ?? '').raw
-        const scope = optListScope(obj)
-        const includeDeadbeef = optBoolean(obj, 'includeDeadbeef')
-        if (includeDeadbeef !== undefined && options?.allowIncludeDeadbeef !== true) {
-          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context. context_records list/search omit discarded deadbeef/ placeholders, while restore accepts deadbeef/ records by name, slug, or path.')
-        }
-        if (includeDeadbeef === true && scope === 'active') {
-          throw new ContextContinuationError('invalid-input', '"includeDeadbeef" requires scope "archived" or "all".')
-        }
-        const limit = optLimit(obj)
-        const offset = optOffset(obj)
-        return {
-          action: 'search',
-          query,
-          ...(scope !== undefined ? { scope } : {}),
-          ...(includeDeadbeef !== undefined ? { includeDeadbeef } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-          ...(offset !== undefined ? { offset } : {}),
-        }
-      }
-      case 'audit':
-        return { action: 'audit' }
-      case 'create': {
-        const slug = optString(obj, 'slug')?.trim()
-        if (!slug) throw new ContextContinuationError('invalid-input', 'create requires a non-empty "slug".')
-        const templatePath = optString(obj, 'templatePath')
-        if (templatePath !== undefined && options?.allowTemplatePath !== true) {
-          throw new ContextContinuationError('invalid-input', '"templatePath" is not allowed in this context. Use _template/README.md inside the context directory or omit templatePath.')
-        }
-        const body = optString(obj, 'body')
-        if (body !== undefined && templatePath !== undefined) {
-          throw new ContextContinuationError('invalid-input', 'Cannot combine "body" and "templatePath" on create.')
-        }
-        return {
-          action: 'create',
-          slug,
-          title: optString(obj, 'title'),
-          ...(body === undefined ? { templatePath } : { body }),
-          date: optString(obj, 'date'),
-          placeholder: optBoolean(obj, 'placeholder'),
-          dryRun: optBoolean(obj, 'dryRun'),
-        }
-      }
-      case 'establish': {
-        const task = optString(obj, 'task')?.trim()
-        if (!task) throw new ContextContinuationError('invalid-input', 'establish requires a non-empty "task".')
-        return { action: 'establish', task, dryRun: optBoolean(obj, 'dryRun') }
-      }
-      case 'archive': {
-        const task = optString(obj, 'task')?.trim()
-        if (!task) throw new ContextContinuationError('invalid-input', 'archive requires a non-empty "task".')
-        const establish = optBoolean(obj, 'establish')
-        const forcePlaceholder = optBoolean(obj, 'forcePlaceholder')
-        if (establish === true && forcePlaceholder === true) {
-          throw new ContextContinuationError('invalid-input', 'Cannot combine "establish" and "forcePlaceholder" on archive.')
-        }
-        return {
-          action: 'archive',
-          task,
-          dropScratch: optBoolean(obj, 'dropScratch'),
-          establish,
-          forcePlaceholder,
-          dryRun: optBoolean(obj, 'dryRun'),
-        }
-      }
-      case 'restore': {
-        const task = optString(obj, 'task')?.trim()
-        if (!task) throw new ContextContinuationError('invalid-input', 'restore requires a non-empty "task".')
-        return {
-          action: 'restore',
-          task,
-          establish: optBoolean(obj, 'establish'),
-          dryRun: optBoolean(obj, 'dryRun'),
-        }
-      }
-      default:
-        throw new ContextContinuationError('invalid-input', 'action must be "list", "search", "create", "establish", "archive", "restore", or "audit".')
-    }
+    return { ...args, workspace: rawWorkspace }
   })
+}
+
+function parseActionArgs(obj: Record<string, unknown>, options?: ParseRecordsOptions): ContextRecordsActionArgs {
+  if (typeof obj.action !== 'string' || !Object.hasOwn(ALLOWED_KEYS_BY_ACTION, obj.action)) {
+    throw new ContextContinuationError('invalid-input', 'action must be "list", "search", "create", "establish", "archive", "restore", or "audit".')
+  }
+  const action = obj.action as ContextRecordsAction
+  const allowedKeys = ALLOWED_KEYS_BY_ACTION[action]
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) {
+      throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}" for action "${action}".`)
+    }
+  }
+  if (options?.allowWindow === false && (obj.limit !== undefined || obj.offset !== undefined)) {
+    const badKey = obj.limit !== undefined ? 'limit' : 'offset'
+    throw new ContextContinuationError('invalid-input', `Unsupported argument "${badKey}" for action "${action}".`)
+  }
+  switch (action) {
+    case 'list': {
+      const scope = optListScope(obj)
+      const includeDeadbeef = optBoolean(obj, 'includeDeadbeef')
+      if (includeDeadbeef !== undefined && options?.allowIncludeDeadbeef !== true) {
+        throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context. context_records list/search omit discarded deadbeef/ placeholders, while restore accepts deadbeef/ records by name, slug, or path.')
+      }
+      if (includeDeadbeef === true && (scope ?? 'active') === 'active') {
+        throw new ContextContinuationError('invalid-input', '"includeDeadbeef" requires scope "archived" or "all".')
+      }
+      const limit = optLimit(obj)
+      const offset = optOffset(obj)
+      return {
+        action: 'list',
+        ...(scope !== undefined ? { scope } : {}),
+        ...(includeDeadbeef !== undefined ? { includeDeadbeef } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
+      }
+    }
+    case 'search': {
+      const query = compileRecordQuery(optString(obj, 'query') ?? '').raw
+      const scope = optListScope(obj)
+      const includeDeadbeef = optBoolean(obj, 'includeDeadbeef')
+      if (includeDeadbeef !== undefined && options?.allowIncludeDeadbeef !== true) {
+        throw new ContextContinuationError('invalid-input', '"includeDeadbeef" is not allowed in this context. context_records list/search omit discarded deadbeef/ placeholders, while restore accepts deadbeef/ records by name, slug, or path.')
+      }
+      if (includeDeadbeef === true && scope === 'active') {
+        throw new ContextContinuationError('invalid-input', '"includeDeadbeef" requires scope "archived" or "all".')
+      }
+      const limit = optLimit(obj)
+      const offset = optOffset(obj)
+      return {
+        action: 'search',
+        query,
+        ...(scope !== undefined ? { scope } : {}),
+        ...(includeDeadbeef !== undefined ? { includeDeadbeef } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
+      }
+    }
+    case 'audit':
+      return { action: 'audit' }
+    case 'create': {
+      const slug = optString(obj, 'slug')?.trim()
+      if (!slug) throw new ContextContinuationError('invalid-input', 'create requires a non-empty "slug".')
+      const templatePath = optString(obj, 'templatePath')
+      if (templatePath !== undefined && options?.allowTemplatePath !== true) {
+        throw new ContextContinuationError('invalid-input', '"templatePath" is not allowed in this context. Use _template/README.md inside the context directory or omit templatePath.')
+      }
+      const body = optString(obj, 'body')
+      if (body !== undefined && templatePath !== undefined) {
+        throw new ContextContinuationError('invalid-input', 'Cannot combine "body" and "templatePath" on create.')
+      }
+      return {
+        action: 'create',
+        slug,
+        title: optString(obj, 'title'),
+        ...(body === undefined ? { templatePath } : { body }),
+        date: optString(obj, 'date'),
+        placeholder: optBoolean(obj, 'placeholder'),
+        dryRun: optBoolean(obj, 'dryRun'),
+      }
+    }
+    case 'establish': {
+      const task = optString(obj, 'task')?.trim()
+      if (!task) throw new ContextContinuationError('invalid-input', 'establish requires a non-empty "task".')
+      return { action: 'establish', task, dryRun: optBoolean(obj, 'dryRun') }
+    }
+    case 'archive': {
+      const task = optString(obj, 'task')?.trim()
+      if (!task) throw new ContextContinuationError('invalid-input', 'archive requires a non-empty "task".')
+      const establish = optBoolean(obj, 'establish')
+      const forcePlaceholder = optBoolean(obj, 'forcePlaceholder')
+      if (establish === true && forcePlaceholder === true) {
+        throw new ContextContinuationError('invalid-input', 'Cannot combine "establish" and "forcePlaceholder" on archive.')
+      }
+      return {
+        action: 'archive',
+        task,
+        dropScratch: optBoolean(obj, 'dropScratch'),
+        establish,
+        forcePlaceholder,
+        dryRun: optBoolean(obj, 'dryRun'),
+      }
+    }
+    case 'restore': {
+      const task = optString(obj, 'task')?.trim()
+      if (!task) throw new ContextContinuationError('invalid-input', 'restore requires a non-empty "task".')
+      return {
+        action: 'restore',
+        task,
+        establish: optBoolean(obj, 'establish'),
+        dryRun: optBoolean(obj, 'dryRun'),
+      }
+    }
+    default:
+      throw new ContextContinuationError('invalid-input', 'action must be "list", "search", "create", "establish", "archive", "restore", or "audit".')
+  }
 }
 
 /** Validate and narrow untrusted `prepareHandoff` arguments. */
@@ -613,7 +638,11 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
     ? result.activeWarning
     : undefined
   const finish = (lines: readonly string[], warnings: readonly string[] = [], exitCode: 0 | 1 = 0): FormattedContextOutput => {
-    const outputLines = activeWarning !== undefined ? [activeWarning, ...lines] : lines
+    const outputLines = [
+      ...(activeWarning !== undefined ? [activeWarning] : []),
+      ...('workspace' in result ? [`Workspace: ${result.workspace}`] : []),
+      ...lines,
+    ]
     return {
       lines: outputLines,
       warnings,
@@ -801,8 +830,16 @@ export function createContextContinuationService(
   configOrGetter: ContextServiceConfig | (() => ContextServiceConfig) = {},
 ): ContextContinuationService {
   const readConfig = (): ContextServiceConfig => (typeof configOrGetter === 'function' ? configOrGetter() : configOrGetter)
-  const effectiveFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly opening?: TemplateConfig }) => {
-    const rootDir = overrides?.rootDir ?? cfg.rootDir ?? process.cwd()
+  const rootFor = (cfg: ContextServiceConfig, workspace: string | undefined): string => {
+    const base = resolve(cfg.rootDir ?? process.cwd())
+    if (cfg.lockRoot !== true) return resolveWorkspaceRoot(base, workspace)
+    if (workspace !== undefined) {
+      throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not allowed when the workspace root is locked.')
+    }
+    return base
+  }
+  const effectiveFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
+    const rootDir = rootFor(cfg, overrides?.workspace)
     return {
       rootDir,
       effective: resolveEffectiveContextConfig({
@@ -818,7 +855,7 @@ export function createContextContinuationService(
       }),
     }
   }
-  const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides) => {
+  const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
     const { rootDir, effective } = effectiveFor(cfg, overrides)
     return {
       effective,
@@ -833,18 +870,20 @@ export function createContextContinuationService(
   return {
     getPrompt(overrides) {
       const cfg = readConfig()
-      const { effective } = effectiveFor(cfg, overrides)
+      const { rootDir, effective } = effectiveFor(cfg, overrides)
       const checked = validateContextDir(effective.contextDir)
       if (!checked.ok) {
         throw new ContextContinuationError('invalid-input', `Invalid context directory "${effective.contextDir}": ${checked.reason}`)
       }
+      // The model follows this text from the session directory, which may lie below the workspace.
+      const contextDir = contextPathFrom(cfg.rootDir ?? process.cwd(), rootDir, checked.normalized)
       return {
         ok: true,
         action: 'prompt',
-        contextDir: checked.normalized,
+        contextDir,
         placeholderByDefault: effective.placeholderByDefault,
         prompt: resolvePromptText({
-          contextDir: checked.normalized,
+          contextDir,
           placeholderByDefault: effective.placeholderByDefault,
           prompt: overrides?.prompt ?? cfg.prompt,
         }),
@@ -854,7 +893,8 @@ export function createContextContinuationService(
     async executeRecords(args, overrides, options) {
       options?.signal?.throwIfAborted()
       const cfg = readConfig()
-      const { paths, effective } = pathsFor(cfg, overrides)
+      const { paths, effective } = pathsFor(cfg, { ...overrides, workspace: args.workspace })
+      const where = { ok: true as const, workspace: paths.rootDir, contextDir: paths.contextDir }
       const threshold = overrides?.activeWarningThreshold
         ?? cfg.activeWarningThreshold
         ?? (cfg.surface === 'tool' ? DEFAULT_ACTIVE_WARNING_THRESHOLD : 0)
@@ -866,8 +906,7 @@ export function createContextContinuationService(
           const includeDeadbeef = args.includeDeadbeef === true
           const queryOptions = { scope, includeDeadbeef, limit, offset: args.offset, signal: options?.signal }
           const common = {
-            ok: true as const,
-            contextDir: paths.contextDir,
+            ...where,
             archiveDir: paths.archiveBaseRef,
             scope,
             includeDeadbeef,
@@ -878,7 +917,7 @@ export function createContextContinuationService(
           return maybeAttachActiveWarning(result, threshold, paths, options?.signal)
         }
         case 'audit':
-          return { ok: true, action: 'audit', contextDir: paths.contextDir, ...await auditRecords(paths, options?.signal) }
+          return { ...where, action: 'audit', ...await auditRecords(paths, options?.signal) }
         case 'create': {
           const created = createRecord(paths, {
             slug: args.slug,
@@ -891,19 +930,18 @@ export function createContextContinuationService(
             dryRun: args.dryRun,
           })
           return maybeAttachActiveWarning({
-            ok: true,
+            ...where,
             action: 'create',
-            contextDir: paths.contextDir,
             ...created,
           }, threshold, paths, options?.signal)
         }
         case 'establish':
-          return { ok: true, action: 'establish', contextDir: paths.contextDir, ...establishRecord(paths, args) }
+          return { ...where, action: 'establish', ...establishRecord(paths, args) }
         case 'archive':
-          return { ok: true, action: 'archive', contextDir: paths.contextDir, ...await archiveRecord(paths, args, options?.signal) }
+          return { ...where, action: 'archive', ...await archiveRecord(paths, args, options?.signal) }
         case 'restore':
           return maybeAttachActiveWarning(
-            { ok: true, action: 'restore', contextDir: paths.contextDir, ...await restoreRecord(paths, args, options?.signal) },
+            { ...where, action: 'restore', ...await restoreRecord(paths, args, options?.signal) },
             threshold,
             paths,
             options?.signal,
@@ -928,7 +966,7 @@ export function createContextContinuationService(
       const { paths, effective } = pathsFor(cfg, {
         ...overrides,
         ...(args.opening !== undefined ? { opening: args.opening } : {}),
-      } as RecordsOverrides & { readonly opening?: TemplateConfig })
+      })
       return {
         ok: true,
         action: 'handoff',

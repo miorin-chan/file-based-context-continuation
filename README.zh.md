@@ -42,7 +42,8 @@
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
   `initialize` 返回 `instructions: MCP_SERVER_INSTRUCTIONS`，
   `context_records` 暴露自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION` 供懒加载宿主按需展开。
-  未锁根时支持单次无状态绝对路径 `rootDir`；`lockRoot: true` 时隐藏并拒绝 `rootDir`。
+  每次调用使用服务端目录或可选参数 `workspace` 所指路径处或其最近上级的 `.fbcc/`，并在结果中报告所用工作区；
+  `lockRoot: true` 时只用 `rootDir`，隐藏并拒绝 `workspace`。
 
 本包不包含 `bin` 或 `./cli` 导出；命令行入口 `fbcc` 由工作区 `mio/fbcc/cli.mts` 提供。
 

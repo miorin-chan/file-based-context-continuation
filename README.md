@@ -50,8 +50,9 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
   `initialize` returns `instructions: MCP_SERVER_INSTRUCTIONS`,
   and `context_records` exposes the self-contained `MCP_CONTEXT_RECORDS_DESCRIPTION` for lazy-loading hosts.
-  Unlocked servers accept an optional stateless absolute `rootDir` per call;
-  `lockRoot: true` omits and rejects `rootDir`.
+  Each call uses the nearest `.fbcc/` at or above the server's directory, or above the optional `workspace` path,
+  and its result names the workspace used.
+  `lockRoot: true` uses exactly `rootDir` and rejects `workspace`.
 
 This package ships no `bin` or `./cli` export; install `fbcc` from the enclosing workspace
 via `miobin` (`mio/fbcc/cli.mts`).

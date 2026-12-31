@@ -76,13 +76,30 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
   现有配置无法解析或含非法字段时同样报错，不覆盖。
 - `init` 是用户决定，只由 CLI 提供，不进入面向模型的 `context_records`。
 
+### 定位工作区
+
+会话常从上级目录启动，却在处理某个子项目；也可能在子项目内启动，而记录统一放在上级。
+因此由 FBCC 根据路径找到工作区并报告结果，不依赖模型记住规则。
+
+- `context_records` 的所有动作都接受可选参数 `workspace`：所涉项目内的任意文件或目录，相对路径从会话目录算起。
+  FBCC 使用该路径处或其最近上级中含 `.fbcc/config.json` 的目录。
+- 省略时从会话目录开始查找；一路没有 `.fbcc/` 则使用会话目录本身，与未初始化的工作区行为一致。
+- 显式给出的路径不存在，或其上级都没有 `.fbcc/` 时报错，不退回会话目录，以免把记录写进错误的项目。
+- `context_records` 的每个结果都返回实际使用的 `workspace` 绝对路径，文本输出也单列一行。
+  结果中的其他路径均相对于它。
+  会话目录不是工作区根目录时，系统提示词改用记录目录的绝对路径，避免模型写到会话目录下。
+- 查找只针对当次调用，服务端不保存「当前项目」。
+  启动时锁定根目录（`fbcc mcp --cwd <dir>`）后只使用该目录，不查找，也不接受 `workspace`。
+- 查找规则只在 `./node` 的 `resolveWorkspaceRoot` 实现一次，CLI、MCP 与 DSH 插件共用。
+  `fbcc init` 例外，始终作用于指定目录，因此可以在上级已启用 FBCC 时让子项目自成工作区。
+
 ## 分层与导出契约
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、`.fbcc/` 布局常量与归档路径规则（`WORKSPACE_HOME_DIR` / `CONTAINED_LAYOUT` / `composeArchiveRef`）、两层 MCP 文案常量（`MCP_SERVER_INSTRUCTIONS` 与由 `SHARED_CONTINUATION_RULES` 组合的 `MCP_CONTEXT_RECORDS_DESCRIPTION`）、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、工作区初始化 `initWorkspaceContext`、`LIST_RECORDS_SCOPES`、窗口、搜索与告警常量（`DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
-| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），通过 `initialize.instructions` 返回启动规则 `MCP_SERVER_INSTRUCTIONS`，仅向模型暴露 1 个统一工具 `context_records`（`description` 使用自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION`；支持 `list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时暴露单次无状态绝对路径 `rootDir`，`lockRoot: true` 时隐藏并拒绝 `rootDir`；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `rootDir`），不暴露 `resources/*`。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、工作区定位与初始化 `resolveWorkspaceRoot` / `initWorkspaceContext`、`LIST_RECORDS_SCOPES`、窗口、搜索与告警常量（`DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
+| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），通过 `initialize.instructions` 返回启动规则 `MCP_SERVER_INSTRUCTIONS`，仅向模型暴露 1 个统一工具 `context_records`（`description` 使用自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION`；支持 `list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时接受 `workspace`，`lockRoot: true` 时隐藏并拒绝；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `workspace`），不暴露 `resources/*`。 |
 
 `fbcc` 命令行与 `fbcc mcp` 启动壳作为独立工具置于工作区 `mio/fbcc/`（经 `miobin` 全局分发），只通过本包的 `./core`、
 `./node` 和 `./mcp` 公开模块接线。
@@ -127,7 +144,7 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
   不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`），
   且不在面向模型的 `context_records` 参数中暴露 `requireTemplate`、
   `contextDir` 或 `archiveRootDir`（路径与模板策略由 `<rootDir>/.fbcc/config.json`、
-  服务/CLI 覆写或锁根参数决定；未锁根 MCP 仅提供单次无状态绝对路径 `rootDir`）。
+  服务/CLI 覆写或锁根参数决定；`workspace` 只选择工作区，owner 界面路由不接受它）。
   在 `surface: 'tool'`（或显式指定 `activeWarningThreshold > 0`）下，活跃记录数超过阈值（默认 `40`，
   `0` 关闭）时，`list`、`search`、非 `dryRun` 的 `create` 与 `restore` 会附加 `activeWarning` 字段，
   并由 `formatContextResult` 置于输出首行。
@@ -173,7 +190,7 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
   `prompt` 和 `opening` 使用 `builtin`、`disabled`、`custom` 三态。
   自定义提示用 `{{lifecycle}}` 定位生命周期说明，默认草稿模式下非空自定义提示若省略该标记则自动追加。
 - **MCP 启动规则**：宿主通常懒加载工具说明，启动时只向模型展示 `initialize.instructions`。
-  因此这一句直接写明何时必须使用：工作区有 `.fbcc/` 时，开工前先调用 `context_records` 复用或新建记录，
+  因此这一句直接写明何时必须使用：工作区或其上级有 `.fbcc/` 时，开工前先调用 `context_records` 复用或新建记录，
   随工作更新，没有未完事项时归档；其他工作区仅在用户要求时使用。
   触发条件不看 `tasks/`，因为许多仓库的同名目录与 FBCC 无关。
 - **通用外部引用扫描与单一异步服务入口**：
@@ -221,7 +238,7 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
 - `tsconfig.core.json` 严格通过，确保 `./core` 不引入 Node、DOM 或 React 符号。
 - `npm run check` 覆盖 `core`、`node`、`mcp` 全部单测、类型检查及 `dist/` 新鲜度检查，覆盖完整正文、模板回退、
   长草稿误弃保护、元数据缺失时拒绝变更、嵌套/外部 `contextDir`、`establish`、`.fbcc/` 内的完整记录生命周期、
-  `init` 的新建、重复运行与拒绝条件，以及含 `%` 文件名场景（`fbcc` CLI 子进程测试位于工作区 `mio/fbcc/cli.test.mts`）。
+  `workspace` 的向上查找与拒绝条件、`init` 的新建、重复运行与拒绝条件，以及含 `%` 文件名场景（`fbcc` CLI 子进程测试位于工作区 `mio/fbcc/cli.test.mts`）。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
   不暴露 `resources/list` 与 `resources/read`，且 `continue-from-context` 仅返回纯路径提示文本。
 - `plugins/dsh-file-based-context-continuation` 仅通过 `link:` 依赖消费 `./core` 与 `./node`，不重复维护链接解析、

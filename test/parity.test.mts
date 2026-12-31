@@ -11,6 +11,7 @@ test('service and MCP emit identical structured envelopes for the shared workflo
   try {
     const roots = { service: join(base, 'ws-svc'), mcp: join(base, 'ws-mcp') }
     for (const root of Object.values(roots)) mkdirSync(root, { recursive: true })
+    const relativeTo = (root: string, value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(root, '<ROOT>')) as unknown
     const markdown = '[bare](records/2026-12-24-flow) [plan](records/2026-12-24-flow/plan.md)'
 
     const svc = createContextContinuationService({ rootDir: roots.service, contextDir: 'records', placeholderByDefault: true, locale: 'en' })
@@ -26,8 +27,8 @@ test('service and MCP emit identical structured envelopes for the shared workflo
 
     const svcCreate = await svc.executeRecords({ action: 'create', slug: 'flow', date: '2026-12-24' })
     const mcpCreate = await mcpCall('context_records', { action: 'create', slug: 'flow', date: '2026-12-24' })
-    assert.deepEqual(mcpCreate.structuredContent, svcCreate)
-    assert.equal(mcpCreate.content[0]!.text, formatContextResult(svcCreate).text)
+    assert.deepEqual(relativeTo(roots.mcp, mcpCreate.structuredContent), relativeTo(roots.service, svcCreate))
+    assert.equal(relativeTo(roots.mcp, mcpCreate.content[0]!.text), relativeTo(roots.service, formatContextResult(svcCreate).text))
 
     for (const root of Object.values(roots)) {
       writeFileSync(join(root, 'records', '2026-12-24-flow', 'plan.md'), '# Plan\nCarry schema token.\n', 'utf8')
@@ -35,8 +36,8 @@ test('service and MCP emit identical structured envelopes for the shared workflo
 
     const svcSearch = await svc.executeRecords({ action: 'search', query: 'schema token', limit: 5 })
     const mcpSearch = await mcpCall('context_records', { action: 'search', query: 'schema token', limit: 5 })
-    assert.deepEqual(mcpSearch.structuredContent, svcSearch)
-    assert.equal(mcpSearch.content[0]!.text, formatContextResult(svcSearch).text)
+    assert.deepEqual(relativeTo(roots.mcp, mcpSearch.structuredContent), relativeTo(roots.service, svcSearch))
+    assert.equal(relativeTo(roots.mcp, mcpSearch.content[0]!.text), relativeTo(roots.service, formatContextResult(svcSearch).text))
 
     const svcHandoff = svc.prepareHandoff({ source: { kind: 'markdown', markdown } })
     const mcpHandoffPrompt = (await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { markdown } } }))!

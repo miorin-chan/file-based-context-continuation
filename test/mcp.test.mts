@@ -110,7 +110,7 @@ test('attachMcpStreams exposes unified tools and structured errors over newline 
     assert.equal('query' in toolDef.inputSchema.properties, true)
     assert.equal('limit' in toolDef.inputSchema.properties, true)
     assert.equal('offset' in toolDef.inputSchema.properties, true)
-    assert.equal('rootDir' in toolDef.inputSchema.properties, true)
+    assert.equal('workspace' in toolDef.inputSchema.properties, true)
     assert.equal('contextDir' in toolDef.inputSchema.properties, false)
     assert.equal('archiveRootDir' in toolDef.inputSchema.properties, false)
     assert.equal('requireTemplate' in toolDef.inputSchema.properties, false)
@@ -215,15 +215,17 @@ test('MCP server frames malformed Content-Length headers with Content-Length and
   }
 })
 
-test('MCP server supports stateless per-call rootDir when unlocked and hides/rejects it when locked', async () => {
-  const base = mkdtempSync(join(tmpdir(), 'fbcc-mcp-rootdir-'))
+test('MCP server applies each call to the workspace owning the given path, names it, and hides the argument when locked', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'fbcc-mcp-workspace-'))
   try {
     const wsA = join(base, 'ws-a')
     const wsB = join(base, 'ws-b')
     const plainFile = join(base, 'file.txt')
     mkdirSync(wsA, { recursive: true })
     mkdirSync(join(wsB, '.fbcc'), { recursive: true })
-    writeFileSync(plainFile, 'not a dir\n', 'utf8')
+    writeFileSync(plainFile, 'outside every workspace\n', 'utf8')
+    mkdirSync(join(wsB, 'src'))
+    writeFileSync(join(wsB, 'src', 'main.ts'), 'export {}\n', 'utf8')
     writeFileSync(join(wsB, '.fbcc', 'config.json'), JSON.stringify({
       contextDir: 'records',
       placeholderByDefault: true,
@@ -244,41 +246,50 @@ test('MCP server supports stateless per-call rootDir when unlocked and hides/rej
     }
 
     const unlocked = await run({ rootDir: wsA }, [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', rootDir: wsB, slug: 'remote', date: '2026-12-30', body: '# Remote\n' } } },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: wsB } } },
-      { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { rootDir: wsB } } },
-      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { rootDir: wsB, paths: 'records/2026-12-30-remote' } } },
-      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: './ws-b' } } },
-      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: join(base, 'missing') } } },
-      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: plainFile } } },
-      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: 123 } } },
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', workspace: join(wsB, 'src', 'main.ts'), slug: 'remote', date: '2026-12-30', body: '# Remote\n' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: '../ws-b/src' } } },
+      { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { workspace: wsB } } },
+      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { workspace: wsB, paths: 'records/2026-12-30-remote' } } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: '  ' } } },
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: wsB } } },
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: join(wsB, 'missing') } } },
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: 123 } } },
       { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', contextDir: 'records' } } },
       { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', archiveRootDir: 'old' } } },
       { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'bad', requireTemplate: false } } },
+      { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'bad', workspace: plainFile } } },
+      { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', scope: 'all' } } },
     ])
     assert.equal(existsSync(join(wsA, 'tasks')), false)
     assert.equal(existsSync(join(wsA, 'records')), false)
     assert.equal((unlocked[0]!.result!.structuredContent as { hasPlaceholder: boolean; readmePath: string }).hasPlaceholder, true)
     assert.equal((unlocked[0]!.result!.structuredContent as { readmePath: string }).readmePath, 'records/2026-12-30-remote/README.md')
+    for (const [i, workspace] of [[0, wsB], [1, wsB], [12, wsA]] as const) {
+      assert.equal((unlocked[i]!.result!.structuredContent as { workspace: string }).workspace, workspace)
+      assert.ok((unlocked[i]!.result!.content as { text: string }[])[0]!.text.includes(`Workspace: ${workspace}\n`))
+    }
     assert.equal((unlocked[1]!.result!.structuredContent as { records: { name: string }[] }).records[0]!.name, '2026-12-30-remote')
-    assert.ok((unlocked[2]!.result!.messages as { content: { text: string } }[])[0]!.content.text.includes('records/'))
+    assert.ok((unlocked[2]!.result!.messages as { content: { text: string } }[])[0]!.content.text.includes(`${wsB}/records/`))
     const handoffMsg = (unlocked[3]!.result!.messages as { content: { text: string } }[])[0]!.content.text
     assert.ok(handoffMsg.includes(`@${wsB}/records/2026-12-30-remote/`) && handoffMsg.endsWith('Resume records/'))
-    for (const i of [4, 5, 6, 7, 8, 9, 10]) {
+    for (const [i, code] of [
+      [4, 'invalid-input'], [5, 'invalid-input'], [6, 'not-found'], [7, 'invalid-input'],
+      [8, 'invalid-input'], [9, 'invalid-input'], [10, 'invalid-input'], [11, 'not-found'],
+    ] as const) {
       assert.equal(unlocked[i]!.result!.isError, true, `id ${unlocked[i]!.id}`)
-      assert.equal((unlocked[i]!.result!.structuredContent as { code: string }).code, 'invalid-input', `id ${unlocked[i]!.id}`)
+      assert.equal((unlocked[i]!.result!.structuredContent as { code: string }).code, code, `id ${unlocked[i]!.id}`)
     }
 
     const locked = await run({ rootDir: wsA, lockRoot: true }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
       { jsonrpc: '2.0', id: 2, method: 'prompts/list' },
-      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: wsB } } },
-      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { rootDir: wsB } } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: wsB } } },
+      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { workspace: wsB } } },
     ])
     const lockedTool = (locked[0]!.result!.tools as { inputSchema: { properties: Record<string, unknown> } }[])[0]!
-    assert.equal('rootDir' in lockedTool.inputSchema.properties, false)
+    assert.equal('workspace' in lockedTool.inputSchema.properties, false)
     for (const prompt of locked[1]!.result!.prompts as { arguments: { name: string }[] }[]) {
-      assert.equal(prompt.arguments.some(arg => arg.name === 'rootDir'), false)
+      assert.equal(prompt.arguments.some(arg => arg.name === 'workspace'), false)
     }
     assert.equal(locked[2]!.result!.isError, true)
     assert.equal((locked[2]!.result!.structuredContent as { code: string }).code, 'invalid-input')

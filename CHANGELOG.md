@@ -9,6 +9,12 @@
   Records in `.fbcc/tasks` archive to `.fbcc/archive/tasks`.
 - Clearing all workspace settings leaves `{}` instead of deleting the file.
 - State in the MCP server instructions when `context_records` must be used, based on the `.fbcc/` folder.
+- Use the nearest folder at or above the session directory that has `.fbcc/config.json`,
+  instead of always using the session directory.
+- Accept `workspace`, any path in a project, on every `context_records` action and both MCP prompts.
+  A path outside every workspace is an error.
+  It replaces the MCP argument `rootDir` and the service override of the same name.
+- Report the absolute `workspace` in every `context_records` result and on its own line in the text.
 
 ## 0.1.2 — 2026-12-30
 

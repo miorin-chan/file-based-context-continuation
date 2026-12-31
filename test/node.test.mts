@@ -18,6 +18,7 @@ import {
   parseHandoffArgs,
   readWorkspaceContextConfig,
   resolveContextPaths,
+  resolveWorkspaceRoot,
   resolveEffectiveContextConfig,
   workspaceContextConfigPath,
   writeWorkspaceContextConfig,
@@ -78,7 +79,7 @@ test('service lifecycle covers templates, dryRun, collisions, promotion, and typ
     const created = await svc.executeRecords({ action: 'create', slug: 'alpha', title: '示例任务', date: '2026-12-24', placeholder: true })
     assert.ok(created.action === 'create' && !('nextStep' in created))
     const createdText = formatContextResult(created).text
-    assert.equal(createdText, 'Created tasks/2026-12-24-alpha/README.md [placeholder]')
+    assert.equal(createdText, `Workspace: ${root}\nCreated tasks/2026-12-24-alpha/README.md [placeholder]`)
     assert.deepEqual(metadata(root, created.taskDir), { version: 1, title: '示例任务', stage: 'draft' })
     assert.equal(readFileSync(join(root, created.readmePath), 'utf8'), '# 示例任务\n\n## 完成标准\n')
 
@@ -578,6 +579,51 @@ test('workspace config file caches by mtime/size, stays when emptied, ignores ba
   }, 'fbcc-ws-cfg-')
 })
 
+test('calls land in the nearest workspace at or above the path, and a wrong path never falls back', async () => {
+  const outer = mkdtempSync(join(tmpdir(), 'fbcc-locate-'))
+  try {
+    const inner = join(outer, 'apps', 'inner')
+    const deep = join(inner, 'src', 'deep')
+    const plain = join(outer, 'apps', 'plain')
+    mkdirSync(deep, { recursive: true })
+    mkdirSync(plain)
+    // Before anything opts in, a session keeps using its own directory.
+    assert.equal(resolveWorkspaceRoot(deep), deep)
+    assertError(() => resolveWorkspaceRoot(outer, 'apps/inner'), 'not-found', /No \.fbcc\/ folder/)
+
+    // A folder without config.json does not count as a workspace.
+    mkdirSync(join(inner, '.fbcc'))
+    await initWorkspaceContext({ rootDir: outer })
+    assert.equal(resolveWorkspaceRoot(deep), outer)
+    await initWorkspaceContext({ rootDir: inner, patch: { contextDir: 'notes' } })
+
+    const svc = createContextContinuationService({ rootDir: outer })
+    const created = await svc.executeRecords({ action: 'create', slug: 'nested', date: '2026-12-31', workspace: 'apps/inner/src' })
+    assert.ok(created.action === 'create' && created.workspace === inner)
+    assert.ok(existsSync(join(inner, created.readmePath)) && !existsSync(join(outer, 'tasks')))
+    for (const [workspace, expected] of [[undefined, outer], [plain, outer], [deep, inner], [join(inner, created.readmePath), inner]] as const) {
+      const listed = await svc.executeRecords({ action: 'list', ...(workspace !== undefined ? { workspace } : {}) })
+      assert.ok(listed.action === 'list' && listed.workspace === expected && listed.total === (expected === inner ? 1 : 0))
+    }
+    await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'typo', workspace: 'apps/iner' }), 'not-found', /does not exist/)
+    assert.ok(!existsSync(join(outer, 'tasks')))
+
+    // The prompt spells a path that works from the session directory.
+    assert.equal(createContextContinuationService({ rootDir: inner }).getPrompt().contextDir, 'notes')
+    assert.equal(createContextContinuationService({ rootDir: deep }).getPrompt().contextDir, join(inner, 'notes'))
+
+    // A locked root is used as is, even below a workspace.
+    const locked = createContextContinuationService({ rootDir: plain, lockRoot: true })
+    const lockedList = await locked.executeRecords({ action: 'list' })
+    assert.ok(lockedList.action === 'list' && lockedList.workspace === plain)
+    await assertErrorAsync(() => locked.executeRecords({ action: 'list', workspace: inner }), 'invalid-input', /locked/)
+    assert.equal(parseContextRecordsArgs({ action: 'list', workspace: inner }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'list', workspace: inner }, { allowWorkspace: true }).ok, true)
+  } finally {
+    rmSync(outer, { recursive: true, force: true })
+  }
+})
+
 test('init creates, updates and re-runs without touching unrelated keys, and never overwrites an invalid file', async () => {
   await withTemp(async (root) => {
     const file = workspaceContextConfigPath(root)
@@ -781,8 +827,8 @@ test('one-step archive promotion, symmetric restore, deadbeef listing, and conci
     assert.equal(heavyRow.hasPlaceholder, true)
     const activeText = formatContextResult(activeList).text
     const activeLines = activeText.split('\n')
-    assert.equal(activeLines[1], `- ${heavy.name} [placeholder] — 大工作 (files: notes.md)`)
-    assert.equal(activeLines[2], `- ${light.name} [placeholder] — 小想法`)
+    assert.equal(activeLines[2], `- ${heavy.name} [placeholder] — 大工作 (files: notes.md)`)
+    assert.equal(activeLines[3], `- ${light.name} [placeholder] — 小想法`)
     assert.ok(!activeText.includes(`- tasks/${light.name}`))
     assert.ok(!activeText.includes('(files: README.md)'))
 
@@ -800,7 +846,7 @@ test('one-step archive promotion, symmetric restore, deadbeef listing, and conci
     assert.equal(promotedArc.destination, `archive/tasks/2026/${heavy.name}`)
     assert.equal(metadata(root, promotedArc.destination).stage, 'established')
     assert.equal(readFileSync(join(root, promotedArc.destination, 'README.md'), 'utf8'), '# 大工作\n\n## 完成标准\n')
-    assert.equal(formatContextResult(promotedArc).text, `Archived ${heavy.taskDir} -> ${promotedArc.destination}`)
+    assert.equal(formatContextResult(promotedArc).text, `Workspace: ${root}\nArchived ${heavy.taskDir} -> ${promotedArc.destination}`)
 
     // Route light placeholder into deadbeef/.
     const deadArc = await svc.executeRecords({ action: 'archive', task: light.name })
@@ -830,7 +876,7 @@ test('one-step archive promotion, symmetric restore, deadbeef listing, and conci
     assert.ok(restoredFormal.action === 'restore' && restoredFormal.destination === heavy.taskDir && !restoredFormal.establishedPlaceholder)
     assert.equal(existsSync(join(root, heavy.taskDir, 'notes.md')), true)
     assert.deepEqual(restoredFormal.externalReferences, [{ file: 'INDEX.md', line: 1 }])
-    assert.ok(formatContextResult(restoredFormal).lines[0] === `Restored ${promotedArc.destination} -> ${heavy.taskDir}`)
+    assert.ok(formatContextResult(restoredFormal).lines[1] === `Restored ${promotedArc.destination} -> ${heavy.taskDir}`)
     assert.ok(formatContextResult(restoredFormal).warnings[0]?.includes('INDEX.md:1'))
 
     // Restoring an already-active record fails with an actionable hint.

@@ -13,6 +13,7 @@ import {
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONTEXT_DIR,
   WORKSPACE_CONFIG_RELATIVE_PATH,
+  WORKSPACE_HOME_DIR,
   applyWorkspaceContextPatch,
   composeArchiveRef,
   isArchiveInsideContextDir,
@@ -35,6 +36,49 @@ const configCache = new Map<string, CachedWorkspaceConfig>()
 /** Absolute path of `.fbcc/config.json` for `rootDir`. */
 export function workspaceContextConfigPath(rootDir: string): string {
   return join(resolve(rootDir), WORKSPACE_CONFIG_RELATIVE_PATH)
+}
+
+function findWorkspaceRoot(startPath: string): string | undefined {
+  let dir = startPath
+  while (true) {
+    if (statSync(workspaceContextConfigPath(dir), { throwIfNoEntry: false })?.isFile()) return dir
+    const parent = dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+/**
+ * Locate the workspace that keeps records for `workspace`, any existing path in a project, or for
+ * `baseDir` when omitted: the nearest directory at or above it with `.fbcc/config.json`.
+ * Only an omitted `workspace` falls back to `baseDir`, so a wrong path never writes to another project.
+ */
+export function resolveWorkspaceRoot(baseDir: string, workspace?: string): string {
+  const base = resolve(baseDir)
+  if (workspace === undefined) return findWorkspaceRoot(base) ?? base
+  if (workspace.trim() === '') {
+    throw new ContextContinuationError('invalid-input', 'Argument "workspace" must be a non-empty path.')
+  }
+  const target = resolve(base, workspace.trim())
+  if (!existsSync(target)) {
+    throw new ContextContinuationError('not-found', `Workspace path does not exist: ${target}`)
+  }
+  const found = findWorkspaceRoot(target)
+  if (found === undefined) {
+    throw new ContextContinuationError(
+      'not-found',
+      `No ${WORKSPACE_HOME_DIR}/ folder at or above ${target}. Omit "workspace" to use the current one, or run "fbcc init" in the project first.`,
+    )
+  }
+  return found
+}
+
+/**
+ * Spell a workspace's `contextDir` for text and links read from `baseDir`: unchanged when `baseDir`
+ * is the workspace itself, absolute when the workspace was found elsewhere.
+ */
+export function contextPathFrom(baseDir: string, workspaceRoot: string, contextDir: string): string {
+  return resolve(baseDir) === workspaceRoot ? contextDir : resolve(workspaceRoot, contextDir)
 }
 
 /** Read and cache `<rootDir>/.fbcc/config.json`, degrading to `{}` on error. */

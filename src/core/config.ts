@@ -69,7 +69,7 @@ function composeBuiltinPrompt(lifecycleRule: string): string {
  * only this text at first, so it states when `context_records` must be used.
  */
 export const MCP_SERVER_INSTRUCTIONS =
-  'In a workspace with a .fbcc/ folder, call context_records before starting work: reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
+  'In a workspace with a .fbcc/ folder (here or above), call context_records before starting work: reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
 
 /**
  * Self-contained operational specification exposed as `context_records` tool

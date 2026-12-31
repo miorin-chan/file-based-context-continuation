@@ -7,8 +7,7 @@
  * `Content-Length` framing, replying in the framing used by the client.
  */
 
-import { statSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import {
   MCP_CONTEXT_RECORDS_DESCRIPTION,
@@ -119,35 +118,11 @@ function toolSuccess(payload: ContextExecutionResult) {
   }
 }
 
-function resolvePerCallRootDir(raw: unknown, lockRoot: boolean): string | undefined {
-  if (raw === undefined) return undefined
-  if (lockRoot) {
-    throw new ContextContinuationError('invalid-input', 'Argument "rootDir" is not allowed when the server workspace root is locked.')
-  }
-  if (typeof raw !== 'string') {
-    throw new ContextContinuationError('invalid-input', 'Argument "rootDir" must be a string.')
-  }
-  const trimmed = raw.trim()
-  if (trimmed === '' || !(isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed))) {
-    throw new ContextContinuationError('invalid-input', 'Argument "rootDir" must be an absolute directory path.')
-  }
-  const resolved = resolve(trimmed)
-  if (!statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new ContextContinuationError('invalid-input', `Workspace rootDir "${trimmed}" does not exist or is not a directory.`)
-  }
-  return resolved
-}
-
 function buildToolDefinitions(lockRoot: boolean) {
+  const { workspace: _workspace, ...lockedProperties } = CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties
   const inputSchema = lockRoot
-    ? CONTEXT_RECORDS_PARAMETERS_SCHEMA
-    : {
-      ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
-      properties: {
-        ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
-        rootDir: { type: 'string', description: 'Absolute workspace root (pass whenever known; overrides server cwd).' },
-      },
-    }
+    ? { ...CONTEXT_RECORDS_PARAMETERS_SCHEMA, properties: lockedProperties }
+    : CONTEXT_RECORDS_PARAMETERS_SCHEMA
   return [
     {
       name: 'context_records',
@@ -158,15 +133,15 @@ function buildToolDefinitions(lockRoot: boolean) {
 }
 
 function buildPromptDefinitions(lockRoot: boolean) {
-  const rootArg = lockRoot
+  const workspaceArg = lockRoot
     ? []
-    : [{ name: 'rootDir', description: 'Absolute workspace root.', required: false }]
+    : [{ name: 'workspace', description: CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties.workspace.description, required: false }]
   return [
     {
       name: 'context-continuation-instructions',
       description: 'System prompt instructing an agent to record high-signal state in the context folder and cite paths at the end.',
       arguments: [
-        ...rootArg,
+        ...workspaceArg,
         { name: 'contextDir', description: 'Override context directory.', required: false },
         { name: 'promptTemplate', description: 'Override prompt template (empty string disables prompt text).', required: false },
       ],
@@ -175,7 +150,7 @@ function buildPromptDefinitions(lockRoot: boolean) {
       name: 'continue-from-context',
       description: 'Create a fresh-session continuation prompt referencing matched context paths and the localized opening prompt.',
       arguments: [
-        ...rootArg,
+        ...workspaceArg,
         { name: 'task', description: 'Active task name or slug.', required: false },
         { name: 'markdown', description: 'Markdown reply citing context files or directories.', required: false },
         { name: 'paths', description: 'Explicit paths inside the context directory (newline-separated).', required: false },
@@ -202,12 +177,9 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   async function callTool(name: string, args: Record<string, unknown>) {
     switch (name) {
       case 'context_records': {
-        const { rootDir: rawRootDir, ...recordArgs } = args
-        const rootDir = resolvePerCallRootDir(rawRootDir, lockRoot)
-        const parsed = parseContextRecordsArgs(recordArgs)
+        const parsed = parseContextRecordsArgs(args, { allowWorkspace: !lockRoot })
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
         return toolSuccess(await service.executeRecords(parsed.value, {
-          ...(rootDir !== undefined ? { rootDir } : {}),
           ...(options.defaultOverrides?.contextDir !== undefined ? { contextDir: options.defaultOverrides.contextDir } : {}),
           ...(options.defaultOverrides?.archiveRootDir !== undefined ? { archiveRootDir: options.defaultOverrides.archiveRootDir } : {}),
           ...(options.defaultOverrides?.placeholderByDefault !== undefined ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault } : {}),
@@ -221,8 +193,8 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   }
 
   function getPrompt(name: string, args: Record<string, unknown>) {
-    const { rootDir: rawRootDir, ...restArgs } = args
-    const rootDir = resolvePerCallRootDir(rawRootDir, lockRoot)
+    const { workspace: rawWorkspace, ...restArgs } = args
+    const workspace = checkedOptionalString({ workspace: rawWorkspace }, 'workspace')
     const contextDir = checkedOptionalString(restArgs, 'contextDir') ?? options.defaultOverrides?.contextDir
     if (name === 'context-continuation-instructions') {
       const promptTemplate = checkedOptionalString(restArgs, 'promptTemplate')
@@ -230,7 +202,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         ? templateConfigFromOptionalString(promptTemplate)
         : undefined
       const result = service.getPrompt({
-        ...(rootDir !== undefined ? { rootDir } : {}),
+        ...(workspace !== undefined ? { workspace } : {}),
         ...(contextDir !== undefined ? { contextDir } : {}),
         ...(options.defaultOverrides?.placeholderByDefault !== undefined
           ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault }
@@ -249,7 +221,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const result = service.prepareHandoff(
         { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
         {
-          ...(rootDir !== undefined ? { rootDir } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
           ...(contextDir !== undefined ? { contextDir } : {}),
           ...(options.defaultOverrides?.archiveRootDir !== undefined
             ? { archiveRootDir: options.defaultOverrides.archiveRootDir }
