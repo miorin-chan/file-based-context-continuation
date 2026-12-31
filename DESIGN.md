@@ -58,9 +58,9 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
-| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、窗口、搜索与告警常量（`DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
-| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），仅向模型暴露 1 个统一工具 `context_records`（`list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时暴露单次无状态绝对路径 `rootDir`，`lockRoot: true` 时隐藏并拒绝 `rootDir`；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `rootDir`），不暴露 `resources/*`。 |
+| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、两层 MCP 文案常量（`MCP_SERVER_INSTRUCTIONS` 与由 `SHARED_CONTINUATION_RULES` 组合的 `MCP_CONTEXT_RECORDS_DESCRIPTION`）、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
+| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、窗口、搜索与告警常量（`DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
+| `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），通过 `initialize.instructions` 返回精简路由提示 `MCP_SERVER_INSTRUCTIONS`，仅向模型暴露 1 个统一工具 `context_records`（`description` 使用自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION`；支持 `list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时暴露单次无状态绝对路径 `rootDir`，`lockRoot: true` 时隐藏并拒绝 `rootDir`；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `rootDir`），不暴露 `resources/*`。 |
 
 `fbcc` 命令行与 `fbcc mcp` 启动壳作为独立工具置于工作区 `mio/fbcc/`（经 `miobin` 全局分发），只通过本包的 `./core`、
 `./node` 和 `./mcp` 公开模块接线。
@@ -170,9 +170,9 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
    `context_records` 智能体工具（受 `sandboxPolicy` 与 `approval` 门控）及同源 owner 路由。
 2. **CLI `fbcc`**（位于工作区 `mio/fbcc/`，经 `miobin` 全局分发）：覆盖提示词输出、
    链接提取、交接文本生成、记录创建/晋升/列表/归档/审计与启动 MCP Server，支持 `--dir`、
-   `--archive-dir`、`--require-template`、`--body`、`--stdin`、`--template`、`--force-placeholder`、
-   `--json` 与 `--dry-run`；`fbcc agents` 与 `mio/fbcc/skills/fbcc/SKILL.md` 负责向 Antigravity、
-   Codex 与 Claude Code 安装精简按需 Skill 与全局 MCP。
+   `--archive-dir`、`--require-template`、`--body`、`--stdin`、`--template`、
+   `--force-placeholder`、`--json` 与 `--dry-run`；`fbcc agents` 负责通过各宿主 CLI 向 Antigravity、
+   Codex 与 Claude Code 注册用户级纯 MCP（不写入独立 Skill 或插件包裹目录）。
 3. **stdio MCP Server**：开箱接入支持 MCP 的客户端（Claude Code、Codex、Cursor、
    Antigravity 等），通过 1 个统一工具 `context_records` 管理记录生命周期，
    通过 Prompts 注入指令或返回仅含 `@path` / `@folder/` 引用的分支提示。

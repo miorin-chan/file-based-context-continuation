@@ -11,6 +11,8 @@ import { statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import {
+  MCP_CONTEXT_RECORDS_DESCRIPTION,
+  MCP_SERVER_INSTRUCTIONS,
   isPlainObject,
   templateConfigFromOptionalString,
   type TemplateConfig,
@@ -21,7 +23,6 @@ import {
 } from '../core/errors.js'
 import {
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
-  CONTEXT_RECORDS_TOOL_DESCRIPTION,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,
@@ -144,13 +145,13 @@ function buildToolDefinitions(lockRoot: boolean) {
       ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
       properties: {
         ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
-        rootDir: { type: 'string', description: 'Absolute workspace root when different from server cwd.' },
+        rootDir: { type: 'string', description: 'Absolute workspace root (pass whenever known; overrides server cwd).' },
       },
     }
   return [
     {
       name: 'context_records',
-      description: CONTEXT_RECORDS_TOOL_DESCRIPTION,
+      description: MCP_CONTEXT_RECORDS_DESCRIPTION,
       inputSchema,
     },
   ] as const
@@ -299,6 +300,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
                 protocolVersion,
                 capabilities: { tools: {}, prompts: {} },
                 serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+                instructions: MCP_SERVER_INSTRUCTIONS,
               },
             }
           }

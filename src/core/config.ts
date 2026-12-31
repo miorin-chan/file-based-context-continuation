@@ -36,14 +36,31 @@ export const PLACEHOLDER_LIFECYCLE_RULE = lifecycleRule(
   'Drafts are the default. Use `placeholder: false` for confirmed work or `establish` an existing draft when confirmed.',
 )
 
+const SHARED_CONTINUATION_RULES = [
+  '- Keep README.md current with goals, decisions, verified progress and next steps. FBCC handles metadata.',
+  '- Use available session history only on request or for missing evidence that affects the next step. Verify attribution against the original message.',
+  '- End the final reply with a single trailing list of Markdown links to this task’s active record directory (trailing `/`) or its files, if any.',
+] as const
+
 function composeBuiltinPrompt(lifecycleRule: string): string {
-  return [
-    lifecycleRule,
-    '- Keep README.md current with goals, decisions, verified progress and next steps. FBCC handles metadata.',
-    '- Use available session history only on request or for missing evidence that affects the next step. Verify attribution against the original message.',
-    '- End the final reply with a single trailing list of Markdown links to this task’s active record directory (trailing `/`) or its files, if any.',
-  ].join('\n')
+  return [lifecycleRule, ...SHARED_CONTINUATION_RULES].join('\n')
 }
+
+/** Concise server-level routing hint returned in MCP `initialize.instructions`. */
+export const MCP_SERVER_INSTRUCTIONS =
+  'Manage dated work records via context_records in workspaces with tasks/ or .dsh/context-continuation.json, or on request (root session only, no subagents).'
+
+/**
+ * Self-contained operational specification exposed as `context_records` tool
+ * `description` over MCP, where hosts lazy-load tool definitions instead of
+ * injecting a per-workspace system-prompt section.
+ */
+export const MCP_CONTEXT_RECORDS_DESCRIPTION = [
+  'Manage dated work records (default `tasks/` or `.dsh/context-continuation.json`). Root session only; subagents must not call. List and search omit discarded drafts; restore accepts them.',
+  '- Reuse the active record (`@` reference, `list` or `search`). Archives are read-only background.',
+  '- For new work, `create` with the full Markdown `body` (`placeholder: false` for confirmed work, `true` for drafts, or omit for workspace default; `establish` promotes a draft). Use `archive` when no open items remain.',
+  ...SHARED_CONTINUATION_RULES,
+].join('\n')
 
 /**
  * Default system-prompt template injected into root conversations.

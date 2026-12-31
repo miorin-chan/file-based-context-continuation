@@ -7,6 +7,8 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
+  MCP_CONTEXT_RECORDS_DESCRIPTION,
+  MCP_SERVER_INSTRUCTIONS,
   composeHandoffPayload,
   defaultOpeningForLocale,
   evaluatePlaceholderContent,
@@ -101,6 +103,22 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     `H notes\n${lifecycle}\nF`,
   )
   assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'disabled' } }), '')
+
+  assert.equal(MCP_SERVER_INSTRUCTIONS.includes('\n'), false)
+  for (const snippet of ['context_records', 'tasks/', '.dsh/context-continuation.json', 'no subagents']) {
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes(snippet), snippet)
+  }
+  for (const snippet of [
+    'Root session only; subagents must not call.',
+    'omit discarded drafts',
+    'placeholder: false',
+    'establish',
+    'archive',
+    'session history',
+    'single trailing list',
+  ]) {
+    assert.ok(MCP_CONTEXT_RECORDS_DESCRIPTION.includes(snippet), snippet)
+  }
 
   assert.equal(defaultOpeningForLocale('zh-CN'), DEFAULT_OPENINGS.zh)
   assert.equal(defaultOpeningForLocale('fr_FR'), DEFAULT_OPENINGS.fr)

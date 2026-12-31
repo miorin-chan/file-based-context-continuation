@@ -14,8 +14,10 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 ## Exports
 
 - `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
-  typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`), validation,
-  prompt template expansion naming `context_records`, `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
+  typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`),
+  validation, prompt template expansion naming `context_records`,
+  `MCP_SERVER_INSTRUCTIONS` / `MCP_CONTEXT_RECORDS_DESCRIPTION` (two-tier MCP routing hint
+  and self-contained tool description), `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
   8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
@@ -26,8 +28,10 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   `resolveEffectiveContextConfig`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
   dual-modal `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
   on `surface: 'tool'`), shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`
-  without `requireTemplate`, `contextDir`, or `archiveRootDir`; `parseContextRecordsArgs` with `allowWindow`,
-  `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  without `requireTemplate`, `contextDir`, or `archiveRootDir`; `parseContextRecordsArgs`
+  with `allowWindow`, `parseHandoffArgs`), concise `CONTEXT_RECORDS_TOOL_DESCRIPTION`
+  (for hosts like DSH that already inject a workspace system-prompt section),
+  and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
   `list` returns newest-first records in a sliding window (default `limit: 20`, `1..100`,
   `offset: 0`, unbounded for `surface: 'ui'` and CLI `--no-limit`) slicing candidates before summarizing;
   `search` performs zero-dependency metadata + UTF-8 full-text search (default `scope: 'all'`,
@@ -43,6 +47,8 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
+  `initialize` returns `instructions: MCP_SERVER_INSTRUCTIONS`,
+  and `context_records` exposes the self-contained `MCP_CONTEXT_RECORDS_DESCRIPTION` for lazy-loading hosts.
   Unlocked servers accept an optional stateless absolute `rootDir` per call;
   `lockRoot: true` omits and rejects `rootDir`.
 

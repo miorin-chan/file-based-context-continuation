@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
+import { MCP_CONTEXT_RECORDS_DESCRIPTION, MCP_SERVER_INSTRUCTIONS } from '../dist/core/index.js'
 import { attachMcpStreams, type McpServerOptions } from '../dist/mcp/index.js'
 
 function encodeContentLength(obj: unknown): string {
@@ -53,6 +54,10 @@ test('MCP server supports Content-Length framing, prompt overrides, and omits re
       (frames[0]!.result as { capabilities: Record<string, unknown> }).capabilities,
       { tools: {}, prompts: {} },
     )
+    assert.equal(
+      (frames[0]!.result as { instructions?: string }).instructions,
+      MCP_SERVER_INSTRUCTIONS,
+    )
     const created = frames[1]!.result as { content: { text: string }[]; structuredContent: Record<string, unknown> }
     assert.equal(created.structuredContent.hasPlaceholder, true)
     assert.equal(created.structuredContent.metadataPath, 'tasks/2026-12-24-demo/.fbcc.json')
@@ -97,7 +102,8 @@ test('attachMcpStreams exposes unified tools and structured errors over newline 
       (lines[1]!.result!.tools as { name: string }[]).map(tool => tool.name),
       ['context_records'],
     )
-    const toolDef = (lines[1]!.result!.tools as { inputSchema: { properties: Record<string, { type: string; enum?: string[] }> } }[])[0]!
+    const toolDef = (lines[1]!.result!.tools as { description: string; inputSchema: { properties: Record<string, { type: string; enum?: string[] }> } }[])[0]!
+    assert.equal(toolDef.description, MCP_CONTEXT_RECORDS_DESCRIPTION)
     assert.ok(toolDef.inputSchema.properties.action!.enum?.includes('restore'))
     assert.equal(toolDef.inputSchema.properties.body!.type, 'string')
     assert.equal('includeDeadbeef' in toolDef.inputSchema.properties, false)
