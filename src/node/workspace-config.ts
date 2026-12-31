@@ -7,7 +7,8 @@
  * every override leaves `{}`, because the file also marks the workspace as opted in.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir as osHomedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   CONTAINED_LAYOUT,
@@ -23,7 +24,7 @@ import {
   type WorkspaceContextPatch,
 } from '../core/config.js'
 import { ContextContinuationError } from '../core/errors.js'
-import { countRecords, resolveContextPaths } from './records.js'
+import { canonicalizeNearest, countRecords, isInsidePath, resolveContextPaths } from './records.js'
 
 interface CachedWorkspaceConfig {
   readonly mtimeMs: number
@@ -52,39 +53,120 @@ export function isWorkspaceRoot(dir: string): boolean {
   )
 }
 
-function findWorkspaceRoot(startPath: string): string | undefined {
-  let dir = startPath
-  while (true) {
-    if (isWorkspaceRoot(dir)) return dir
+/** Whether `dir` contains a Git or Jujutsu repository marker (`.git` or `.jj`). */
+export function hasRepoMarker(dir: string): boolean {
+  return lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+    || lstatSync(join(dir, '.jj'), { throwIfNoEntry: false }) !== undefined
+}
+
+/** Whether a workspace's `childRepos` setting opts `targetPath` into parent governance or scanning. */
+export function coversChildRepo(
+  workspaceRoot: string,
+  childRepos: WorkspaceContextConfig['childRepos'],
+  targetPath: string,
+): boolean {
+  if (childRepos === undefined) return false
+  if (childRepos === true) return true
+  const resolvedTarget = resolve(targetPath)
+  const canonicalTarget = canonicalizeNearest(resolvedTarget)
+  return childRepos.some((rel) => {
+    const resolvedEntry = resolve(workspaceRoot, rel)
+    const canonicalEntry = canonicalizeNearest(resolvedEntry)
+    return resolvedTarget === resolvedEntry
+      || isInsidePath(resolvedEntry, resolvedTarget)
+      || canonicalTarget === canonicalEntry
+      || isInsidePath(canonicalEntry, canonicalTarget)
+  })
+}
+
+/** Located workspace status distinguishing enabled, inherited, and disabled directories. */
+export interface LocatedWorkspace {
+  readonly rootDir: string
+  readonly enabled: boolean
+  readonly inherited: boolean
+}
+
+function findGoverningRoot(targetPath: string, homeDir: string, skipSelf = false): string | undefined {
+  const target = resolve(targetPath)
+  const home = resolve(homeDir)
+  const canonicalHome = canonicalizeNearest(home)
+  const isHome = (candidate: string): boolean => candidate === home || canonicalizeNearest(candidate) === canonicalHome
+
+  let dir = existsSync(target) && !statSync(target, { throwIfNoEntry: false })?.isDirectory()
+    ? dirname(target)
+    : target
+  let crossedRepo = false
+
+  if (skipSelf) {
+    if (hasRepoMarker(dir)) crossedRepo = true
+    if (isHome(dir)) return undefined
     const parent = dirname(dir)
-    if (parent === dir) return undefined
+    if (parent === dir || isHome(parent)) return undefined
+    dir = parent
+  }
+
+  while (true) {
+    if (isWorkspaceRoot(dir)) {
+      if (!crossedRepo) return dir
+      const cfg = readWorkspaceContextConfig(dir)
+      return coversChildRepo(dir, cfg.childRepos, target) ? dir : undefined
+    }
+    if (hasRepoMarker(dir)) crossedRepo = true
+    if (isHome(dir)) return undefined
+    const parent = dirname(dir)
+    if (parent === dir || isHome(parent)) return undefined
     dir = parent
   }
 }
 
 /**
- * Locate the workspace that keeps records for `workspace`, any existing path in a project, or for
- * `baseDir` when omitted: the nearest directory at or above it with `.fbcc/config.json`.
- * Only an omitted `workspace` falls back to `baseDir`, so a wrong path never writes to another project.
+ * Locate the workspace governing `options.workspace` (or `baseDir` when omitted).
+ * Upward lookup stops at `.git`/`.jj` boundaries unless the enclosing `.fbcc/config.json`
+ * opts the child repo in via `childRepos`, and caps below `$HOME`.
  */
-export function resolveWorkspaceRoot(baseDir: string, workspace?: string): string {
+export function locateWorkspace(
+  baseDir: string,
+  options?: { readonly workspace?: string; readonly homedir?: string },
+): LocatedWorkspace {
   const base = resolve(baseDir)
-  if (workspace === undefined) return findWorkspaceRoot(base) ?? base
-  if (workspace.trim() === '') {
+  const home = resolve(options?.homedir ?? osHomedir())
+  if (options?.workspace === undefined) {
+    const found = findGoverningRoot(base, home)
+    if (found === undefined) return { rootDir: base, enabled: false, inherited: false }
+    return {
+      rootDir: found,
+      enabled: true,
+      inherited: canonicalizeNearest(found) !== canonicalizeNearest(base),
+    }
+  }
+  if (options.workspace.trim() === '') {
     throw new ContextContinuationError('invalid-input', 'Argument "workspace" must be a non-empty path.')
   }
-  const target = resolve(base, workspace.trim())
+  const target = resolve(base, options.workspace.trim())
   if (!existsSync(target)) {
     throw new ContextContinuationError('not-found', `Workspace path does not exist: ${target}`)
   }
-  const found = findWorkspaceRoot(target)
+  const found = findGoverningRoot(target, home)
   if (found === undefined) {
     throw new ContextContinuationError(
       'not-found',
-      `No ${WORKSPACE_HOME_DIR}/ folder at or above ${target}. Omit "workspace" to use the current one, or run "fbcc init" in the project first.`,
+      `No ${WORKSPACE_HOME_DIR}/ workspace governs ${target}. Omit "workspace" to use the current one, or run "fbcc init" in the project first.`,
     )
   }
-  return found
+  return {
+    rootDir: found,
+    enabled: true,
+    inherited: canonicalizeNearest(found) !== canonicalizeNearest(base),
+  }
+}
+
+/**
+ * Locate the workspace that keeps records for `workspace`, any existing path in a project, or for
+ * `baseDir` when omitted. Only an omitted `workspace` falls back to `baseDir`, so a wrong path
+ * never writes to another project.
+ */
+export function resolveWorkspaceRoot(baseDir: string, workspace?: string, homedir?: string): string {
+  return locateWorkspace(baseDir, { workspace, homedir }).rootDir
 }
 
 /**
@@ -219,6 +301,95 @@ export async function initWorkspaceContext(params: {
     config: next,
     contextDir: after.contextRef,
     archiveDir: after.archiveBaseRef,
+    dryRun,
+  }
+}
+
+/** Structured result returned by {@link uninitWorkspaceContext}. */
+export interface UninitWorkspaceResult {
+  readonly ok: true
+  readonly action: 'uninit'
+  readonly status: 'removed' | 'unchanged'
+  readonly configPath: string
+  readonly dryRun: boolean
+}
+
+function assertWorkspaceHomeRemovable(homeDir: string): void {
+  const stack: string[] = [homeDir]
+  while (stack.length > 0) {
+    const currentDir = stack.pop()!
+    for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+      if (entry.name === '.DS_Store') continue
+      if (currentDir === homeDir && entry.name === 'config.json') continue
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        stack.push(join(currentDir, entry.name))
+        continue
+      }
+      throw new ContextContinuationError(
+        'already-exists',
+        `Cannot remove ${WORKSPACE_HOME_DIR}/ while files remain inside it.`,
+      )
+    }
+  }
+}
+
+/**
+ * Remove `<rootDir>/.fbcc/config.json` and the empty `<rootDir>/.fbcc/` folder.
+ * Refuses to delete invalid config, hide existing records, or remove remaining files inside `.fbcc/`.
+ */
+export async function uninitWorkspaceContext(params: {
+  readonly rootDir: string
+  readonly homedir?: string
+  readonly dryRun?: boolean
+}): Promise<UninitWorkspaceResult> {
+  const dir = resolve(params.rootDir)
+  const dryRun = params.dryRun === true
+  if (!isWorkspaceRoot(dir)) {
+    return {
+      ok: true,
+      action: 'uninit',
+      status: 'unchanged',
+      configPath: WORKSPACE_CONFIG_RELATIVE_PATH,
+      dryRun,
+    }
+  }
+  const current = readWorkspaceContextConfig(dir)
+  const before = resolveContextPaths({ rootDir: dir, ...current })
+  const counts = await countRecords(before)
+  const archived = counts.archivedFormal + counts.archivedDeadbeef
+  const ancestor = findGoverningRoot(dir, resolve(params.homedir ?? osHomedir()), true)
+  const afterCfg = ancestor !== undefined ? readWorkspaceContextConfig(ancestor) : {}
+  const after = resolveContextPaths({ rootDir: ancestor ?? dir, ...afterCfg })
+
+  const moves = [
+    ...(before.contextDirAbs !== after.contextDirAbs && counts.active > 0
+      ? [`${before.contextRef}/ (${counts.active} active) to ${after.contextRef}/`]
+      : []),
+    ...(before.archiveBaseAbs !== after.archiveBaseAbs && archived > 0
+      ? [`${before.archiveBaseRef}/ (${archived} archived) to ${after.archiveBaseRef}/`]
+      : []),
+  ]
+  if (moves.length > 0) {
+    throw new ContextContinuationError(
+      'already-exists',
+      `Records exist in the current location. Move ${moves.join(' and ')}, then try again.`,
+    )
+  }
+
+  const homeDir = join(dir, WORKSPACE_HOME_DIR)
+  assertWorkspaceHomeRemovable(homeDir)
+
+  if (!dryRun) {
+    const configFile = workspaceContextConfigPath(dir)
+    unlinkSync(configFile)
+    configCache.delete(configFile)
+    rmSync(homeDir, { recursive: true, force: true })
+  }
+  return {
+    ok: true,
+    action: 'uninit',
+    status: 'removed',
+    configPath: WORKSPACE_CONFIG_RELATIVE_PATH,
     dryRun,
   }
 }

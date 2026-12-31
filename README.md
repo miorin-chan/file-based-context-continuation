@@ -24,9 +24,9 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
 - `./node`: `createContextContinuationService`, one service that runs a whole call: it locates the workspace,
   merges settings, asks for write permission (`authorizeWrite`) and acts.
-  Its methods are `getPrompt`, `executeRecords`, `extractLinks`, `prepareHandoff`, `previewRecord`,
-  `describeWorkspace` and `configureWorkspace`.
-  Around it are `initWorkspaceContext`, the shared parsers (`parseContextRecordsArgs`, `parseHandoffArgs`),
+  Its methods are `getPrompt` (returning `enabled`), `executeRecords`, `extractLinks`, `prepareHandoff`,
+  `previewRecord`, `describeWorkspace`, `enableWorkspace`, `disableWorkspace` and `configureWorkspace`.
+  Around it are `initWorkspaceContext`, `uninitWorkspaceContext`, the shared parsers (`parseContextRecordsArgs`, `parseHandoffArgs`),
   the parameter and result schemas (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `CONTEXT_RECORDS_RESULT_SCHEMAS`),
   the text output `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
   on `surface: 'tool'`), the concise `CONTEXT_RECORDS_TOOL_DESCRIPTION`
@@ -50,7 +50,8 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
   `initialize` returns `instructions: MCP_SERVER_INSTRUCTIONS`,
   and `context_records` exposes the self-contained `MCP_CONTEXT_RECORDS_DESCRIPTION` for lazy-loading hosts.
-  Each call uses the nearest `.fbcc/` at or above the server's directory, or above the optional `workspace` path,
+  Each call locates the governing `.fbcc/` at or above the server's directory (or the optional `workspace`
+  path), stopping at `.git`/`.jj` boundaries unless the parent sets `childRepos` and capping lookup below `$HOME`,
   and its result names the workspace used.
   `lockRoot: true` uses exactly `rootDir` and rejects `workspace`.
 
@@ -102,7 +103,8 @@ Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `a
 or `restore`), `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
-Workspace config: `<rootDir>/.fbcc/config.json` accepts relative `contextDir`,
+Workspace config: `<rootDir>/.fbcc/config.json` accepts `childRepos` (`true` or relative path array),
+relative `contextDir`,
 `archiveRootDir` (must not overlap `contextDir`), `placeholderByDefault`,
 `requireTemplate`, and `opening` (never `prompt` or absolute paths),
 with precedence **explicit call/CLI flags > workspace file > global config > defaults**.

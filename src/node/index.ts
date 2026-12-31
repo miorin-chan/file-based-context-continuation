@@ -52,4 +52,9 @@ export {
   type WorkspaceDescription,
 } from './service.js'
 
-export { initWorkspaceContext, type InitWorkspaceResult } from './workspace-config.js'
+export {
+  initWorkspaceContext,
+  uninitWorkspaceContext,
+  type InitWorkspaceResult,
+  type UninitWorkspaceResult,
+} from './workspace-config.js'

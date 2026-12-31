@@ -80,6 +80,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   )
   const active = resolvePromptText({})
   assert.ok(active.includes('tasks/') && active.includes('context_records') && !active.includes('fbcc') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}'))
+  assert.ok(active.includes('When work targets another repository or subproject, pass a path in it as `workspace` to `context_records`.'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: '{{lifecycle}}' } })
@@ -107,7 +108,13 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'disabled' } }), '')
 
   assert.equal(MCP_SERVER_INSTRUCTIONS.includes('\n'), false)
-  for (const snippet of ['context_records before starting work', '.fbcc/', 'only on request', 'no subagents']) {
+  for (const snippet of [
+    'here, in an opted-in parent, or via workspace for a child project with .fbcc/',
+    'context_records before starting work',
+    '.fbcc/',
+    'only on request',
+    'no subagents',
+  ]) {
     assert.ok(MCP_SERVER_INSTRUCTIONS.includes(snippet), snippet)
   }
   for (const snippet of [
@@ -116,6 +123,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'placeholder: false',
     'establish',
     'archive',
+    'another repository or subproject',
     'session history',
     'single trailing list',
   ]) {
@@ -205,6 +213,15 @@ test('markdown link scanning, target matching (file & directory), and handoff co
     '@/repo/tasks/2026-12-24-alpha/ @/repo/tasks/2026-12-24-alpha/README.md',
   )
   assert.equal(composeHandoffPayload({ targets: [] }).promptText, '')
+  const withOpeningDir = composeHandoffPayload({
+    targets: targets.slice(0, 1),
+    contextDir: 'tasks',
+    openingDir: '/repo/tasks',
+    opening: { mode: 'custom', template: 'Resume {{dir}}/' },
+  })
+  assert.equal(withOpeningDir.contextDir, 'tasks')
+  assert.equal(withOpeningDir.openingText, 'Resume /repo/tasks/')
+  assert.equal(withOpeningDir.promptText, '@/repo/tasks/2026-12-24-alpha/\n\nResume /repo/tasks/')
 
   // Trailing cluster skips earlier incidental links and trailing sign-off prose.
   const narrative = [
@@ -386,10 +403,27 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     archiveRootDir: 'old',
   })
   assert.equal(isEmptyWorkspaceContextConfig({}), true)
+  assert.equal(isEmptyWorkspaceContextConfig({ childRepos: true }), false)
+  assert.equal(isEmptyWorkspaceContextConfig({ childRepos: ['apps/a'] }), false)
   assert.equal(isEmptyWorkspaceContextConfig({ archiveRootDir: 'old' }), false)
   assert.equal(isEmptyWorkspaceContextConfig({ requireTemplate: false }), false)
 
+  assert.deepEqual(parseWorkspaceContextConfig({ childRepos: true }), { childRepos: true })
+  assert.deepEqual(parseWorkspaceContextConfig({ childRepos: false }), {})
+  assert.deepEqual(parseWorkspaceContextConfig({ childRepos: [] }), {})
+  assert.deepEqual(parseWorkspaceContextConfig({ childRepos: ['./b/', 'a', 'a', '/abs', '../up', 42] }), { childRepos: ['a', 'b'] })
+
   assert.equal(parseWorkspaceContextPatch({ prompt: { mode: 'disabled' } }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ childRepos: 'apps/a' }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ childRepos: [123] }).ok, false)
+  for (const bad of ['', '.', '/abs', '../up', 'apps/"q"', 'apps\nx']) {
+    assert.equal(parseWorkspaceContextPatch({ childRepos: [bad] }).ok, false, JSON.stringify(bad))
+  }
+  assert.deepEqual(parseWorkspaceContextPatch({ childRepos: false }), { ok: true, value: { childRepos: null } })
+  assert.deepEqual(parseWorkspaceContextPatch({ childRepos: [] }), { ok: true, value: { childRepos: null } })
+  assert.deepEqual(parseWorkspaceContextPatch({ childRepos: null }), { ok: true, value: { childRepos: null } })
+  assert.deepEqual(parseWorkspaceContextPatch({ childRepos: true }), { ok: true, value: { childRepos: true } })
+  assert.deepEqual(parseWorkspaceContextPatch({ childRepos: ['./b/', 'a', 'b'] }), { ok: true, value: { childRepos: ['a', 'b'] } })
   assert.equal(parseWorkspaceContextPatch({ contextDir: '/abs' }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ archiveRootDir: '/abs' }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ archiveRootDir: '../escape' }).ok, false)
@@ -401,16 +435,33 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     requireTemplate: true,
     archiveRootDir: './history/',
     contextDir: './records/',
+    childRepos: ['./z/', 'a'],
   })
   assert.ok(validPatch.ok)
   const merged = applyWorkspaceContextPatch({ placeholderByDefault: true }, validPatch.value)
-  assert.deepEqual(Object.keys(merged), ['contextDir', 'archiveRootDir', 'placeholderByDefault', 'requireTemplate', 'opening'])
+  assert.deepEqual(Object.keys(merged), ['childRepos', 'contextDir', 'archiveRootDir', 'placeholderByDefault', 'requireTemplate', 'opening'])
+  assert.deepEqual(merged.childRepos, ['a', 'z'])
   // Preserves colliding paths so writeWorkspaceContextConfig can reject them strictly.
   assert.deepEqual(applyWorkspaceContextPatch({ contextDir: 'docs' }, { archiveRootDir: 'docs/old' }), {
     contextDir: 'docs',
     archiveRootDir: 'docs/old',
   })
+  assert.deepEqual(applyWorkspaceContextPatch(merged, { childRepos: false }), {
+    contextDir: 'records',
+    archiveRootDir: 'history',
+    placeholderByDefault: true,
+    requireTemplate: true,
+    opening: { mode: 'disabled' },
+  })
+  assert.deepEqual(applyWorkspaceContextPatch(merged, { childRepos: [] }), {
+    contextDir: 'records',
+    archiveRootDir: 'history',
+    placeholderByDefault: true,
+    requireTemplate: true,
+    opening: { mode: 'disabled' },
+  })
   assert.deepEqual(applyWorkspaceContextPatch(merged, {
+    childRepos: null,
     contextDir: null,
     archiveRootDir: null,
     placeholderByDefault: null,

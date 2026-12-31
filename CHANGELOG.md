@@ -25,6 +25,17 @@
 - Add `confineToWorkspace` for hosts that act without asking, and drop `ignoreWorkspaceConfig`:
   omit `rootDir` to render the prompt from global settings.
 - Report the absolute `workspace` in every `context_records` result and on its own line in the text.
+- Stop upward workspace lookup at `.git`/`.jj` boundaries unless the enclosing `.fbcc/config.json`
+  opts the child repository in via `childRepos` (`true` or relative path array), never leap over a
+  non-covering `.fbcc/` to a higher ancestor, and cap upward lookup below `$HOME`.
+- Skip nested `.fbcc/` workspaces and uncovered `.git`/`.jj` child repositories during reference scans.
+- Add `uninitWorkspaceContext`, `enableWorkspace`, and `disableWorkspace`, add `enabled`, `inherited`,
+  and `localRootDir` to `WorkspaceDescription`, add `enabled` to `PromptExecutionResult`, and scope
+  `configureWorkspace` to the local directory instead of silently editing an inherited parent.
+- Add `openingDir` to `composeHandoffPayload` and `resolveHandoff` so `{{dir}}` expands to the
+  session-usable absolute path in subfolder handoffs while keeping `HandoffPayload.contextDir` unchanged.
+- Add the `workspace` delegation rule to `SHARED_CONTINUATION_RULES` and update
+  `MCP_SERVER_INSTRUCTIONS` for opted-in parents and child projects with `.fbcc/`.
 
 ## 0.1.2 — 2026-12-30
 

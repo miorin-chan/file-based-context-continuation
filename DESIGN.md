@@ -74,7 +74,10 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
 - `init` 可重复运行，只改动参数提到的字段。
   改动目录会让旧位置的记录从列表中消失，所以旧位置仍有记录时 `init` 报错，列出需要移动的目录，不代为移动，也不写入配置。
   现有配置无法解析或含非法字段时同样报错，不覆盖。
-- `init` 是用户决定，只由 CLI 提供，不进入面向模型的 `context_records`。
+- `uninit` 移除 `.fbcc/config.json` 与空的 `.fbcc/`（忽略 `.DS_Store` 与空子目录）。
+  配置文件缺失或损坏、删除会让现有记录与新归属位置（含被 `childRepos` 覆盖的上级工作区）不一致，
+  或 `.fbcc/` 内仍留有其他文件或符号链接时拒绝执行。
+- `init` 与 `uninit` 都是用户决定，只由 CLI 和界面提供，不进入面向模型的 `context_records`。
 
 ### 定位工作区
 
@@ -82,18 +85,24 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
 因此由 FBCC 根据路径找到工作区并报告结果，不依赖模型记住规则。
 
 - `context_records` 的所有动作都接受可选参数 `workspace`：所涉项目内的任意文件或目录，相对路径从会话目录算起。
-  FBCC 使用该路径处或其最近上级中含 `.fbcc/config.json` 的目录。
-- 省略时从会话目录开始查找；一路没有 `.fbcc/` 则使用会话目录本身，与未初始化的工作区行为一致。
-- 显式给出的路径不存在，或其上级都没有 `.fbcc/` 时报错，不退回会话目录，以免把记录写进错误的项目。
+  FBCC 沿路径向上查找含 `.fbcc/config.json` 的目录，并在遇到 `.git` 或 `.jj` 子仓边界后要求该上级显式设置
+  `childRepos`（`true` 覆盖全部子仓，或相对路径数组覆盖指定子仓及其后代）才继续归属；
+  未覆盖的上级 `.fbcc/` 会直接终止查找，不越级跳向更高层祖先。
+  查找在 `$HOME` 之下封顶（当目标路径本身就是 `$HOME` 时仍检查自身）。
+- 省略时从会话目录开始查找；未找到时使用会话目录本身，并把 `enabled` 设为 `false`（`inherited` 为 `false`）。
+- 显式给出的路径不存在，或没有被 `.fbcc/` 管辖时报错，不退回会话目录，以免把记录写进错误的项目。
 - 找到的 `.fbcc/` 里没有 `config.json` 时报错，并给出恢复命令；锁定根目录时同样检查。
   只有该文件记录了存放位置，按默认位置猜测会让已有记录看似消失，新记录也会写错地方。
   文件内容无效时出于同一理由报错。
 - `context_records` 的每个结果都返回实际使用的 `workspace` 绝对路径，文本输出也单列一行。
   结果中的其他路径均相对于它。
-  会话目录不是工作区根目录时，系统提示词改用记录目录的绝对路径，避免模型写到会话目录下。
+  会话目录不是工作区根目录时，系统提示词与交接开场白中的 `{{dir}}` 改用记录目录的绝对路径，
+  避免模型写到会话目录下；交接结果的 `contextDir` 仍保持工作区相对拼写。
 - 查找只针对当次调用，服务端不保存「当前项目」。
   启动时锁定根目录（`fbcc mcp --cwd <dir>`）后只使用该目录，不查找，也不接受 `workspace`。
-- `fbcc init` 例外，始终作用于指定目录，因此可以在上级已启用 FBCC 时让子项目自成工作区。
+- `fbcc init` / `enableWorkspace`、`fbcc uninit` / `disableWorkspace` 与 `configureWorkspace`
+  始终作用于本地目录（`cfg.rootDir`），因此可以在上级已启用 FBCC 时让子项目自成工作区，
+  而继承目录无法静默修改或关闭上级工作区；在未启用的本地目录调用 `configureWorkspace` 会报 `not-found`。
 
 ### 一个服务，三个入口
 
@@ -104,7 +113,8 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
 - **判断标准**：某条规则变化时如果需要改动两个入口，它就属于共享包。
 - **写入许可**：服务在即将写入时调用入口提供的 `authorizeWrite`，并告知动作与会写入的目录。
   许可针对的目录就是随后写入的目录，入口无需另行推算。预演不征求许可。
-- **修改设置**：`fbcc init` 与 DSH 的设置界面都经过 `initWorkspaceContext`，旧位置仍有记录时同样拒绝换目录。
+- **修改设置**：`fbcc init` / `uninit` 与 DSH 的设置界面都经过 `initWorkspaceContext` / `uninitWorkspaceContext`，
+  旧位置仍有记录时同样拒绝换目录或移除配置。
 - **结果格式**：`CONTEXT_RECORDS_RESULT_SCHEMAS` 由结果类型约束，新增字段而未描述时无法编译。
 - **收回底层导出**：查找、设置合并、路径推算与配置读写不从 `./node` 导出，入口想重新拼装时无法编译。
   导出清单由测试固定，扩大时需要说明理由。
@@ -124,7 +134,7 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、`.fbcc/` 布局常量与归档路径规则（`WORKSPACE_HOME_DIR` / `CONTAINED_LAYOUT` / `composeArchiveRef`）、两层 MCP 文案常量（`MCP_SERVER_INSTRUCTIONS` 与由 `SHARED_CONTINUATION_RULES` 组合的 `MCP_CONTEXT_RECORDS_DESCRIPTION`）、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
-| `./node` | Node.js `>=22.18.0` | 提供服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff` / `previewRecord` / `describeWorkspace` / `configureWorkspace`）、工作区初始化 `initWorkspaceContext`、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`）、结果 Schema `CONTEXT_RECORDS_RESULT_SCHEMAS`，以及检查写入许可用的 `writeActionOf` / `isPathWithinRoots`。其余均为包内私有，见[一个服务，三个入口](#一个服务三个入口)。 |
+| `./node` | Node.js `>=22.18.0` | 提供服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` 含 `enabled` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff` / `previewRecord` / `describeWorkspace` / `enableWorkspace` / `disableWorkspace` / `configureWorkspace`）、工作区启停 `initWorkspaceContext` / `uninitWorkspaceContext`、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`）、结果 Schema `CONTEXT_RECORDS_RESULT_SCHEMAS`，以及检查写入许可用的 `writeActionOf` / `isPathWithinRoots`。其余均为包内私有，见[一个服务，三个入口](#一个服务三个入口)。 |
 | `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），通过 `initialize.instructions` 返回启动规则 `MCP_SERVER_INSTRUCTIONS`，仅向模型暴露 1 个统一工具 `context_records`（`description` 使用自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION`；支持 `list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时接受 `workspace`，`lockRoot: true` 时隐藏并拒绝；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `workspace`），不暴露 `resources/*`。 |
 
 `fbcc` 命令行与 `fbcc mcp` 启动壳作为独立工具置于工作区 `mio/fbcc/`（经 `miobin` 全局分发），只通过本包的 `./core`、
@@ -140,7 +150,8 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
   `validateWorkspaceContextDir`、`isArchiveInsideContextDir`、`parseWorkspaceContextConfig`、
   `parseWorkspaceContextPatch`、`applyWorkspaceContextPatch`、`isEmptyWorkspaceContextConfig`），
   `./node` 在包内完成带 `mtime`/`size` 缓存的读取、原子写入与归并（清空全部覆盖时写入 `{}`，工作区保持启用）。
-  允许覆盖的字段仅限工作区相对 `contextDir`、`archiveRootDir`（均拒绝绝对路径、
+  允许覆盖的字段仅限 `childRepos`（`true` 或相对路径数组；`false`、空数组与 `null` 均归一化清除并按去重排序存盘）、
+  工作区相对 `contextDir`、`archiveRootDir`（均拒绝绝对路径、
   盘符、UNC 与 `..`）、`placeholderByDefault`、`requireTemplate` 与 `opening`；
   全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 不再包含 `contextDir`，
   仅保留 `placeholderByDefault`、`prompt` 与 `opening`。
@@ -215,15 +226,16 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
   `prompt` 和 `opening` 使用 `builtin`、`disabled`、`custom` 三态。
   自定义提示用 `{{lifecycle}}` 定位生命周期说明，默认草稿模式下非空自定义提示若省略该标记则自动追加。
 - **MCP 启动规则**：宿主通常懒加载工具说明，启动时只向模型展示 `initialize.instructions`。
-  因此这一句直接写明何时必须使用：工作区或其上级有 `.fbcc/` 时，开工前先调用 `context_records` 复用或新建记录，
-  随工作更新，没有未完事项时归档；其他工作区仅在用户要求时使用。
+  因此这一句直接写明何时必须使用：工作区自身、已显式接入的上级或通过 `workspace` 指定的含 `.fbcc/` 子项目时，
+  开工前先调用 `context_records` 复用或新建记录，随工作更新，没有未完事项时归档；其他工作区仅在用户要求时使用。
   触发条件不看 `tasks/`，因为许多仓库的同名目录与 FBCC 无关。
 - **通用外部引用扫描与单一异步服务入口**：
   `service.executeRecords` 统一返回 `Promise`（MCP `handleMessage` 同步升级为异步，
   并在流队列中对异常做隔离恢复以防止单帧故障卡死后续请求），不再维护同步/异步双轨扫描代码。
   引用扫描使用异步 `node:fs/promises` 实现并响应 `AbortSignal`，共享单次批扫描（无占位目录时零扫描），
   按 16 文件批读取 `rootDir` 下的 `*.md` / `*.markdown` 并跳过符号链接、点目录、常见构建/缓存目录、
-  逐级子树 `.gitignore`（在嵌套 `.git` 子仓库边界重置继承的 `anyDepth` 规则，避免跨仓误漏）、
+  嵌套 `.fbcc/` 工作区、未被 `childRepos` 覆盖的 `.git`/`.jj` 子仓库、
+  逐级子树 `.gitignore`（在已覆盖的嵌套 `.git`/`.jj` 子仓库边界重置继承的 `anyDepth` 规则，避免跨仓误漏）、
   活跃 `contextDir` 与归档目录。
 - **MCP 边界**：仅声明 `tools` 与 `prompts` 能力（不提供 `resources/list` 或 `resources/read`）；
   `tools/call` 的业务错误以 `isError: true` 返回，不破坏传输层连接。

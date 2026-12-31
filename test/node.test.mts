@@ -17,6 +17,7 @@ import {
   isPathWithinRoots,
   parseContextRecordsArgs,
   parseHandoffArgs,
+  uninitWorkspaceContext,
   type ContextErrorCode,
   type ContextRecordsExecutionResult,
   type RecordWriteRequest,
@@ -25,6 +26,9 @@ import {
 import { resolveContextPaths } from '../dist/node/records.js'
 import { resolveEffectiveContextConfig } from '../dist/node/service.js'
 import {
+  coversChildRepo,
+  hasRepoMarker,
+  locateWorkspace,
   readWorkspaceContextConfig,
   resolveWorkspaceRoot,
   workspaceContextConfigPath,
@@ -517,6 +521,7 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
 
     // Valid write creates canonical JSON, updates cache, and layers over global defaults.
     const written = writeWorkspaceContextConfig(root, {
+      childRepos: ['./b/', 'a', 'b'],
       contextDir: './records/',
       archiveRootDir: './history/',
       placeholderByDefault: true,
@@ -524,6 +529,7 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
       opening: { mode: 'custom', template: 'Continue from {{dir}}/' },
     })
     assert.deepEqual(written, {
+      childRepos: ['a', 'b'],
       contextDir: 'records',
       archiveRootDir: 'history',
       placeholderByDefault: true,
@@ -531,6 +537,7 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
       opening: { mode: 'custom', template: 'Continue from {{dir}}/' },
     })
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8')) as object), [
+      'childRepos',
       'contextDir',
       'archiveRootDir',
       'placeholderByDefault',
@@ -617,6 +624,7 @@ test('the public surface leaves an interface nothing to rebuild a call from', ()
     'parseContextRecordsArgs',
     'parseHandoffArgs',
     'toContextContinuationError',
+    'uninitWorkspaceContext',
     'writeActionOf',
   ])
 })
@@ -723,36 +731,87 @@ test('every action returns what its result schema describes', async () => {
   }, 'fbcc-schema-')
 })
 
-test('a host describes and changes the located workspace under the rules of init', async () => {
+test('a host describes, enables, disables, and changes the workspace explicitly', async () => {
   await withTemp(async (rawRoot) => {
     const root = realpathSync(rawRoot)
     const below = join(root, 'docs')
     mkdirSync(below)
-    await initWorkspaceContext({ rootDir: root })
-    const svc = createContextContinuationService({ rootDir: below, placeholderByDefault: true, confineToWorkspace: true, surface: 'ui' })
-    assert.deepEqual(svc.describeWorkspace(), {
+    const rootSvc = createContextContinuationService({ rootDir: root, placeholderByDefault: true, confineToWorkspace: true, surface: 'ui' })
+    const belowSvc = createContextContinuationService({ rootDir: below, placeholderByDefault: true, confineToWorkspace: true, surface: 'ui' })
+
+    // Disabled workspace works for describeWorkspace without false confinement failures.
+    assert.deepEqual(rootSvc.describeWorkspace(), {
       rootDir: root,
+      localRootDir: root,
+      enabled: false,
+      inherited: false,
+      contextPath: 'tasks',
+      workspaceConfig: {},
+      effective: { contextDir: 'tasks', archiveRootDir: 'archive', placeholderByDefault: true, requireTemplate: false, opening: { mode: 'builtin' } },
+    })
+    assert.equal(rootSvc.getPrompt().enabled, false)
+    await assertErrorAsync(() => rootSvc.configureWorkspace({ contextDir: 'notes' }), 'not-found', /not enabled/)
+    assert.equal((await rootSvc.disableWorkspace()).enabled, false)
+
+    await rootSvc.enableWorkspace()
+    assert.equal(rootSvc.getPrompt().enabled, true)
+    assert.equal(belowSvc.getPrompt().enabled, true)
+    assert.deepEqual(belowSvc.describeWorkspace(), {
+      rootDir: root,
+      localRootDir: below,
+      enabled: true,
+      inherited: true,
       contextPath: join(root, 'tasks'),
       workspaceConfig: {},
       effective: { contextDir: 'tasks', archiveRootDir: 'archive', placeholderByDefault: true, requireTemplate: false, opening: { mode: 'builtin' } },
     })
-    const changed = await svc.configureWorkspace({ contextDir: 'notes', requireTemplate: false })
-    assert.deepEqual(changed.workspaceConfig, { contextDir: 'notes', requireTemplate: false })
-    assert.ok(!existsSync(join(below, '.fbcc')))
 
-    // Neither a new folder nor a reset may leave existing records behind.
-    await svc.executeRecords({ action: 'create', slug: 'kept', date: '2026-12-31' })
+    // Inherited subdirectories cannot silently mutate or disable the parent workspace.
+    await assertErrorAsync(() => belowSvc.configureWorkspace({ contextDir: 'notes' }), 'invalid-input', /inherited from/)
+    await assertErrorAsync(() => belowSvc.disableWorkspace(), 'invalid-input', /inherited from/)
+
+    const changed = await rootSvc.configureWorkspace({ contextDir: 'notes', requireTemplate: false })
+    assert.deepEqual(changed.workspaceConfig, { contextDir: 'notes', requireTemplate: false })
+
+    // Neither a new folder, a reset, nor disable may leave existing records behind.
+    await belowSvc.executeRecords({ action: 'create', slug: 'kept', date: '2026-12-31' })
     for (const patch of [{ contextDir: 'other' }, null]) {
-      await assertErrorAsync(() => svc.configureWorkspace(patch), 'already-exists', /Move notes\/ \(1 active\) to /)
+      await assertErrorAsync(() => rootSvc.configureWorkspace(patch), 'already-exists', /Move notes\/ \(1 active\) to /)
     }
+    await assertErrorAsync(() => rootSvc.disableWorkspace(), 'already-exists', /Move notes\/ \(1 active\) to /)
     assert.deepEqual(readWorkspaceContextConfig(root), changed.workspaceConfig)
     renameSync(join(root, 'notes'), join(root, 'tasks'))
     // The files moved, so clearing the setting no longer hides anything.
-    assert.deepEqual((await svc.configureWorkspace(null)).workspaceConfig, {})
+    assert.deepEqual((await rootSvc.configureWorkspace(null)).workspaceConfig, {})
+
+    // Enabling a child creates an independent workspace; disabling it reveals inheritance again.
+    const enabledChild = await belowSvc.enableWorkspace({ contained: true })
+    assert.equal(enabledChild.rootDir, below)
+    assert.equal(enabledChild.localRootDir, below)
+    assert.equal(enabledChild.enabled, true)
+    assert.equal(enabledChild.inherited, false)
+    assert.deepEqual(enabledChild.workspaceConfig, CONTAINED_LAYOUT)
+    const disabledChild = await belowSvc.disableWorkspace()
+    assert.equal(disabledChild.rootDir, root)
+    assert.equal(disabledChild.localRootDir, below)
+    assert.equal(disabledChild.enabled, true)
+    assert.equal(disabledChild.inherited, true)
+
+    // Confined services reject symlinked .fbcc/ directories on enable/disable/configure.
+    await withTemp(async (outside) => {
+      const evil = join(root, 'evil')
+      mkdirSync(evil)
+      symlinkSync(outside, join(evil, '.fbcc'))
+      const evilSvc = createContextContinuationService({ rootDir: evil, confineToWorkspace: true })
+      await assertErrorAsync(() => evilSvc.enableWorkspace(), 'outside-context')
+      await assertErrorAsync(() => evilSvc.disableWorkspace(), 'outside-context')
+      await assertErrorAsync(() => evilSvc.configureWorkspace({}), 'outside-context')
+    }, 'fbcc-confine-')
 
     // Without a directory only the prompt works, with global settings.
     const nowhere = createContextContinuationService({ placeholderByDefault: true })
     assert.equal(nowhere.getPrompt().contextDir, 'tasks')
+    assert.equal(nowhere.getPrompt().enabled, false)
     await assertErrorAsync(() => nowhere.executeRecords({ action: 'list' }), 'invalid-input', /No directory/)
   }, 'fbcc-describe-')
 })
@@ -767,7 +826,7 @@ test('calls land in the nearest workspace at or above the path, and a wrong path
     mkdirSync(plain)
     // Before anything opts in, a session keeps using its own directory.
     assert.equal(resolveWorkspaceRoot(deep), deep)
-    assertError(() => resolveWorkspaceRoot(outer, 'apps/inner'), 'not-found', /No \.fbcc\/ folder/)
+    assertError(() => resolveWorkspaceRoot(outer, 'apps/inner'), 'not-found', /No \.fbcc\/ workspace governs/)
 
     await initWorkspaceContext({ rootDir: outer })
     assert.equal(resolveWorkspaceRoot(deep), outer)
@@ -784,9 +843,15 @@ test('calls land in the nearest workspace at or above the path, and a wrong path
     await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'typo', workspace: 'apps/iner' }), 'not-found', /does not exist/)
     assert.ok(!existsSync(join(outer, 'tasks')))
 
-    // The prompt spells a path that works from the session directory.
+    // The prompt and handoff opening spell paths that work from the session directory.
     assert.equal(createContextContinuationService({ rootDir: inner }).getPrompt().contextDir, 'notes')
     assert.equal(createContextContinuationService({ rootDir: deep }).getPrompt().contextDir, join(inner, 'notes'))
+    const deepHandoff = createContextContinuationService({ rootDir: deep }).prepareHandoff({
+      source: { kind: 'task', task: 'nested' },
+      opening: { mode: 'custom', template: 'Resume {{dir}}/' },
+    })
+    assert.equal(deepHandoff.contextDir, 'notes')
+    assert.equal(deepHandoff.openingText, `Resume ${join(inner, 'notes')}/`)
 
     // A locked root is used as is, even below a workspace.
     const locked = createContextContinuationService({ rootDir: plain, lockRoot: true })
@@ -798,6 +863,115 @@ test('calls land in the nearest workspace at or above the path, and a wrong path
   } finally {
     rmSync(outer, { recursive: true, force: true })
   }
+})
+
+test('lookup stops at .git/.jj unless childRepos opts in, never leaps over non-covering .fbcc, and caps below homedir', async () => {
+  await withTemp(async (base) => {
+    const home = join(base, 'home')
+    const grand = join(base, 'grand')
+    const parent = join(grand, 'parent')
+    const gitChild = join(parent, 'git-child')
+    const gitChildSub = join(gitChild, 'src')
+    const jjChild = join(parent, 'jj-child')
+    const homeProj = join(home, 'proj')
+    const homeProjSub = join(homeProj, 'sub')
+    for (const dir of [gitChildSub, jjChild, homeProjSub]) mkdirSync(dir, { recursive: true })
+    mkdirSync(join(gitChild, '.git'))
+    mkdirSync(join(jjChild, '.jj'))
+    assert.equal(hasRepoMarker(gitChild), true)
+    assert.equal(hasRepoMarker(jjChild), true)
+    assert.equal(hasRepoMarker(parent), false)
+
+    await initWorkspaceContext({ rootDir: grand, patch: { childRepos: true } })
+    await initWorkspaceContext({ rootDir: parent })
+    await initWorkspaceContext({ rootDir: home, patch: { childRepos: true } })
+
+    // Parent lacks childRepos: lookup stops at parent and never leaps over it to opted-in grand.
+    assert.deepEqual(locateWorkspace(gitChildSub, { homedir: home }), { rootDir: gitChildSub, enabled: false, inherited: false })
+    assert.deepEqual(locateWorkspace(jjChild, { homedir: home }), { rootDir: jjChild, enabled: false, inherited: false })
+    assertError(() => resolveWorkspaceRoot(parent, 'git-child', home), 'not-found', /No \.fbcc\/ workspace governs/)
+
+    // Prefix lookalike does not match childRepos.
+    assert.equal(coversChildRepo(parent, ['git'], gitChild), false)
+    assert.equal(coversChildRepo(parent, ['git-child'], gitChildSub), true)
+
+    // Explicit array opts in only the listed child repo.
+    await initWorkspaceContext({ rootDir: parent, patch: { childRepos: ['git-child'] } })
+    assert.deepEqual(locateWorkspace(gitChildSub, { homedir: home }), { rootDir: parent, enabled: true, inherited: true })
+    assert.deepEqual(locateWorkspace(jjChild, { homedir: home }), { rootDir: jjChild, enabled: false, inherited: false })
+
+    // Boolean true opts in both .git and .jj children.
+    await initWorkspaceContext({ rootDir: parent, patch: { childRepos: true } })
+    assert.deepEqual(locateWorkspace(jjChild, { homedir: home }), { rootDir: parent, enabled: true, inherited: true })
+
+    // Home directory caps upward lookup for descendants while allowing homedir itself on iteration 0.
+    assert.deepEqual(locateWorkspace(homeProjSub, { homedir: home }), { rootDir: homeProjSub, enabled: false, inherited: false })
+    assert.deepEqual(locateWorkspace(home, { homedir: home }), { rootDir: home, enabled: true, inherited: false })
+    const homeSvc = createContextContinuationService({ rootDir: homeProjSub, homedir: home })
+    assert.equal(homeSvc.getPrompt().enabled, false)
+  }, 'fbcc-boundary-')
+})
+
+test('uninitWorkspaceContext validates config, protects records and files, and removes empty .fbcc cleanly', async () => {
+  await withTemp(async (base) => {
+    const dir = join(base, 'proj')
+    const parent = join(base, 'parent')
+    const child = join(parent, 'child')
+    mkdirSync(dir, { recursive: true })
+    mkdirSync(child, { recursive: true })
+
+    const noop = await uninitWorkspaceContext({ rootDir: dir, homedir: base })
+    assert.deepEqual(noop, { ok: true, action: 'uninit', status: 'unchanged', configPath: '.fbcc/config.json', dryRun: false })
+    assert.equal(formatContextResult(noop).text, 'Unchanged .fbcc/config.json')
+
+    // Missing config.json throws instead of deleting .fbcc/.
+    mkdirSync(join(dir, '.fbcc'))
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir, homedir: base }), 'not-found', /Run "fbcc init"/)
+    rmSync(join(dir, '.fbcc'), { recursive: true })
+
+    // Invalid config.json is refused without deletion.
+    await initWorkspaceContext({ rootDir: dir })
+    writeFileSync(workspaceContextConfigPath(dir), '{broken', 'utf8')
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir, homedir: base }), 'invalid-input', /\.fbcc\/config\.json/)
+    assert.equal(existsSync(workspaceContextConfigPath(dir)), true)
+
+    // Records in a custom directory are protected when removing local config.
+    writeWorkspaceContextConfig(dir, { contextDir: 'notes' })
+    const svc = createContextContinuationService({ rootDir: dir, homedir: base })
+    await svc.executeRecords({ action: 'create', slug: 'keep', date: '2026-12-31' })
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir, homedir: base }), 'already-exists', /Move notes\/ \(1 active\) to tasks\//)
+
+    // Removing a child config that would fall back to an opted-in parent with a different path protects records too.
+    await initWorkspaceContext({ rootDir: parent, patch: { contextDir: 'shared', childRepos: true } })
+    await initWorkspaceContext({ rootDir: child })
+    await createContextContinuationService({ rootDir: child, homedir: base }).executeRecords({ action: 'create', slug: 'child-rec', date: '2026-12-31' })
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: child, homedir: base }), 'already-exists', /Move tasks\/ \(1 active\) to shared\//)
+
+    // Stray files, nested config.json, or symlinks inside .fbcc/ block removal.
+    rmSync(join(dir, 'notes'), { recursive: true })
+    mkdirSync(join(dir, '.fbcc', 'tasks', 'nested'), { recursive: true })
+    writeFileSync(join(dir, '.fbcc', 'tasks', 'nested', 'config.json'), '{}', 'utf8')
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir, homedir: base }), 'already-exists', /files remain/)
+    rmSync(join(dir, '.fbcc', 'tasks', 'nested', 'config.json'))
+    const outside = join(base, 'outside.txt')
+    writeFileSync(outside, 'x', 'utf8')
+    symlinkSync(outside, join(dir, '.fbcc', 'link'))
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir, homedir: base }), 'already-exists', /files remain/)
+    rmSync(join(dir, '.fbcc', 'link'))
+
+    // Empty subdirectories and .DS_Store files are allowed.
+    writeFileSync(join(dir, '.fbcc', '.DS_Store'), '', 'utf8')
+    writeFileSync(join(dir, '.fbcc', 'tasks', '.DS_Store'), '', 'utf8')
+    const dry = await uninitWorkspaceContext({ rootDir: dir, homedir: base, dryRun: true })
+    assert.deepEqual(dry, { ok: true, action: 'uninit', status: 'removed', configPath: '.fbcc/config.json', dryRun: true })
+    assert.equal(formatContextResult(dry).text, '[dry-run] Removed .fbcc/config.json')
+    assert.equal(existsSync(join(dir, '.fbcc')), true)
+
+    const removed = await uninitWorkspaceContext({ rootDir: dir, homedir: base })
+    assert.deepEqual(removed, { ok: true, action: 'uninit', status: 'removed', configPath: '.fbcc/config.json', dryRun: false })
+    assert.equal(formatContextResult(removed).text, 'Removed .fbcc/config.json')
+    assert.equal(existsSync(join(dir, '.fbcc')), false)
+  }, 'fbcc-uninit-')
 })
 
 test('a .fbcc folder that lost config.json is reported with the command that restores it', async () => {
@@ -910,6 +1084,8 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
     )
 
     // Nested sub-repo .gitignore rules exclude ignored files/dirs without leaking parent anyDepth ignores across .git.
+    // Uncovered child .git/.jj repos and nested .fbcc/ workspaces are skipped entirely.
+    await initWorkspaceContext({ rootDir: root, patch: { childRepos: ['packages/pkg-a', 'packages/nested-fbcc'] } })
     writeFileSync(join(root, '.gitignore'), 'root-skip/\n', 'utf8')
     mkdirSync(join(root, 'root-skip'), { recursive: true })
     writeFileSync(join(root, 'root-skip', 'ignored.md'), `tasks/${first.name}/README.md\n`, 'utf8')
@@ -924,6 +1100,12 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
     writeFileSync(join(root, 'packages', 'pkg-a', 'root-skip', 'hit-a.md'), `tasks/${first.name}/README.md\n`, 'utf8')
     mkdirSync(join(root, 'packages', 'pkg-b', 'cache-md'), { recursive: true })
     writeFileSync(join(root, 'packages', 'pkg-b', 'cache-md', 'hit-b.md'), `tasks/${first.name}/README.md\n`, 'utf8')
+    mkdirSync(join(root, 'packages', 'uncovered-git', '.git'), { recursive: true })
+    writeFileSync(join(root, 'packages', 'uncovered-git', 'hit.md'), `tasks/${first.name}/README.md\n`, 'utf8')
+    mkdirSync(join(root, 'packages', 'uncovered-jj', '.jj'), { recursive: true })
+    writeFileSync(join(root, 'packages', 'uncovered-jj', 'hit.md'), `tasks/${first.name}/README.md\n`, 'utf8')
+    await initWorkspaceContext({ rootDir: join(root, 'packages', 'nested-fbcc') })
+    writeFileSync(join(root, 'packages', 'nested-fbcc', 'hit.md'), `tasks/${first.name}/README.md\n`, 'utf8')
 
     const dryArchive = await svc.executeRecords({ action: 'archive', task: first.name, dryRun: true })
     assert.ok(dryArchive.action === 'archive')

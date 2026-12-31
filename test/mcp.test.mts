@@ -271,7 +271,7 @@ test('MCP server applies each call to the workspace owning the given path, names
     assert.equal((unlocked[1]!.result!.structuredContent as { records: { name: string }[] }).records[0]!.name, '2026-12-30-remote')
     assert.ok((unlocked[2]!.result!.messages as { content: { text: string } }[])[0]!.content.text.includes(`${wsB}/records/`))
     const handoffMsg = (unlocked[3]!.result!.messages as { content: { text: string } }[])[0]!.content.text
-    assert.ok(handoffMsg.includes(`@${wsB}/records/2026-12-30-remote/`) && handoffMsg.endsWith('Resume records/'))
+    assert.ok(handoffMsg.includes(`@${wsB}/records/2026-12-30-remote/`) && handoffMsg.endsWith(`Resume ${wsB}/records/`))
     for (const [i, code] of [
       [4, 'invalid-input'], [5, 'invalid-input'], [6, 'not-found'], [7, 'invalid-input'],
       [8, 'invalid-input'], [9, 'invalid-input'], [10, 'invalid-input'], [11, 'not-found'],

@@ -7,11 +7,13 @@
  */
 
 import { realpathSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
+  CONTAINED_LAYOUT,
   DEFAULT_ACTIVE_WARNING_THRESHOLD,
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONTEXT_DIR,
+  WORKSPACE_HOME_DIR,
   exceedsActiveThreshold,
   isPlainObject,
   normalizeTemplateConfig,
@@ -66,10 +68,13 @@ import {
   contextPathFrom,
   initWorkspaceContext,
   isWorkspaceRoot,
+  locateWorkspace,
   readWorkspaceContextConfig,
-  resolveWorkspaceRoot,
+  uninitWorkspaceContext,
   workspaceContextConfigPath,
   type InitWorkspaceResult,
+  type LocatedWorkspace,
+  type UninitWorkspaceResult,
 } from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
@@ -140,6 +145,7 @@ export interface ParsedHandoffArgs {
 export interface PromptExecutionResult {
   readonly ok: true
   readonly action: 'prompt'
+  readonly enabled: boolean
   readonly contextDir: string
   readonly placeholderByDefault: boolean
   readonly prompt: string
@@ -208,6 +214,7 @@ export type ContextExecutionResult =
   | ExtractLinksExecutionResult
   | HandoffExecutionResult
   | InitWorkspaceResult
+  | UninitWorkspaceResult
 
 /** Dual-modal formatted representation consumed by CLI, MCP, and DSH tool rendering. */
 export interface FormattedContextOutput {
@@ -228,6 +235,8 @@ export interface ContextServiceConfig {
   readonly lockRoot?: boolean
   /** Reject record folders and settings that lead out of the workspace, for callers that act without asking. */
   readonly confineToWorkspace?: boolean
+  /** Override the user home directory used to cap upward workspace lookup (defaults to `os.homedir()`). */
+  readonly homedir?: string
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
@@ -312,8 +321,14 @@ export function writeActionOf(args: ParsedContextRecordsArgs): RecordWriteAction
 
 /** The located workspace and its settings, for hosts that show or edit them. */
 export interface WorkspaceDescription {
-  /** Real path, so that views opened through different folders recognise the same workspace. */
+  /** Real path of the located workspace, so that views opened through different folders recognise the same workspace. */
   readonly rootDir: string
+  /** Real path of the directory this service was opened in. */
+  readonly localRootDir: string
+  /** Whether context continuation is enabled for this directory (locally or via an opted-in parent). */
+  readonly enabled: boolean
+  /** Whether the governing workspace lies above `localRootDir`. */
+  readonly inherited: boolean
   /** Record folder as links in this session spell it; absolute when the workspace lies above the session. */
   readonly contextPath: string
   readonly workspaceConfig: WorkspaceContextConfig
@@ -323,7 +338,11 @@ export interface WorkspaceDescription {
 /** The complete set of operations. Adapters call these and add nothing but input, permission and display. */
 export interface ContextContinuationService {
   describeWorkspace(): WorkspaceDescription
-  /** Change the given settings, or clear all of them with `null`. Follows the rules of {@link initWorkspaceContext}. */
+  /** Enable context continuation in `cfg.rootDir` (optionally with the contained `.fbcc/` layout). */
+  enableWorkspace(options?: { readonly contained?: boolean }): Promise<WorkspaceDescription>
+  /** Disable context continuation in `cfg.rootDir`, leaving existing default records untouched. */
+  disableWorkspace(): Promise<WorkspaceDescription>
+  /** Change the given settings in `cfg.rootDir`, or clear all of them with `null`. Follows the rules of {@link initWorkspaceContext}. */
   configureWorkspace(patch: WorkspaceContextPatch | null): Promise<WorkspaceDescription>
   previewRecord(
     args: { readonly task: string; readonly file?: string },
@@ -713,6 +732,10 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
       const verb = { created: 'Created', updated: 'Updated', unchanged: 'Unchanged' }[result.status]
       return finish([`${prefix}${verb} ${result.configPath} (records: ${result.contextDir}/, archive: ${result.archiveDir}/)`])
     }
+    case 'uninit': {
+      const prefix = result.dryRun ? '[dry-run] ' : ''
+      return finish([`${prefix}${result.status === 'removed' ? 'Removed' : 'Unchanged'} ${result.configPath}`])
+    }
     case 'handoff':
       if (result.targets.length === 0) {
         return finish([], [`No matching context links found under ${result.contextDir}/.`], 1)
@@ -886,22 +909,28 @@ export function createContextContinuationService(
     if (cfg.confineToWorkspace !== true || directories.every(directory => isPathWithinRoots(directory, [rootDir]))) return
     throw new ContextContinuationError('outside-context', 'Record paths must stay inside the workspace.')
   }
-  const locate = (base: string, lockRoot: boolean, workspace: string | undefined): string => {
-    if (!lockRoot) return resolveWorkspaceRoot(base, workspace)
+  const locate = (base: string, cfg: ContextServiceConfig, workspace: string | undefined): LocatedWorkspace => {
+    if (!cfg.lockRoot) return locateWorkspace(base, { workspace, homedir: cfg.homedir })
     if (workspace !== undefined) {
       throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not allowed when the workspace root is locked.')
     }
     // Skips the lookup, but a missing config must still be reported.
-    isWorkspaceRoot(base)
-    return base
+    return { rootDir: base, enabled: isWorkspaceRoot(base), inherited: false }
   }
-  const rootFor = (cfg: ContextServiceConfig, workspace?: string): string => {
+  const locatedFor = (cfg: ContextServiceConfig, workspace?: string): LocatedWorkspace => {
     if (cfg.rootDir === undefined) throw new ContextContinuationError('invalid-input', 'No directory to locate the workspace from.')
-    const rootDir = locate(resolve(cfg.rootDir), cfg.lockRoot === true, workspace)
-    const configPath = workspaceContextConfigPath(rootDir)
+    const located = locate(resolve(cfg.rootDir), cfg, workspace)
+    const configPath = workspaceContextConfigPath(located.rootDir)
     // Settings are written to a temporary sibling first, so the folder counts as well as the file.
-    confine(cfg, rootDir, [dirname(configPath), configPath])
-    return rootDir
+    confine(cfg, located.rootDir, [dirname(configPath), configPath])
+    return located
+  }
+  const rootFor = (cfg: ContextServiceConfig, workspace?: string): string => locatedFor(cfg, workspace).rootDir
+  const localDirFor = (cfg: ContextServiceConfig): string => {
+    if (cfg.rootDir === undefined) throw new ContextContinuationError('invalid-input', 'No directory to locate the workspace from.')
+    const localDir = resolve(cfg.rootDir)
+    confine(cfg, localDir, [join(localDir, WORKSPACE_HOME_DIR), workspaceContextConfigPath(localDir)])
+    return localDir
   }
   const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
     const rootDir = rootFor(cfg, overrides?.workspace)
@@ -915,11 +944,15 @@ export function createContextContinuationService(
     return { effective, paths }
   }
   const describe = (cfg: ContextServiceConfig): WorkspaceDescription => {
-    const rootDir = rootFor(cfg)
-    const { workspaceConfig, archiveRootDir = DEFAULT_ARCHIVE_DIR, ...effective } = resolveEffectiveContextConfig({ rootDir, global: cfg })
+    const located = locatedFor(cfg)
+    const localDir = resolve(cfg.rootDir!)
+    const { workspaceConfig, archiveRootDir = DEFAULT_ARCHIVE_DIR, ...effective } = resolveEffectiveContextConfig({ rootDir: located.rootDir, global: cfg })
     return {
-      rootDir: realpathSync(rootDir),
-      contextPath: contextPathFrom(cfg.rootDir ?? rootDir, rootDir, effective.contextDir),
+      rootDir: realpathSync(located.rootDir),
+      localRootDir: realpathSync(localDir),
+      enabled: located.enabled,
+      inherited: located.inherited,
+      contextPath: contextPathFrom(localDir, located.rootDir, effective.contextDir),
       workspaceConfig,
       effective: { ...effective, archiveRootDir },
     }
@@ -928,10 +961,50 @@ export function createContextContinuationService(
   return {
     describeWorkspace: () => describe(readConfig()),
 
+    async enableWorkspace(options) {
+      const cfg = readConfig()
+      const localDir = localDirFor(cfg)
+      await initWorkspaceContext({ rootDir: localDir, patch: options?.contained ? CONTAINED_LAYOUT : {} })
+      pathsFor(readConfig())
+      return describe(readConfig())
+    },
+
+    async disableWorkspace() {
+      const cfg = readConfig()
+      const localDir = localDirFor(cfg)
+      const localEnabled = isWorkspaceRoot(localDir)
+      if (!localEnabled) {
+        const located = locate(localDir, cfg, undefined)
+        if (located.enabled && located.inherited) {
+          throw new ContextContinuationError(
+            'invalid-input',
+            `Context continuation is inherited from ${located.rootDir}; disable it there or enable separate records here.`,
+          )
+        }
+      }
+      await uninitWorkspaceContext({ rootDir: localDir, homedir: cfg.homedir })
+      return describe(readConfig())
+    },
+
     async configureWorkspace(patch) {
       const cfg = readConfig()
-      await initWorkspaceContext({ rootDir: rootFor(cfg), patch })
-      return describe(cfg)
+      const localDir = localDirFor(cfg)
+      const localEnabled = isWorkspaceRoot(localDir)
+      if (!localEnabled) {
+        const located = locate(localDir, cfg, undefined)
+        if (located.enabled && located.inherited) {
+          throw new ContextContinuationError(
+            'invalid-input',
+            `Context continuation is inherited from ${located.rootDir}. Edit settings there or enable separate records in ${localDir} first.`,
+          )
+        }
+        throw new ContextContinuationError(
+          'not-found',
+          `Context continuation is not enabled in ${localDir}. Enable it first.`,
+        )
+      }
+      await initWorkspaceContext({ rootDir: localDir, patch })
+      return describe(readConfig())
     },
 
     async previewRecord(args, options) {
@@ -940,7 +1013,8 @@ export function createContextContinuationService(
 
     getPrompt(overrides) {
       const cfg = readConfig()
-      const rootDir = cfg.rootDir === undefined ? undefined : rootFor(cfg, overrides?.workspace)
+      const located = cfg.rootDir === undefined ? undefined : locatedFor(cfg, overrides?.workspace)
+      const rootDir = located?.rootDir
       const effective = resolveEffectiveContextConfig({ rootDir, global: cfg, overrides })
       const checked = validateContextDir(effective.contextDir)
       if (!checked.ok) {
@@ -953,6 +1027,7 @@ export function createContextContinuationService(
       return {
         ok: true,
         action: 'prompt',
+        enabled: cfg.rootDir !== undefined && located?.enabled === true,
         contextDir,
         placeholderByDefault: effective.placeholderByDefault,
         prompt: resolvePromptText({
@@ -1050,11 +1125,15 @@ export function createContextContinuationService(
         ...overrides,
         ...(args.opening !== undefined ? { opening: args.opening } : {}),
       })
+      const openingDir = cfg.rootDir === undefined
+        ? paths.contextDir
+        : contextPathFrom(cfg.rootDir, paths.rootDir, paths.contextDir)
       return {
         ok: true,
         action: 'handoff',
         ...resolveHandoff(paths, args.source, {
           opening: effective.opening,
+          openingDir,
           locale: args.locale ?? cfg.locale,
         }),
       }

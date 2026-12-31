@@ -56,6 +56,7 @@ export const PLACEHOLDER_LIFECYCLE_RULE = lifecycleRule(
 
 const SHARED_CONTINUATION_RULES = [
   '- Keep README.md current with goals, decisions, verified progress and next steps. FBCC handles metadata.',
+  '- When work targets another repository or subproject, pass a path in it as `workspace` to `context_records`.',
   '- Use available session history only on request or for missing evidence that affects the next step. Verify attribution against the original message.',
   '- End the final reply with a single trailing list of Markdown links to this task’s active record directory (trailing `/`) or its files, if any.',
 ] as const
@@ -69,7 +70,7 @@ function composeBuiltinPrompt(lifecycleRule: string): string {
  * only this text at first, so it states when `context_records` must be used.
  */
 export const MCP_SERVER_INSTRUCTIONS =
-  'In a workspace with a .fbcc/ folder (here or above), call context_records before starting work: reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
+  'In a workspace with a .fbcc/ folder (here, in an opted-in parent, or via workspace for a child project with .fbcc/), call context_records before starting work: reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
 
 /**
  * Self-contained operational specification exposed as `context_records` tool
@@ -201,6 +202,7 @@ export type WorkspaceContextDirValidation =
  * inject arbitrary system prompt instructions.
  */
 export interface WorkspaceContextConfig {
+  readonly childRepos?: true | readonly string[]
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
@@ -210,6 +212,7 @@ export interface WorkspaceContextConfig {
 
 /** Strict patch accepted when updating `.fbcc/config.json` (`null` clears a key). */
 export interface WorkspaceContextPatch {
+  readonly childRepos?: boolean | readonly string[] | null
   readonly contextDir?: string | null
   readonly archiveRootDir?: string | null
   readonly placeholderByDefault?: boolean | null
@@ -218,6 +221,7 @@ export interface WorkspaceContextPatch {
 }
 
 const WORKSPACE_CONFIG_KEYS = new Set([
+  'childRepos',
   'contextDir',
   'archiveRootDir',
   'placeholderByDefault',
@@ -311,7 +315,8 @@ export function isArchiveInsideContextDir(contextDir: string, archiveRootDir: st
 
 /** Return true when no workspace-level overrides are set. */
 export function isEmptyWorkspaceContextConfig(cfg: WorkspaceContextConfig): boolean {
-  return cfg.contextDir === undefined
+  return cfg.childRepos === undefined
+    && cfg.contextDir === undefined
     && cfg.archiveRootDir === undefined
     && cfg.placeholderByDefault === undefined
     && cfg.requireTemplate === undefined
@@ -325,6 +330,19 @@ export function isEmptyWorkspaceContextConfig(cfg: WorkspaceContextConfig): bool
  */
 export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfig {
   if (!isPlainObject(raw)) return {}
+  let childRepos: true | readonly string[] | undefined
+  if (raw.childRepos === true) {
+    childRepos = true
+  } else if (Array.isArray(raw.childRepos)) {
+    const normalized: string[] = []
+    for (const item of raw.childRepos) {
+      if (typeof item !== 'string') continue
+      const checked = validateWorkspaceContextDir(item)
+      if (checked.ok) normalized.push(checked.normalized)
+    }
+    const items = [...new Set(normalized)].sort()
+    if (items.length > 0) childRepos = items
+  }
   let contextDir: string | undefined
   if (typeof raw.contextDir === 'string') {
     const checked = validateWorkspaceContextDir(raw.contextDir)
@@ -345,6 +363,7 @@ export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfi
   const requireTemplate = typeof raw.requireTemplate === 'boolean' ? raw.requireTemplate : undefined
   const opening = parseStrictTemplateConfig(raw.opening)
   return {
+    ...(childRepos !== undefined ? { childRepos } : {}),
     ...(contextDir !== undefined ? { contextDir } : {}),
     ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
     ...(placeholderByDefault !== undefined ? { placeholderByDefault } : {}),
@@ -367,6 +386,30 @@ export function parseWorkspaceContextPatch(
   for (const key of Object.keys(raw)) {
     if (!WORKSPACE_CONFIG_KEYS.has(key)) {
       return { ok: false, message: `Unsupported workspace config key "${key}".` }
+    }
+  }
+  let childRepos: true | readonly string[] | null | undefined
+  if (Object.hasOwn(raw, 'childRepos')) {
+    if (raw.childRepos === null || raw.childRepos === false) {
+      childRepos = null
+    } else if (raw.childRepos === true) {
+      childRepos = true
+    } else if (Array.isArray(raw.childRepos)) {
+      const normalized: string[] = []
+      for (const item of raw.childRepos) {
+        if (typeof item !== 'string') {
+          return { ok: false, message: 'Workspace "childRepos" entries must be relative path strings.' }
+        }
+        const checked = validateWorkspaceContextDir(item)
+        if (!checked.ok) {
+          return { ok: false, message: `Invalid workspace "childRepos" entry: ${checked.reason}.` }
+        }
+        normalized.push(checked.normalized)
+      }
+      const items = [...new Set(normalized)].sort()
+      childRepos = items.length === 0 ? null : items
+    } else {
+      return { ok: false, message: 'Workspace "childRepos" must be a boolean, an array of relative paths, or null.' }
     }
   }
   let contextDir: string | null | undefined
@@ -428,6 +471,7 @@ export function parseWorkspaceContextPatch(
   return {
     ok: true,
     value: {
+      ...(childRepos !== undefined ? { childRepos } : {}),
       ...(contextDir !== undefined ? { contextDir } : {}),
       ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
       ...(placeholderByDefault !== undefined ? { placeholderByDefault } : {}),
@@ -442,6 +486,17 @@ export function applyWorkspaceContextPatch(
   current: WorkspaceContextConfig,
   patch: WorkspaceContextPatch,
 ): WorkspaceContextConfig {
+  let childRepos: true | readonly string[] | undefined = current.childRepos
+  if (Object.hasOwn(patch, 'childRepos')) {
+    if (patch.childRepos === null || patch.childRepos === false || patch.childRepos === undefined) {
+      childRepos = undefined
+    } else if (patch.childRepos === true) {
+      childRepos = true
+    } else {
+      const items = [...new Set(patch.childRepos)].sort()
+      childRepos = items.length === 0 ? undefined : items
+    }
+  }
   const contextDir = Object.hasOwn(patch, 'contextDir')
     ? (patch.contextDir ?? undefined)
     : current.contextDir
@@ -458,6 +513,7 @@ export function applyWorkspaceContextPatch(
     ? (patch.opening ?? undefined)
     : current.opening
   return {
+    ...(childRepos !== undefined ? { childRepos } : {}),
     ...(contextDir !== undefined ? { contextDir } : {}),
     ...(archiveRootDir !== undefined ? { archiveRootDir } : {}),
     ...(placeholderByDefault !== undefined ? { placeholderByDefault } : {}),

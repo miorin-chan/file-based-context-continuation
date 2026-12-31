@@ -27,10 +27,13 @@ import { lstat, open, opendir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import {
   DEFAULT_CONTEXT_DIR,
+  WORKSPACE_HOME_DIR,
   composeArchiveRef,
   validateContextDir,
   type TemplateConfig,
+  type WorkspaceContextConfig,
 } from '../core/config.js'
+import { coversChildRepo, hasRepoMarker, readWorkspaceContextConfig, workspaceContextConfigPath } from './workspace-config.js'
 import { ContextContinuationError } from '../core/errors.js'
 import { composeHandoffPayload, type HandoffPayload } from '../core/handoff.js'
 import {
@@ -245,7 +248,7 @@ function isAbsoluteAny(raw: string): boolean {
   return isAbsolute(raw) || /^[a-zA-Z]:\//.test(raw)
 }
 
-function isInsidePath(parent: string, child: string): boolean {
+export function isInsidePath(parent: string, child: string): boolean {
   const rel = relative(parent, child)
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
 }
@@ -254,7 +257,7 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function canonicalizeNearest(absPath: string): string {
+export function canonicalizeNearest(absPath: string): string {
   let cursor = resolve(absPath)
   const tail: string[] = []
   while (!existsSync(cursor)) {
@@ -420,11 +423,6 @@ async function hasVcsMarker(dirAbs: string): Promise<boolean> {
     }
   }
   return false
-}
-
-function hasVcsMarkerSync(dirAbs: string): boolean {
-  return lstatSync(join(dirAbs, '.git'), { throwIfNoEntry: false }) !== undefined
-    || lstatSync(join(dirAbs, '.jj'), { throwIfNoEntry: false }) !== undefined
 }
 
 function moveDirectoryAtomic(sourceAbs: string, destAbs: string): void {
@@ -702,7 +700,7 @@ function collectPlaceholderExtraFiles(
           depth >= MAX_SUMMARY_FILE_DEPTH
           || SKIP_SCAN_DIRS.has(entry.name)
           || entry.name.endsWith('.git')
-          || hasVcsMarkerSync(full)
+          || hasRepoMarker(full)
         ) {
           if (isNonEmptyDirSync(full) && recordExtra(`${toPosix(relative(taskDir, full))}/`)) {
             return { extraFiles, extraFilesTruncated: true }
@@ -1394,9 +1392,9 @@ function shouldSkipScanFile(
   return ignored
 }
 
-async function hasGitMarker(dirAbs: string): Promise<boolean> {
+async function hasWorkspaceHome(dirAbs: string): Promise<boolean> {
   try {
-    await lstat(join(dirAbs, '.git'))
+    await lstat(join(dirAbs, WORKSPACE_HOME_DIR))
     return true
   } catch {
     return false
@@ -1411,8 +1409,15 @@ async function collectMarkdownFiles(
   out: string[],
   signal?: AbortSignal,
   parentIgnored = false,
+  rootChildRepos?: WorkspaceContextConfig['childRepos'],
 ): Promise<void> {
   signal?.throwIfAborted()
+  let isNestedRepo = false
+  if (dir !== rootDir) {
+    if (await hasWorkspaceHome(dir)) return
+    isNestedRepo = await hasVcsMarker(dir)
+    if (isNestedRepo && !coversChildRepo(rootDir, rootChildRepos, dir)) return
+  }
   let entries
   try {
     entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
@@ -1422,7 +1427,6 @@ async function collectMarkdownFiles(
     }
     throw error
   }
-  const isNestedRepo = dir !== rootDir && await hasGitMarker(dir)
   const rules = await readScopedGitignore(dir, parentRules, isNestedRepo)
   const effectiveParentIgnored = isNestedRepo ? false : parentIgnored
   for (const entry of entries) {
@@ -1432,7 +1436,7 @@ async function collectMarkdownFiles(
     if (entry.isDirectory()) {
       const dirState = shouldSkipScanDir(entry.name, resolvedFull, skipDirs, rules, effectiveParentIgnored)
       if (!dirState.skip) {
-        await collectMarkdownFiles(rootDir, full, skipDirs, rules, out, signal, dirState.ignored)
+        await collectMarkdownFiles(rootDir, full, skipDirs, rules, out, signal, dirState.ignored, rootChildRepos)
       }
     } else if (entry.isFile() && MD_FILE_PATTERN.test(entry.name) && !shouldSkipScanFile(entry.name, resolvedFull, rules, effectiveParentIgnored)) {
       out.push(full)
@@ -1559,12 +1563,27 @@ async function findTaskReferencesBatch(
   paths: ResolvedContextPaths,
   specs: readonly ReferenceScanSpec[],
   signal?: AbortSignal,
+  rootChildRepos?: WorkspaceContextConfig['childRepos'],
 ): Promise<ReadonlyMap<string, readonly ExternalTaskReference[]>> {
   signal?.throwIfAborted()
   if (specs.length === 0) return new Map()
+  const effectiveChildRepos = rootChildRepos !== undefined
+    ? rootChildRepos
+    : isRegularFile(workspaceContextConfigPath(paths.rootDir))
+      ? readWorkspaceContextConfig(paths.rootDir).childRepos
+      : undefined
   const { results, skipDirs, targets } = prepareReferenceScan(paths, specs)
   const files: string[] = []
-  await collectMarkdownFiles(paths.rootDir, paths.rootDir, skipDirs, EMPTY_GITIGNORE_RULES, files, signal)
+  await collectMarkdownFiles(
+    paths.rootDir,
+    paths.rootDir,
+    skipDirs,
+    EMPTY_GITIGNORE_RULES,
+    files,
+    signal,
+    false,
+    effectiveChildRepos,
+  )
   for (let i = 0; i < files.length; i += ASYNC_READ_BATCH_SIZE) {
     signal?.throwIfAborted()
     const batch = files.slice(i, i + ASYNC_READ_BATCH_SIZE)
@@ -1934,7 +1953,7 @@ export function extractTargets(
 export function resolveHandoff(
   paths: ResolvedContextPaths,
   source: HandoffSource,
-  defaults: { readonly opening?: TemplateConfig; readonly locale?: string },
+  defaults: { readonly opening?: TemplateConfig; readonly locale?: string; readonly openingDir?: string },
 ): HandoffPayload {
   let targets: readonly MatchedContextTarget[]
   switch (source.kind) {
@@ -1964,6 +1983,7 @@ export function resolveHandoff(
   return composeHandoffPayload({
     targets,
     contextDir: paths.contextDir,
+    openingDir: defaults.openingDir,
     opening: defaults.opening,
     locale: defaults.locale,
   })
