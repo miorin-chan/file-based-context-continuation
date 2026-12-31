@@ -50,7 +50,7 @@ interface JsonRpcResponse {
   readonly error?: { readonly code: number; readonly message: string }
 }
 
-/** Explicit overrides that take precedence over `.dsh/context-continuation.json`. */
+/** Explicit overrides that take precedence over `.fbcc/config.json`. */
 export interface McpOverrideOptions {
   readonly contextDir?: string
   readonly archiveRootDir?: string

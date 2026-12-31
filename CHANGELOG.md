@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Read workspace settings from `.fbcc/config.json`.
+  Move an existing `.dsh/context-continuation.json` there; the old path is no longer read.
+- Add `initWorkspaceContext` to create or update that file, and `CONTAINED_LAYOUT`
+  to keep records and archives inside `.fbcc/`.
+  Records in `.fbcc/tasks` archive to `.fbcc/archive/tasks`.
+- Clearing all workspace settings leaves `{}` instead of deleting the file.
+- State in the MCP server instructions when `context_records` must be used, based on the `.fbcc/` folder.
+
 ## 0.1.2 — 2026-12-30
 
 - Create records from verbatim Markdown and track draft status in separate metadata.

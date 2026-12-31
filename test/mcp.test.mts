@@ -126,11 +126,11 @@ test('attachMcpStreams exposes unified tools and structured errors over newline 
   }
 })
 
-test('attachMcpStreams honors .dsh/context-continuation.json unless overridden by defaultOverrides', async () => {
+test('attachMcpStreams honors .fbcc/config.json unless overridden by defaultOverrides', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-ws-'))
   try {
-    mkdirSync(join(root, '.dsh'), { recursive: true })
-    writeFileSync(join(root, '.dsh', 'context-continuation.json'), JSON.stringify({
+    mkdirSync(join(root, '.fbcc'), { recursive: true })
+    writeFileSync(join(root, '.fbcc', 'config.json'), JSON.stringify({
       contextDir: 'records',
       placeholderByDefault: true,
       opening: { mode: 'custom', template: 'Pick up {{dir}}/' },
@@ -222,9 +222,9 @@ test('MCP server supports stateless per-call rootDir when unlocked and hides/rej
     const wsB = join(base, 'ws-b')
     const plainFile = join(base, 'file.txt')
     mkdirSync(wsA, { recursive: true })
-    mkdirSync(join(wsB, '.dsh'), { recursive: true })
+    mkdirSync(join(wsB, '.fbcc'), { recursive: true })
     writeFileSync(plainFile, 'not a dir\n', 'utf8')
-    writeFileSync(join(wsB, '.dsh', 'context-continuation.json'), JSON.stringify({
+    writeFileSync(join(wsB, '.fbcc', 'config.json'), JSON.stringify({
       contextDir: 'records',
       placeholderByDefault: true,
       opening: { mode: 'custom', template: 'Resume {{dir}}/' },

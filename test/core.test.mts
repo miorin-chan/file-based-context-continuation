@@ -8,6 +8,7 @@ import {
   DEFAULT_OPENINGS,
   DEFAULT_PROMPT_TEMPLATE,
   MCP_CONTEXT_RECORDS_DESCRIPTION,
+  CONTAINED_LAYOUT,
   MCP_SERVER_INSTRUCTIONS,
   composeHandoffPayload,
   defaultOpeningForLocale,
@@ -105,7 +106,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   assert.equal(resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'disabled' } }), '')
 
   assert.equal(MCP_SERVER_INSTRUCTIONS.includes('\n'), false)
-  for (const snippet of ['context_records', 'tasks/', '.dsh/context-continuation.json', 'no subagents']) {
+  for (const snippet of ['context_records before starting work', '.fbcc/', 'only on request', 'no subagents']) {
     assert.ok(MCP_SERVER_INSTRUCTIONS.includes(snippet), snippet)
   }
   for (const snippet of [
@@ -344,6 +345,7 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     ['docs', 'docs/old'],
     ['archive', DEFAULT_ARCHIVE_DIR],
     ['archive/archive', DEFAULT_ARCHIVE_DIR],
+    ['.fbcc/tasks', '.fbcc'],
   ] as const) {
     assert.equal(isArchiveInsideContextDir(ctxDir, arcDir), true, `${ctxDir} vs ${arcDir}`)
   }
@@ -351,6 +353,7 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     ['docs/tasks', 'docs/archive'],
     ['archive/tasks', DEFAULT_ARCHIVE_DIR],
     ['archive', 'old'],
+    [CONTAINED_LAYOUT.contextDir, CONTAINED_LAYOUT.archiveRootDir],
   ] as const) {
     assert.equal(isArchiveInsideContextDir(ctxDir, arcDir), false, `${ctxDir} vs ${arcDir}`)
   }

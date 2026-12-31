@@ -20,8 +20,26 @@ export function exceedsActiveThreshold(active: number, threshold: number): boole
   return threshold > 0 && active > threshold
 }
 
+/** Workspace-relative directory owned by FBCC. Hosts treat its presence as the workspace opting in. */
+export const WORKSPACE_HOME_DIR = '.fbcc'
+
 /** Workspace-relative path for project-committed continuation settings. */
-export const WORKSPACE_CONFIG_RELATIVE_PATH = '.dsh/context-continuation.json'
+export const WORKSPACE_CONFIG_RELATIVE_PATH = `${WORKSPACE_HOME_DIR}/config.json`
+
+/** Directory settings that keep both records and archives inside {@link WORKSPACE_HOME_DIR}. */
+export const CONTAINED_LAYOUT = {
+  contextDir: `${WORKSPACE_HOME_DIR}/${DEFAULT_CONTEXT_DIR}`,
+  archiveRootDir: `${WORKSPACE_HOME_DIR}/${DEFAULT_ARCHIVE_DIR}`,
+} as const
+
+/**
+ * Join an archive root with a normalized context directory. The home directory is only a container,
+ * so `.fbcc/tasks` archives to `<archiveRootDir>/tasks`.
+ */
+export function composeArchiveRef(archiveRootDir: string, contextDir: string): string {
+  const home = `${WORKSPACE_HOME_DIR}/`
+  return `${archiveRootDir}/${contextDir.startsWith(home) ? contextDir.slice(home.length) : contextDir}`
+}
 
 function lifecycleRule(scope: string, creation: string): string {
   return [
@@ -46,9 +64,12 @@ function composeBuiltinPrompt(lifecycleRule: string): string {
   return [lifecycleRule, ...SHARED_CONTINUATION_RULES].join('\n')
 }
 
-/** Concise server-level routing hint returned in MCP `initialize.instructions`. */
+/**
+ * Startup rule returned in MCP `initialize.instructions`. Hosts that lazy-load tools show the model
+ * only this text at first, so it states when `context_records` must be used.
+ */
 export const MCP_SERVER_INSTRUCTIONS =
-  'Manage dated work records via context_records in workspaces with tasks/ or .dsh/context-continuation.json, or on request (root session only, no subagents).'
+  'In a workspace with a .fbcc/ folder, call context_records before starting work: reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
 
 /**
  * Self-contained operational specification exposed as `context_records` tool
@@ -56,7 +77,7 @@ export const MCP_SERVER_INSTRUCTIONS =
  * injecting a per-workspace system-prompt section.
  */
 export const MCP_CONTEXT_RECORDS_DESCRIPTION = [
-  'Manage dated work records (default `tasks/` or `.dsh/context-continuation.json`). Root session only; subagents must not call. List and search omit discarded drafts; restore accepts them.',
+  'Manage dated work records (in `tasks/` unless `.fbcc/config.json` names another folder). Root session only; subagents must not call. List and search omit discarded drafts; restore accepts them.',
   '- Reuse the active record (`@` reference, `list` or `search`). Archives are read-only background.',
   '- For new work, `create` with the full Markdown `body` (`placeholder: false` for confirmed work, `true` for drafts, or omit for workspace default; `establish` promotes a draft). Use `archive` when no open items remain.',
   ...SHARED_CONTINUATION_RULES,
@@ -174,7 +195,7 @@ export type WorkspaceContextDirValidation =
   | { readonly ok: false; readonly reason: WorkspaceContextDirError }
 
 /**
- * Constrained project-level overrides stored in `<rootDir>/.dsh/context-continuation.json`.
+ * Constrained project-level overrides stored in `<rootDir>/.fbcc/config.json`.
  * Custom system-prompt templates (`prompt`) and non-relative directory values are
  * intentionally excluded so repository config files cannot escape the workspace or
  * inject arbitrary system prompt instructions.
@@ -187,7 +208,7 @@ export interface WorkspaceContextConfig {
   readonly opening?: TemplateConfig
 }
 
-/** Strict patch accepted when updating `.dsh/context-continuation.json` (`null` clears a key). */
+/** Strict patch accepted when updating `.fbcc/config.json` (`null` clears a key). */
 export interface WorkspaceContextPatch {
   readonly contextDir?: string | null
   readonly archiveRootDir?: string | null
@@ -254,7 +275,7 @@ export function normalizeContextDir(raw: unknown): string {
 }
 
 /**
- * Validate a context directory declared inside `.dsh/context-continuation.json`.
+ * Validate a context directory declared inside `.fbcc/config.json`.
  * Rejects POSIX absolute paths, UNC paths, and Windows drive prefixes so a
  * repository config file cannot redirect records outside the workspace.
  */
@@ -279,12 +300,12 @@ function parseStrictTemplateConfig(raw: unknown): TemplateConfig | undefined {
   return undefined
 }
 
-/** Return true when `<archiveRootDir>/<contextDir>` would equal or fall inside `<contextDir>`. */
+/** Return true when the composed archive path would equal or fall inside `<contextDir>`. */
 export function isArchiveInsideContextDir(contextDir: string, archiveRootDir: string): boolean {
   const normCtx = normalizeContextDir(contextDir)
   const checkedArc = validateContextDir(archiveRootDir)
   if (!checkedArc.ok) return false
-  const archiveBase = `${checkedArc.normalized}/${normCtx}`
+  const archiveBase = composeArchiveRef(checkedArc.normalized, normCtx)
   return archiveBase === normCtx || archiveBase.startsWith(`${normCtx}/`)
 }
 
@@ -298,7 +319,7 @@ export function isEmptyWorkspaceContextConfig(cfg: WorkspaceContextConfig): bool
 }
 
 /**
- * Tolerantly parse untrusted `.dsh/context-continuation.json` content.
+ * Tolerantly parse untrusted `.fbcc/config.json` content.
  * Invalid fields, `prompt`, absolute directory values, overlapping paths, and unknown keys are ignored.
  */
 export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfig {
@@ -332,7 +353,7 @@ export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfi
 }
 
 /**
- * Strictly validate a patch targeting `.dsh/context-continuation.json`.
+ * Strictly validate a patch targeting `.fbcc/config.json`.
  * Rejects unknown keys (including `prompt`), non-relative directory values,
  * and malformed `opening` unions.
  */

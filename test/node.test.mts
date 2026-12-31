@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { CONTAINED_LAYOUT } from '../dist/core/index.js'
 import {
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   ContextContinuationError,
   RECORD_METADATA_FILE,
   createContextContinuationService,
   formatContextResult,
+  initWorkspaceContext,
   isPathWithinRoots,
   parseContextRecordsArgs,
   parseHandoffArgs,
@@ -473,13 +475,13 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
   }, 'fbcc-ext-'))
 })
 
-test('workspace config file caches by mtime/size, unlinks when empty, ignores bad fields, and layers precedence', async () => {
+test('workspace config file caches by mtime/size, stays when emptied, ignores bad fields, and layers precedence', async () => {
   await withTemp(async (root) => {
     const file = workspaceContextConfigPath(root)
     assert.deepEqual(readWorkspaceContextConfig(root), {})
 
     // Malformed JSON degrades silently.
-    mkdirSync(join(root, '.dsh'), { recursive: true })
+    mkdirSync(join(root, '.fbcc'), { recursive: true })
     writeFileSync(file, '{not json', 'utf8')
     assert.deepEqual(readWorkspaceContextConfig(root), {})
 
@@ -569,11 +571,72 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     writeFileSync(file, JSON.stringify({ contextDir: 'notes', archiveRootDir: 'notes/old', placeholderByDefault: false, prompt: { mode: 'disabled' } }), 'utf8')
     assert.deepEqual(readWorkspaceContextConfig(root), { contextDir: 'notes', placeholderByDefault: false })
 
-    // Clearing all overrides removes the file cleanly.
+    // Clearing all overrides keeps the file, which marks the workspace as opted in.
     assert.deepEqual(writeWorkspaceContextConfig(root, {}), {})
-    assert.equal(existsSync(file), false)
+    assert.equal(readFileSync(file, 'utf8'), '{}\n')
     assert.deepEqual(readWorkspaceContextConfig(root), {})
   }, 'fbcc-ws-cfg-')
+})
+
+test('init creates, updates and re-runs without touching unrelated keys, and never overwrites an invalid file', async () => {
+  await withTemp(async (root) => {
+    const file = workspaceContextConfigPath(root)
+    const preview = await initWorkspaceContext({ rootDir: root, dryRun: true })
+    assert.deepEqual([preview.status, preview.contextDir, preview.archiveDir], ['created', 'tasks', 'archive/tasks'])
+    assert.equal(existsSync(file), false)
+
+    assert.equal((await initWorkspaceContext({ rootDir: root })).status, 'created')
+    assert.equal(readFileSync(file, 'utf8'), '{}\n')
+    assert.equal((await initWorkspaceContext({ rootDir: root })).status, 'unchanged')
+
+    assert.equal((await initWorkspaceContext({ rootDir: root, patch: { placeholderByDefault: true } })).status, 'updated')
+    const moved = await initWorkspaceContext({ rootDir: root, patch: { contextDir: 'notes' } })
+    assert.deepEqual(moved.config, { contextDir: 'notes', placeholderByDefault: true })
+    assert.deepEqual(readWorkspaceContextConfig(root), moved.config)
+
+    for (const invalid of ['{not json', '{"contextDir":"/abs"}', '{"unknown":1}']) {
+      writeFileSync(file, invalid, 'utf8')
+      await assertErrorAsync(() => initWorkspaceContext({ rootDir: root }), 'invalid-input', /\.fbcc\/config\.json/)
+      assert.equal(readFileSync(file, 'utf8'), invalid)
+    }
+  }, 'fbcc-init-')
+})
+
+test('init refuses to hide existing records, then keeps the full lifecycle inside .fbcc once they are moved', async () => {
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root })
+    for (const slug of ['open', 'done']) {
+      await svc.executeRecords({ action: 'create', slug, date: '2026-12-31', body: `# ${slug}\n` })
+    }
+    await svc.executeRecords({ action: 'archive', task: 'done' })
+    const contain = () => initWorkspaceContext({ rootDir: root, patch: CONTAINED_LAYOUT })
+    await assertErrorAsync(contain, 'already-exists', /tasks\/ \(1 active\) to \.fbcc\/tasks\/ and archive\/tasks\/ \(1 archived\) to \.fbcc\/archive\/tasks\//)
+    assert.equal(existsSync(join(root, '.fbcc')), false)
+
+    mkdirSync(join(root, '.fbcc', 'archive'), { recursive: true })
+    renameSync(join(root, 'tasks'), join(root, '.fbcc', 'tasks'))
+    renameSync(join(root, 'archive', 'tasks'), join(root, '.fbcc', 'archive', 'tasks'))
+    assert.equal((await contain()).archiveDir, '.fbcc/archive/tasks')
+
+    const listed = await svc.executeRecords({ action: 'list', scope: 'all' })
+    assert.ok(listed.action === 'list')
+    assert.deepEqual(listed.records.map(record => record.taskDir), [
+      '.fbcc/tasks/2026-12-31-open',
+      '.fbcc/archive/tasks/2026/2026-12-31-done',
+    ])
+    const found = await svc.executeRecords({ action: 'search', query: 'open' })
+    assert.ok(found.action === 'search' && found.total === 1)
+    const links = svc.extractLinks({ markdown: '- [record](.fbcc/tasks/2026-12-31-open/)' })
+    assert.equal(links.targets[0]?.path, `${join(root, '.fbcc', 'tasks', '2026-12-31-open')}/`)
+
+    writeFileSync(join(root, 'NOTES.md'), 'See .fbcc/tasks/2026-12-31-open and .fbcc/archive/tasks/2026/2026-12-31-done.\n', 'utf8')
+    const archived = await svc.executeRecords({ action: 'archive', task: '.fbcc/tasks/2026-12-31-open' })
+    assert.ok(archived.action === 'archive')
+    assert.equal(archived.destination, '.fbcc/archive/tasks/2026/2026-12-31-open')
+    assert.deepEqual(archived.externalReferences, [{ file: 'NOTES.md', line: 1 }])
+    const restored = await svc.executeRecords({ action: 'restore', task: 'done' })
+    assert.ok(restored.action === 'restore' && restored.destination === '.fbcc/tasks/2026-12-31-done')
+  }, 'fbcc-contained-')
 })
 
 test('list structural cues, archived handoff read-only opening, archived limit, cross-date slug guard, and nested .gitignore scan', async () => {

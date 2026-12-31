@@ -16,16 +16,17 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 - `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
   typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`),
   validation, prompt template expansion naming `context_records`,
-  `MCP_SERVER_INSTRUCTIONS` / `MCP_CONTEXT_RECORDS_DESCRIPTION` (two-tier MCP routing hint
+  `CONTAINED_LAYOUT` / `composeArchiveRef` (keeping records and archives inside `.fbcc/`),
+  `MCP_SERVER_INSTRUCTIONS` / `MCP_CONTEXT_RECORDS_DESCRIPTION` (two-tier MCP startup rule
   and self-contained tool description), `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
   8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
-  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`,
-  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD`
-  / `exceedsActiveThreshold`, `RecordCounts`, `RecordSearchMatch` / `SearchRecordHit`,
-  `resolveEffectiveContextConfig`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
+  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `DEFAULT_RECORDS_LIMIT` /
+  `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
+  `RecordCounts`, `RecordSearchMatch` / `SearchRecordHit`, `resolveEffectiveContextConfig`,
+  `initWorkspaceContext`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
   dual-modal `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
   on `surface: 'tool'`), shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`
   without `requireTemplate`, `contextDir`, or `archiveRootDir`; `parseContextRecordsArgs`
@@ -63,6 +64,8 @@ See [record stages](DESIGN.md#正文和记录阶段) for required metadata and d
 ## CLI Quick Start
 
 ```sh
+fbcc init
+fbcc init --contained
 fbcc prompt --dir tasks --prompt "Keep records under {{dir}}/"
 fbcc create auth-flow --title "Auth flow review" --no-placeholder --body "Reproduce the login redirect failure."
 fbcc list --dir tasks
@@ -79,6 +82,13 @@ fbcc restore 2026-12-24-auth-flow --dir tasks
 fbcc mcp --dir tasks --locale en
 ```
 
+`fbcc init` creates `.fbcc/config.json`, which tells every host to keep records in this workspace.
+Records stay in `tasks/` and `archive/tasks/` by default.
+`--contained` keeps them in `.fbcc/tasks/` and `.fbcc/archive/tasks/` instead,
+and `--dir` / `--archive-dir` choose other relative paths.
+Rerunning it changes only the settings you pass.
+It refuses to change folders while the old ones still hold records.
+
 Common flags: `--dir <dir>`, `--archive-dir <dir>`, `--cwd <dir>`, `--placeholder-by-default`,
 `--prompt <template>`, `--opening <template>`, `--json`, `--dry-run`.
 Extraction/handoff flags: `--all`, `--no-verify` (syntax-only `extract`),
@@ -91,7 +101,7 @@ Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `a
 or `restore`), `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
-Workspace config: `<rootDir>/.dsh/context-continuation.json` accepts relative `contextDir`,
+Workspace config: `<rootDir>/.fbcc/config.json` accepts relative `contextDir`,
 `archiveRootDir` (must not overlap `contextDir`), `placeholderByDefault`,
 `requireTemplate`, and `opening` (never `prompt` or absolute paths),
 with precedence **explicit call/CLI flags > workspace file > global config > defaults**.

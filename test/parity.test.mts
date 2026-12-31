@@ -47,8 +47,8 @@ test('service and MCP emit identical structured envelopes for the shared workflo
 
     // Workspace config parity across Service and MCP with zero global defaults.
     for (const root of Object.values(roots)) {
-      mkdirSync(join(root, '.dsh'), { recursive: true })
-      writeFileSync(join(root, '.dsh', 'context-continuation.json'), JSON.stringify({
+      mkdirSync(join(root, '.fbcc'), { recursive: true })
+      writeFileSync(join(root, '.fbcc', 'config.json'), JSON.stringify({
         contextDir: 'ws-records',
         placeholderByDefault: true,
         opening: { mode: 'custom', template: 'Workspace {{dir}}/' },

@@ -27,6 +27,7 @@ import { lstat, open, opendir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import {
   DEFAULT_CONTEXT_DIR,
+  composeArchiveRef,
   validateContextDir,
   type TemplateConfig,
 } from '../core/config.js'
@@ -312,10 +313,10 @@ export function resolveContextPaths(options: {
       ? resolve(checkedArchive.normalized)
       : resolve(rootDir, checkedArchive.normalized)
     archiveBaseAbs = insideRoot
-      ? resolve(archiveRootAbs, contextRef)
+      ? resolve(composeArchiveRef(archiveRootAbs, contextRef))
       : resolve(archiveRootAbs, basename(contextDirAbs))
   } else if (insideRoot) {
-    archiveBaseAbs = resolve(rootDir, DEFAULT_ARCHIVE_DIR, contextRef)
+    archiveBaseAbs = resolve(rootDir, composeArchiveRef(DEFAULT_ARCHIVE_DIR, contextRef))
   } else if (dirname(contextDirAbs) === parse(contextDirAbs).root) {
     archiveBaseAbs = resolve(contextDirAbs, EXTERNAL_ROOT_ARCHIVE_DIR)
   } else {

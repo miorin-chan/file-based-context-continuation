@@ -67,7 +67,7 @@ export {
   type RecordSearchMatch,
   type SearchRecordHit,
 }
-import { readWorkspaceContextConfig } from './workspace-config.js'
+import { readWorkspaceContextConfig, type InitWorkspaceResult } from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
 export const CONTEXT_RECORDS_ACTIONS = ['list', 'search', 'create', 'establish', 'archive', 'restore', 'audit'] as const
@@ -194,12 +194,13 @@ export interface HandoffExecutionResult extends HandoffPayload {
   readonly action: 'handoff'
 }
 
-/** Discriminated union of all structured outputs across the four service operations. */
+/** Discriminated union of all structured outputs across the four service operations and workspace setup. */
 export type ContextExecutionResult =
   | PromptExecutionResult
   | ContextRecordsExecutionResult
   | ExtractLinksExecutionResult
   | HandoffExecutionResult
+  | InitWorkspaceResult
 
 /** Dual-modal formatted representation consumed by CLI, MCP, and DSH tool rendering. */
 export interface FormattedContextOutput {
@@ -224,7 +225,7 @@ export interface ContextServiceConfig {
   readonly surface?: 'tool' | 'cli' | 'ui'
 }
 
-/** Resolved effective configuration combining overrides, workspace `.dsh/context-continuation.json`, global config, and defaults. */
+/** Resolved effective configuration combining overrides, workspace `.fbcc/config.json`, global config, and defaults. */
 export interface EffectiveContextConfig {
   readonly workspaceConfig: WorkspaceContextConfig
   readonly contextDir: string
@@ -244,7 +245,7 @@ type RecordsOverrides = PathOverrides & {
 }
 type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string }
 
-/** Resolve effective configuration using explicit overrides > `.dsh/context-continuation.json` > global config > defaults. */
+/** Resolve effective configuration using explicit overrides > `.fbcc/config.json` > global config > defaults. */
 export function resolveEffectiveContextConfig(params: {
   readonly rootDir: string
   readonly global?: ContextServiceConfig
@@ -626,6 +627,11 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
       return finish(result.prompt === '' ? [] : [result.prompt])
     case 'extract':
       return finish(result.targets.map(target => target.mention))
+    case 'init': {
+      const prefix = result.dryRun ? '[dry-run] ' : ''
+      const verb = { created: 'Created', updated: 'Updated', unchanged: 'Unchanged' }[result.status]
+      return finish([`${prefix}${verb} ${result.configPath} (records: ${result.contextDir}/, archive: ${result.archiveDir}/)`])
+    }
     case 'handoff':
       if (result.targets.length === 0) {
         return finish([], [`No matching context links found under ${result.contextDir}/.`], 1)

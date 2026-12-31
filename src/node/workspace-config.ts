@@ -1,26 +1,28 @@
 /**
- * Reads and atomically writes `<rootDir>/.dsh/context-continuation.json`.
+ * Reads, initializes, and atomically writes `<rootDir>/.fbcc/config.json`.
  *
  * Reads fail open to `{}` so a missing, unreadable, or malformed repository
  * file never breaks prompt assembly, tools, or session creation. Writes
- * validate strictly, serialize keys in canonical order, and remove the file
- * when all workspace overrides are cleared.
+ * validate strictly and serialize keys in canonical order. Clearing every
+ * override leaves `{}`, because the file also marks the workspace as opted in.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONTEXT_DIR,
   WORKSPACE_CONFIG_RELATIVE_PATH,
   applyWorkspaceContextPatch,
+  composeArchiveRef,
   isArchiveInsideContextDir,
-  isEmptyWorkspaceContextConfig,
   parseWorkspaceContextConfig,
   parseWorkspaceContextPatch,
   type WorkspaceContextConfig,
+  type WorkspaceContextPatch,
 } from '../core/config.js'
 import { ContextContinuationError } from '../core/errors.js'
+import { countRecords, resolveContextPaths } from './records.js'
 
 interface CachedWorkspaceConfig {
   readonly mtimeMs: number
@@ -30,12 +32,12 @@ interface CachedWorkspaceConfig {
 
 const configCache = new Map<string, CachedWorkspaceConfig>()
 
-/** Absolute path of `.dsh/context-continuation.json` for `rootDir`. */
+/** Absolute path of `.fbcc/config.json` for `rootDir`. */
 export function workspaceContextConfigPath(rootDir: string): string {
   return join(resolve(rootDir), WORKSPACE_CONFIG_RELATIVE_PATH)
 }
 
-/** Read and cache `<rootDir>/.dsh/context-continuation.json`, degrading to `{}` on error. */
+/** Read and cache `<rootDir>/.fbcc/config.json`, degrading to `{}` on error. */
 export function readWorkspaceContextConfig(rootDir: string): WorkspaceContextConfig {
   const filePath = workspaceContextConfigPath(rootDir)
   let stats: ReturnType<typeof statSync>
@@ -64,31 +66,30 @@ export function readWorkspaceContextConfig(rootDir: string): WorkspaceContextCon
   return config
 }
 
-/** Validate and atomically write `<rootDir>/.dsh/context-continuation.json`, unlinking when empty. */
+function normalizeStrictConfig(raw: unknown): WorkspaceContextConfig {
+  const validated = parseWorkspaceContextPatch(raw)
+  if (!validated.ok) {
+    throw new ContextContinuationError('invalid-input', validated.message)
+  }
+  const config = applyWorkspaceContextPatch({}, validated.value)
+  const contextDir = config.contextDir ?? DEFAULT_CONTEXT_DIR
+  const archiveRootDir = config.archiveRootDir ?? DEFAULT_ARCHIVE_DIR
+  if (isArchiveInsideContextDir(contextDir, archiveRootDir)) {
+    throw new ContextContinuationError(
+      'invalid-input',
+      `Archive directory "${composeArchiveRef(archiveRootDir, contextDir)}" cannot resolve inside context directory "${contextDir}".`,
+    )
+  }
+  return config
+}
+
+/** Validate and atomically write `<rootDir>/.fbcc/config.json`. */
 export function writeWorkspaceContextConfig(
   rootDir: string,
   next: WorkspaceContextConfig,
 ): WorkspaceContextConfig {
-  const validated = parseWorkspaceContextPatch(next)
-  if (!validated.ok) {
-    throw new ContextContinuationError('invalid-input', validated.message)
-  }
-  const normalized = applyWorkspaceContextPatch({}, validated.value)
-  const effectiveContextDir = normalized.contextDir ?? DEFAULT_CONTEXT_DIR
-  const effectiveArchiveRootDir = normalized.archiveRootDir ?? DEFAULT_ARCHIVE_DIR
-  if (isArchiveInsideContextDir(effectiveContextDir, effectiveArchiveRootDir)) {
-    throw new ContextContinuationError(
-      'invalid-input',
-      `Archive directory "${effectiveArchiveRootDir}/${effectiveContextDir}" cannot resolve inside context directory "${effectiveContextDir}".`,
-    )
-  }
+  const normalized = normalizeStrictConfig(next)
   const filePath = workspaceContextConfigPath(rootDir)
-  if (isEmptyWorkspaceContextConfig(normalized)) {
-    rmSync(filePath, { force: true })
-    configCache.delete(filePath)
-    return {}
-  }
-
   mkdirSync(dirname(filePath), { recursive: true })
   const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`
   try {
@@ -109,4 +110,81 @@ export function writeWorkspaceContextConfig(
     configCache.delete(filePath)
   }
   return normalized
+}
+
+/** Structured result returned by {@link initWorkspaceContext}. */
+export interface InitWorkspaceResult {
+  readonly ok: true
+  readonly action: 'init'
+  readonly status: 'created' | 'updated' | 'unchanged'
+  readonly configPath: string
+  readonly config: WorkspaceContextConfig
+  readonly contextDir: string
+  readonly archiveDir: string
+  readonly dryRun: boolean
+}
+
+/** Read the config for `init`, which must not overwrite content that ordinary reads would ignore. */
+function readConfigForInit(rootDir: string): WorkspaceContextConfig | undefined {
+  const filePath = workspaceContextConfigPath(rootDir)
+  if (!existsSync(filePath)) return undefined
+  try {
+    return normalizeStrictConfig(JSON.parse(readFileSync(filePath, 'utf8')))
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new ContextContinuationError(
+      'invalid-input',
+      `Cannot initialize over invalid ${WORKSPACE_CONFIG_RELATIVE_PATH}: ${reason}`,
+      { cause: error },
+    )
+  }
+}
+
+/**
+ * Create or update `<rootDir>/.fbcc/config.json`, changing only the keys in `patch`.
+ * Refuses a directory change that would hide records still stored in the previous location.
+ */
+export async function initWorkspaceContext(params: {
+  readonly rootDir: string
+  readonly patch?: WorkspaceContextPatch
+  readonly dryRun?: boolean
+}): Promise<InitWorkspaceResult> {
+  const { rootDir, patch = {}, dryRun = false } = params
+  const existing = readConfigForInit(rootDir)
+  const current = existing ?? {}
+  const next = normalizeStrictConfig(applyWorkspaceContextPatch(current, patch))
+  const before = resolveContextPaths({ rootDir, ...current })
+  const after = resolveContextPaths({ rootDir, ...next })
+
+  const counts = await countRecords(before)
+  const archived = counts.archivedFormal + counts.archivedDeadbeef
+  const moves = [
+    ...(before.contextDirAbs !== after.contextDirAbs && counts.active > 0
+      ? [`${before.contextRef}/ (${counts.active} active) to ${after.contextRef}/`]
+      : []),
+    ...(before.archiveBaseAbs !== after.archiveBaseAbs && archived > 0
+      ? [`${before.archiveBaseRef}/ (${archived} archived) to ${after.archiveBaseRef}/`]
+      : []),
+  ]
+  if (moves.length > 0) {
+    throw new ContextContinuationError(
+      'already-exists',
+      `Records exist in the current location. Move ${moves.join(' and ')}, then run init again.`,
+    )
+  }
+
+  const status = existing === undefined
+    ? 'created'
+    : JSON.stringify(existing) === JSON.stringify(next) ? 'unchanged' : 'updated'
+  if (!dryRun && status !== 'unchanged') writeWorkspaceContextConfig(rootDir, next)
+  return {
+    ok: true,
+    action: 'init',
+    status,
+    configPath: WORKSPACE_CONFIG_RELATIVE_PATH,
+    config: next,
+    contextDir: after.contextRef,
+    archiveDir: after.archiveBaseRef,
+    dryRun,
+  }
 }

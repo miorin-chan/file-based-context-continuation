@@ -69,7 +69,9 @@ export {
 } from './service.js'
 
 export {
+  initWorkspaceContext,
   readWorkspaceContextConfig,
   workspaceContextConfigPath,
   writeWorkspaceContextConfig,
+  type InitWorkspaceResult,
 } from './workspace-config.js'
