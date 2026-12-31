@@ -1,12 +1,16 @@
 /**
- * Unified four-operation application service, shared request schemas/parsers,
- * and dual-modal text presenter consumed by the `fbcc` CLI, stdio MCP server,
- * and DSH Plugin Host adapter.
+ * The one application service behind the `fbcc` CLI, stdio MCP server, and DSH
+ * plugin, with their shared request schemas, parsers, and text presenter.
+ *
+ * Every call locates its workspace, merges settings, asks for write permission
+ * and runs here, so that adapters have no rule of their own to keep in step.
  */
 
-import { resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import {
   DEFAULT_ACTIVE_WARNING_THRESHOLD,
+  DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONTEXT_DIR,
   exceedsActiveThreshold,
   isPlainObject,
@@ -16,6 +20,7 @@ import {
   validateContextDir,
   type TemplateConfig,
   type WorkspaceContextConfig,
+  type WorkspaceContextPatch,
 } from '../core/config.js'
 import {
   ContextContinuationError,
@@ -28,7 +33,6 @@ import type { ExtractLinksScope, MatchedContextTarget } from '../core/links.js'
 import {
   DEFAULT_RECORDS_LIMIT,
   MAX_RECORDS_LIMIT,
-  MAX_SEARCH_MATCHES_PER_RECORD,
   compileRecordQuery,
 } from '../core/search.js'
 import {
@@ -39,6 +43,7 @@ import {
   createRecord,
   establishRecord,
   extractTargets,
+  isPathWithinRoots,
   listRecords,
   resolveContextPaths,
   resolveHandoff,
@@ -51,24 +56,21 @@ import {
   type HandoffSource,
   type ListRecordsScope,
   type RecordCounts,
-  type RecordSearchMatch,
   type ResolvedContextPaths,
   type RestoreTaskResult,
   type SearchRecordHit,
   type TaskRecordSummary,
 } from './records.js'
-export {
-  DEFAULT_ACTIVE_WARNING_THRESHOLD,
-  DEFAULT_RECORDS_LIMIT,
-  LIST_RECORDS_SCOPES,
-  MAX_RECORDS_LIMIT,
-  MAX_SEARCH_MATCHES_PER_RECORD,
-  exceedsActiveThreshold,
-  type ListRecordsScope,
-  type RecordSearchMatch,
-  type SearchRecordHit,
-}
-import { contextPathFrom, isWorkspaceRoot, readWorkspaceContextConfig, resolveWorkspaceRoot, type InitWorkspaceResult } from './workspace-config.js'
+import { previewRecord, type RecordFilePreview } from './preview.js'
+import {
+  contextPathFrom,
+  initWorkspaceContext,
+  isWorkspaceRoot,
+  readWorkspaceContextConfig,
+  resolveWorkspaceRoot,
+  workspaceContextConfigPath,
+  type InitWorkspaceResult,
+} from './workspace-config.js'
 
 /** Supported lifecycle actions exposed by the unified `context_records` tool. */
 export const CONTEXT_RECORDS_ACTIONS = ['list', 'search', 'create', 'establish', 'archive', 'restore', 'audit'] as const
@@ -217,16 +219,20 @@ export interface FormattedContextOutput {
 
 /** Configuration bound to a {@link ContextContinuationService} instance. */
 export interface ContextServiceConfig {
-  /** Directory the session runs in. The workspace is located from here unless `lockRoot` is set. */
+  /**
+   * Directory the session runs in. The workspace is located from here unless `lockRoot` is set.
+   * Without one, `getPrompt` uses the global settings and every other operation fails.
+   */
   readonly rootDir?: string
   /** Use exactly `rootDir`: no lookup in parent directories and no per-call `workspace`. */
   readonly lockRoot?: boolean
+  /** Reject record folders and settings that lead out of the workspace, for callers that act without asking. */
+  readonly confineToWorkspace?: boolean
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
   readonly requireTemplate?: boolean
   readonly activeWarningThreshold?: number
-  readonly ignoreWorkspaceConfig?: boolean
   readonly prompt?: TemplateConfig
   readonly opening?: TemplateConfig
   readonly locale?: string
@@ -255,7 +261,8 @@ type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: 
 
 /** Resolve effective configuration using explicit overrides > `.fbcc/config.json` > global config > defaults. */
 export function resolveEffectiveContextConfig(params: {
-  readonly rootDir: string
+  /** Workspace whose config applies; `undefined` when there is no directory. */
+  readonly rootDir: string | undefined
   readonly global?: ContextServiceConfig
   readonly overrides?: {
     readonly contextDir?: string
@@ -267,7 +274,7 @@ export function resolveEffectiveContextConfig(params: {
 }): EffectiveContextConfig {
   const global = params.global ?? {}
   const overrides = params.overrides ?? {}
-  const workspaceConfig = global.ignoreWorkspaceConfig ? {} : readWorkspaceContextConfig(params.rootDir)
+  const workspaceConfig = params.rootDir === undefined ? {} : readWorkspaceContextConfig(params.rootDir)
   const archiveRootDir = overrides.archiveRootDir ?? workspaceConfig.archiveRootDir ?? global.archiveRootDir
   return {
     workspaceConfig,
@@ -279,13 +286,58 @@ export function resolveEffectiveContextConfig(params: {
   }
 }
 
-/** Unified four-operation application interface over Node filesystem primitives. */
+/** Actions that change files unless they are a dry run. */
+export type RecordWriteAction = 'create' | 'establish' | 'archive' | 'restore'
+
+/** What a call is about to write. The directories are absolute and are the ones the call then uses. */
+export interface RecordWriteRequest {
+  readonly action: RecordWriteAction
+  readonly directories: readonly string[]
+}
+
+/** The action a call writes with, or `undefined` for reads and dry runs. */
+export function writeActionOf(args: ParsedContextRecordsArgs): RecordWriteAction | undefined {
+  switch (args.action) {
+    case 'list':
+    case 'search':
+    case 'audit':
+      return undefined
+    case 'create':
+    case 'establish':
+    case 'archive':
+    case 'restore':
+      return args.dryRun === true ? undefined : args.action
+  }
+}
+
+/** The located workspace and its settings, for hosts that show or edit them. */
+export interface WorkspaceDescription {
+  /** Real path, so that views opened through different folders recognise the same workspace. */
+  readonly rootDir: string
+  /** Record folder as links in this session spell it; absolute when the workspace lies above the session. */
+  readonly contextPath: string
+  readonly workspaceConfig: WorkspaceContextConfig
+  readonly effective: Omit<EffectiveContextConfig, 'workspaceConfig' | 'archiveRootDir'> & { readonly archiveRootDir: string }
+}
+
+/** The complete set of operations. Adapters call these and add nothing but input, permission and display. */
 export interface ContextContinuationService {
+  describeWorkspace(): WorkspaceDescription
+  /** Change the given settings, or clear all of them with `null`. Follows the rules of {@link initWorkspaceContext}. */
+  configureWorkspace(patch: WorkspaceContextPatch | null): Promise<WorkspaceDescription>
+  previewRecord(
+    args: { readonly task: string; readonly file?: string },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<RecordFilePreview>
   getPrompt(overrides?: PromptOverrides): PromptExecutionResult
   executeRecords(
     args: ParsedContextRecordsArgs,
     overrides?: RecordsOverrides,
-    options?: { readonly signal?: AbortSignal },
+    options?: {
+      readonly signal?: AbortSignal
+      /** Called right before a call writes. Throw to refuse, preferably with the code `write-denied`. */
+      readonly authorizeWrite?: (request: RecordWriteRequest) => void | Promise<void>
+    },
   ): Promise<ContextRecordsExecutionResult>
   extractLinks(args: ParsedExtractLinksArgs, overrides?: PathOverrides): ExtractLinksExecutionResult
   prepareHandoff(args: ParsedHandoffArgs, overrides?: PathOverrides): HandoffExecutionResult
@@ -830,55 +882,74 @@ export function createContextContinuationService(
   configOrGetter: ContextServiceConfig | (() => ContextServiceConfig) = {},
 ): ContextContinuationService {
   const readConfig = (): ContextServiceConfig => (typeof configOrGetter === 'function' ? configOrGetter() : configOrGetter)
-  const rootFor = (cfg: ContextServiceConfig, workspace: string | undefined): string => {
-    const base = resolve(cfg.rootDir ?? process.cwd())
-    if (cfg.lockRoot !== true) return resolveWorkspaceRoot(base, workspace)
+  const confine = (cfg: ContextServiceConfig, rootDir: string, directories: readonly string[]): void => {
+    if (cfg.confineToWorkspace !== true || directories.every(directory => isPathWithinRoots(directory, [rootDir]))) return
+    throw new ContextContinuationError('outside-context', 'Record paths must stay inside the workspace.')
+  }
+  const locate = (base: string, lockRoot: boolean, workspace: string | undefined): string => {
+    if (!lockRoot) return resolveWorkspaceRoot(base, workspace)
     if (workspace !== undefined) {
       throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not allowed when the workspace root is locked.')
     }
     // Skips the lookup, but a missing config must still be reported.
-    if (cfg.ignoreWorkspaceConfig !== true) isWorkspaceRoot(base)
+    isWorkspaceRoot(base)
     return base
   }
-  const effectiveFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
-    const rootDir = rootFor(cfg, overrides?.workspace)
-    return {
-      rootDir,
-      effective: resolveEffectiveContextConfig({
-        rootDir,
-        global: cfg,
-        overrides: {
-          ...(overrides?.contextDir !== undefined ? { contextDir: overrides.contextDir } : {}),
-          ...(overrides?.archiveRootDir !== undefined ? { archiveRootDir: overrides.archiveRootDir } : {}),
-          ...(overrides?.placeholderByDefault !== undefined ? { placeholderByDefault: overrides.placeholderByDefault } : {}),
-          ...(overrides?.requireTemplate !== undefined ? { requireTemplate: overrides.requireTemplate } : {}),
-          ...(overrides?.opening !== undefined ? { opening: overrides.opening } : {}),
-        },
-      }),
-    }
+  const rootFor = (cfg: ContextServiceConfig, workspace?: string): string => {
+    if (cfg.rootDir === undefined) throw new ContextContinuationError('invalid-input', 'No directory to locate the workspace from.')
+    const rootDir = locate(resolve(cfg.rootDir), cfg.lockRoot === true, workspace)
+    const configPath = workspaceContextConfigPath(rootDir)
+    // Settings are written to a temporary sibling first, so the folder counts as well as the file.
+    confine(cfg, rootDir, [dirname(configPath), configPath])
+    return rootDir
   }
   const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
-    const { rootDir, effective } = effectiveFor(cfg, overrides)
+    const rootDir = rootFor(cfg, overrides?.workspace)
+    const effective = resolveEffectiveContextConfig({ rootDir, global: cfg, overrides })
+    const paths = resolveContextPaths({
+      rootDir,
+      contextDir: effective.contextDir,
+      archiveRootDir: effective.archiveRootDir,
+    })
+    confine(cfg, rootDir, [paths.contextDirAbs, paths.archiveBaseAbs])
+    return { effective, paths }
+  }
+  const describe = (cfg: ContextServiceConfig): WorkspaceDescription => {
+    const rootDir = rootFor(cfg)
+    const { workspaceConfig, archiveRootDir = DEFAULT_ARCHIVE_DIR, ...effective } = resolveEffectiveContextConfig({ rootDir, global: cfg })
     return {
-      effective,
-      paths: resolveContextPaths({
-        rootDir,
-        contextDir: effective.contextDir,
-        archiveRootDir: effective.archiveRootDir,
-      }),
+      rootDir: realpathSync(rootDir),
+      contextPath: contextPathFrom(cfg.rootDir ?? rootDir, rootDir, effective.contextDir),
+      workspaceConfig,
+      effective: { ...effective, archiveRootDir },
     }
   }
 
   return {
+    describeWorkspace: () => describe(readConfig()),
+
+    async configureWorkspace(patch) {
+      const cfg = readConfig()
+      await initWorkspaceContext({ rootDir: rootFor(cfg), patch })
+      return describe(cfg)
+    },
+
+    async previewRecord(args, options) {
+      return previewRecord(pathsFor(readConfig()).paths, args.task, args.file, options?.signal)
+    },
+
     getPrompt(overrides) {
       const cfg = readConfig()
-      const { rootDir, effective } = effectiveFor(cfg, overrides)
+      const rootDir = cfg.rootDir === undefined ? undefined : rootFor(cfg, overrides?.workspace)
+      const effective = resolveEffectiveContextConfig({ rootDir, global: cfg, overrides })
       const checked = validateContextDir(effective.contextDir)
       if (!checked.ok) {
         throw new ContextContinuationError('invalid-input', `Invalid context directory "${effective.contextDir}": ${checked.reason}`)
       }
       // The model follows this text from the session directory, which may lie below the workspace.
-      const contextDir = contextPathFrom(cfg.rootDir ?? process.cwd(), rootDir, checked.normalized)
+      const contextDir = cfg.rootDir === undefined || rootDir === undefined
+        ? checked.normalized
+        : contextPathFrom(cfg.rootDir, rootDir, checked.normalized)
       return {
         ok: true,
         action: 'prompt',
@@ -900,6 +971,16 @@ export function createContextContinuationService(
       const threshold = overrides?.activeWarningThreshold
         ?? cfg.activeWarningThreshold
         ?? (cfg.surface === 'tool' ? DEFAULT_ACTIVE_WARNING_THRESHOLD : 0)
+      const writeAction = writeActionOf(args)
+      if (writeAction !== undefined && options?.authorizeWrite !== undefined) {
+        await options.authorizeWrite({
+          action: writeAction,
+          directories: writeAction === 'archive' || writeAction === 'restore'
+            ? [paths.contextDirAbs, paths.archiveBaseAbs]
+            : [paths.contextDirAbs],
+        })
+        options.signal?.throwIfAborted()
+      }
       switch (args.action) {
         case 'list':
         case 'search': {

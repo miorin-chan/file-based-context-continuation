@@ -1,3 +1,11 @@
+/**
+ * Public surface of the Node adapter layer.
+ *
+ * Exports what an interface needs to translate input, ask for permission and show results.
+ * Workspace lookup, settings, paths and record primitives stay private, so that no interface
+ * can rebuild a call from its parts. `test/node.test.mts` pins this list.
+ */
+
 export {
   ContextContinuationError,
   httpStatusForContextErrorCode,
@@ -7,58 +15,31 @@ export {
 } from '../core/errors.js'
 
 export {
-  DEADBEEF_ARCHIVE_DIR,
-  DEFAULT_ARCHIVE_DIR,
-  EXTERNAL_ROOT_ARCHIVE_DIR,
-  LIST_RECORDS_SCOPES,
-  RECORD_METADATA_FILE,
-  type RecordMetadata,
-  RESERVED_RECORD_DIRS,
-  SCRATCH_DIR_NAME,
-  TEMPLATE_DIR_NAME,
-  TEMPLATE_FILE_NAME,
-  formatLocalDate,
   isPathWithinRoots,
-  resolveContextPaths,
-  countRecords,
-  type ArchiveBucket,
-  type ArchiveTaskResult,
-  type AuditReport,
-  type CreateTaskResult,
-  type EstablishTaskResult,
-  type ExternalTaskReference,
   type HandoffSource,
   type ListRecordsScope,
-  type PlaceholderAssessment,
-  type PlaceholderEntry,
   type RecordCounts,
-  type RecordSearchMatch,
-  type ResolvedContextPaths,
-  type RestoreTaskResult,
   type SearchRecordHit,
   type TaskRecordSummary,
 } from './records.js'
 
+export type { RecordFilePreview } from './preview.js'
+
+export { CONTEXT_RECORDS_RESULT_SCHEMAS, type ResultSchemaNode } from './result-schema.js'
+
 export {
-  CONTEXT_RECORDS_ACTIONS,
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
   CONTEXT_RECORDS_TOOL_DESCRIPTION,
-  DEFAULT_ACTIVE_WARNING_THRESHOLD,
-  DEFAULT_RECORDS_LIMIT,
-  MAX_RECORDS_LIMIT,
-  MAX_SEARCH_MATCHES_PER_RECORD,
   createContextContinuationService,
-  exceedsActiveThreshold,
   formatContextResult,
   parseContextRecordsArgs,
   parseHandoffArgs,
-  resolveEffectiveContextConfig,
+  writeActionOf,
   type ContextContinuationService,
   type ContextExecutionResult,
   type ContextRecordsAction,
   type ContextRecordsExecutionResult,
   type ContextServiceConfig,
-  type EffectiveContextConfig,
   type ExtractLinksExecutionResult,
   type FormattedContextOutput,
   type HandoffExecutionResult,
@@ -66,14 +47,9 @@ export {
   type ParsedExtractLinksArgs,
   type ParsedHandoffArgs,
   type PromptExecutionResult,
+  type RecordWriteAction,
+  type RecordWriteRequest,
+  type WorkspaceDescription,
 } from './service.js'
 
-export {
-  contextPathFrom,
-  initWorkspaceContext,
-  readWorkspaceContextConfig,
-  resolveWorkspaceRoot,
-  workspaceContextConfigPath,
-  writeWorkspaceContextConfig,
-  type InitWorkspaceResult,
-} from './workspace-config.js'
+export { initWorkspaceContext, type InitWorkspaceResult } from './workspace-config.js'

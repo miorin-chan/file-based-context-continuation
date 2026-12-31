@@ -175,18 +175,18 @@ export interface InitWorkspaceResult {
 }
 
 /**
- * Create or update `<rootDir>/.fbcc/config.json`, changing only the keys in `patch`.
+ * Create or update `<rootDir>/.fbcc/config.json`, changing only the keys in `patch`; `null` clears every key.
  * Refuses a directory change that would hide records still stored in the previous location.
  */
 export async function initWorkspaceContext(params: {
   readonly rootDir: string
-  readonly patch?: WorkspaceContextPatch
+  readonly patch?: WorkspaceContextPatch | null
   readonly dryRun?: boolean
 }): Promise<InitWorkspaceResult> {
   const { rootDir, patch = {}, dryRun = false } = params
   const existing = existsSync(workspaceContextConfigPath(rootDir)) ? readWorkspaceContextConfig(rootDir) : undefined
   const current = existing ?? {}
-  const next = normalizeStrictConfig(applyWorkspaceContextPatch(current, patch))
+  const next = normalizeStrictConfig(patch === null ? {} : applyWorkspaceContextPatch(current, patch))
   const before = resolveContextPaths({ rootDir, ...current })
   const after = resolveContextPaths({ rootDir, ...next })
 
@@ -203,7 +203,7 @@ export async function initWorkspaceContext(params: {
   if (moves.length > 0) {
     throw new ContextContinuationError(
       'already-exists',
-      `Records exist in the current location. Move ${moves.join(' and ')}, then run init again.`,
+      `Records exist in the current location. Move ${moves.join(' and ')}, then try again.`,
     )
   }
 

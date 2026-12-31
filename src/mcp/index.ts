@@ -27,6 +27,7 @@ import {
   parseContextRecordsArgs,
   parseHandoffArgs,
   type ContextExecutionResult,
+  type ContextServiceConfig,
 } from '../node/service.js'
 
 const SERVER_NAME = '@miorin/file-based-context-continuation'
@@ -60,17 +61,7 @@ export interface McpOverrideOptions {
 }
 
 /** Server construction options shared by {@link createMcpServer} and {@link attachMcpStreams}. */
-export interface McpServerOptions {
-  readonly rootDir?: string
-  readonly lockRoot?: boolean
-  readonly contextDir?: string
-  readonly archiveRootDir?: string
-  readonly placeholderByDefault?: boolean
-  readonly requireTemplate?: boolean
-  readonly activeWarningThreshold?: number
-  readonly prompt?: TemplateConfig
-  readonly opening?: TemplateConfig
-  readonly locale?: string
+export interface McpServerOptions extends Omit<ContextServiceConfig, 'surface'> {
   readonly defaultOverrides?: McpOverrideOptions
 }
 
@@ -179,13 +170,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       case 'context_records': {
         const parsed = parseContextRecordsArgs(args, { allowWorkspace: !lockRoot })
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(await service.executeRecords(parsed.value, {
-          ...(options.defaultOverrides?.contextDir !== undefined ? { contextDir: options.defaultOverrides.contextDir } : {}),
-          ...(options.defaultOverrides?.archiveRootDir !== undefined ? { archiveRootDir: options.defaultOverrides.archiveRootDir } : {}),
-          ...(options.defaultOverrides?.placeholderByDefault !== undefined ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault } : {}),
-          ...(options.defaultOverrides?.requireTemplate !== undefined ? { requireTemplate: options.defaultOverrides.requireTemplate } : {}),
-          ...(options.defaultOverrides?.activeWarningThreshold !== undefined ? { activeWarningThreshold: options.defaultOverrides.activeWarningThreshold } : {}),
-        }))
+        return toolSuccess(await service.executeRecords(parsed.value, options.defaultOverrides))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)
@@ -193,20 +178,20 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   }
 
   function getPrompt(name: string, args: Record<string, unknown>) {
-    const { workspace: rawWorkspace, ...restArgs } = args
-    const workspace = checkedOptionalString({ workspace: rawWorkspace }, 'workspace')
-    const contextDir = checkedOptionalString(restArgs, 'contextDir') ?? options.defaultOverrides?.contextDir
+    const workspace = checkedOptionalString(args, 'workspace')
+    const contextDir = checkedOptionalString(args, 'contextDir')
+    const overrides = {
+      ...options.defaultOverrides,
+      ...(workspace !== undefined ? { workspace } : {}),
+      ...(contextDir !== undefined ? { contextDir } : {}),
+    }
     if (name === 'context-continuation-instructions') {
-      const promptTemplate = checkedOptionalString(restArgs, 'promptTemplate')
+      const promptTemplate = checkedOptionalString(args, 'promptTemplate')
       const prompt = promptTemplate !== undefined
         ? templateConfigFromOptionalString(promptTemplate)
         : undefined
       const result = service.getPrompt({
-        ...(workspace !== undefined ? { workspace } : {}),
-        ...(contextDir !== undefined ? { contextDir } : {}),
-        ...(options.defaultOverrides?.placeholderByDefault !== undefined
-          ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault }
-          : {}),
+        ...overrides,
         ...(prompt !== undefined ? { prompt } : {}),
       })
       return {
@@ -215,18 +200,12 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       }
     }
     if (name === 'continue-from-context') {
-      const parsed = parseHandoffArgs(restArgs, { allowDelimitedPathsString: true })
+      const parsed = parseHandoffArgs(args, { allowDelimitedPathsString: true })
       if (!parsed.ok) throw new RpcError(-32602, parsed.message)
       const opening = parsed.value.opening ?? options.defaultOverrides?.opening
       const result = service.prepareHandoff(
         { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
-        {
-          ...(workspace !== undefined ? { workspace } : {}),
-          ...(contextDir !== undefined ? { contextDir } : {}),
-          ...(options.defaultOverrides?.archiveRootDir !== undefined
-            ? { archiveRootDir: options.defaultOverrides.archiveRootDir }
-            : {}),
-        },
+        overrides,
       )
       if (result.targets.length === 0) {
         throw new ContextContinuationError('not-found', `No matching context links found under ${result.contextDir}/.`)

@@ -25,6 +25,7 @@ import {
   matchContextTargets,
   normalizeContextDir,
   parseMarkdownPathTarget,
+  parseRecordFilePath,
   parseRecordName,
   previewList,
   renderRecordTemplate,
@@ -273,6 +274,11 @@ test('pure lifecycle rules: naming, literal template rendering and discard prote
   assert.deepEqual(parseRecordName('2026-12-24-alpha'), { name: '2026-12-24-alpha', date: '2026-12-24', year: '2026', slug: 'alpha' })
   assert.equal(parseRecordName('2026-02-30-alpha'), undefined)
   assert.equal(parseRecordName('not-dated'), undefined)
+  assert.deepEqual(parseRecordFilePath('README.md'), ['README.md'])
+  assert.deepEqual(parseRecordFilePath('docs/plan.md'), ['docs', 'plan.md'])
+  for (const bad of ['', '/etc/passwd', 'docs/', 'a/b/c.md', '../README.md', '.fbcc.json', 'docs/.env', 'scratch/tmp.md', 'docs\\x.md', 'a\0b']) {
+    assert.equal(parseRecordFilePath(bad), undefined, JSON.stringify(bad))
+  }
 
   const rendered = renderRecordTemplate({
     ...parseRecordName('2026-12-24-save-cost')!,

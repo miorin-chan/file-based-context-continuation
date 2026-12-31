@@ -18,16 +18,16 @@
   `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`、8 语默认开场白、
   Markdown 尾簇/全文链接提取（`extractContextTargets`，默认 `scope: 'trailing'`）、`composeHandoffPayload`、
   纯生命周期规则与 `./core/search.ts` 零依赖查询解析、评分及预览裁剪。
-- `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
-  / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、
-  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD`
-  / `exceedsActiveThreshold`、`RecordCounts`、`RecordSearchMatch` / `SearchRecordHit`、
-  `resolveEffectiveContextConfig`、`readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、
-  双模态 `formatContextResult`（在 `surface: 'tool'` 超阈值时前置 `activeWarning`）、
-  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` 不含 `requireTemplate`、
-  `contextDir` 或 `archiveRootDir`；`parseContextRecordsArgs`（含 `allowWindow`）、
-  `parseHandoffArgs`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用），
-  以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
+- `./node`：`createContextContinuationService` 提供的服务完成一次调用的全部步骤：
+  定位工作区、合并设置、征求写入许可（`authorizeWrite`）并执行。
+  方法有 `getPrompt`、`executeRecords`、`extractLinks`、`prepareHandoff`、`previewRecord`、
+  `describeWorkspace` 与 `configureWorkspace`。
+  此外导出 `initWorkspaceContext`、共享解析器（`parseContextRecordsArgs`、`parseHandoffArgs`）、
+  入参与结果 Schema（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`CONTEXT_RECORDS_RESULT_SCHEMAS`）、
+  文本输出 `formatContextResult`（在 `surface: 'tool'` 超阈值时前置 `activeWarning`）、
+  精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用），
+  以及检查写入许可用的 `writeActionOf` 与 `isPathWithinRoots`。
+  查找、设置与路径函数[有意不导出](DESIGN.md#一个服务三个入口)。
   `list` 按最新优先返回滑动窗口（默认 `limit: 20`、`1..100`、`offset: 0`，先切片再读摘要；
   `surface: 'ui'` 与 `--no-limit` 保持全量）；`search` 提供零依赖元数据 + UTF-8 全文检索（默认 `scope: 'all'`，
   活跃优先 → 相关度降序 → 最新优先，每条记录最多 3 条 `file:line` 摘录）。

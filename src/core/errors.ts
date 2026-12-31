@@ -16,6 +16,7 @@ export type ContextErrorCode =
   | 'not-a-directory'
   | 'scratch-not-empty'
   | 'discard-protected'
+  | 'write-denied'
 
 /** Domain error carrying a stable {@link ContextErrorCode}. */
 export class ContextContinuationError extends Error {
@@ -44,10 +45,12 @@ export function toContextContinuationError(
 }
 
 /** Map a {@link ContextErrorCode} to the corresponding HTTP status code. */
-export function httpStatusForContextErrorCode(code: ContextErrorCode): 400 | 404 | 409 {
+export function httpStatusForContextErrorCode(code: ContextErrorCode): 400 | 403 | 404 | 409 {
   switch (code) {
     case 'not-found':
       return 404
+    case 'write-denied':
+      return 403
     case 'already-exists':
     case 'scratch-not-empty':
     case 'discard-protected':

@@ -120,6 +120,16 @@ export function parseRecordName(name: string): ParsedRecordName | undefined {
   }
 }
 
+/**
+ * Split a record-relative path that a record view may open: one or two visible segments outside `scratch/`.
+ * Returns `undefined` for anything else, including absolute, hidden and parent paths.
+ */
+export function parseRecordFilePath(file: string): readonly string[] | undefined {
+  const segments = file.split('/')
+  const visible = segments.every(segment => segment !== '' && !segment.startsWith('.') && !/[\\\0]/.test(segment))
+  return visible && segments.length <= 2 && segments[0] !== SCRATCH_DIR_NAME ? segments : undefined
+}
+
 /** Only expand explicit tokens in a fallback template, never in a submitted body. */
 export function renderRecordTemplate(params: ParsedRecordName & {
   readonly template?: string

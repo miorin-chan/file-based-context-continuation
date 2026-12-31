@@ -18,6 +18,12 @@
   instead of showing an empty list.
 - Report a `config.json` with broken JSON, an invalid value or an unknown key as an error.
   Previously the affected settings were ignored without notice.
+- Run every call through the one service, and stop exporting the workspace lookup, settings, path and
+  search functions from `./node`. Use `describeWorkspace`, `configureWorkspace` and `previewRecord` instead.
+- Ask for write permission through `authorizeWrite`, which names the action and the folders about to change.
+- Add `CONTEXT_RECORDS_RESULT_SCHEMAS`, checked against the result types.
+- Add `confineToWorkspace` for hosts that act without asking, and drop `ignoreWorkspaceConfig`:
+  omit `rootDir` to render the prompt from global settings.
 - Report the absolute `workspace` in every `context_records` result and on its own line in the text.
 
 ## 0.1.2 — 2026-12-30

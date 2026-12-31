@@ -22,17 +22,17 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
   8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
-- `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
-  async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`, `DEFAULT_RECORDS_LIMIT` /
-  `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
-  `RecordCounts`, `RecordSearchMatch` / `SearchRecordHit`, `resolveEffectiveContextConfig`,
-  `initWorkspaceContext`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
-  dual-modal `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
-  on `surface: 'tool'`), shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`
-  without `requireTemplate`, `contextDir`, or `archiveRootDir`; `parseContextRecordsArgs`
-  with `allowWindow`, `parseHandoffArgs`), concise `CONTEXT_RECORDS_TOOL_DESCRIPTION`
+- `./node`: `createContextContinuationService`, one service that runs a whole call: it locates the workspace,
+  merges settings, asks for write permission (`authorizeWrite`) and acts.
+  Its methods are `getPrompt`, `executeRecords`, `extractLinks`, `prepareHandoff`, `previewRecord`,
+  `describeWorkspace` and `configureWorkspace`.
+  Around it are `initWorkspaceContext`, the shared parsers (`parseContextRecordsArgs`, `parseHandoffArgs`),
+  the parameter and result schemas (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `CONTEXT_RECORDS_RESULT_SCHEMAS`),
+  the text output `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
+  on `surface: 'tool'`), the concise `CONTEXT_RECORDS_TOOL_DESCRIPTION`
   (for hosts like DSH that already inject a workspace system-prompt section),
-  and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  and two helpers for permission checks, `writeActionOf` and `isPathWithinRoots`.
+  Lookup, settings and path functions are [private on purpose](DESIGN.md#一个服务三个入口).
   `list` returns newest-first records in a sliding window (default `limit: 20`, `1..100`,
   `offset: 0`, unbounded for `surface: 'ui'` and CLI `--no-limit`) slicing candidates before summarizing;
   `search` performs zero-dependency metadata + UTF-8 full-text search (default `scope: 'all'`,

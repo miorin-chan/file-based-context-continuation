@@ -93,15 +93,38 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
   会话目录不是工作区根目录时，系统提示词改用记录目录的绝对路径，避免模型写到会话目录下。
 - 查找只针对当次调用，服务端不保存「当前项目」。
   启动时锁定根目录（`fbcc mcp --cwd <dir>`）后只使用该目录，不查找，也不接受 `workspace`。
-- 查找规则只在 `./node` 的 `resolveWorkspaceRoot` 实现一次，CLI、MCP 与 DSH 插件共用。
-  `fbcc init` 例外，始终作用于指定目录，因此可以在上级已启用 FBCC 时让子项目自成工作区。
+- `fbcc init` 例外，始终作用于指定目录，因此可以在上级已启用 FBCC 时让子项目自成工作区。
+
+### 一个服务，三个入口
+
+CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现的部分，而不是靠逐个核对。
+一次调用从查找工作区、读取设置、校验、征求写入许可到执行，全部由 `ContextContinuationService` 完成。
+入口只做三件事：把自己的输入转成参数，提供会话目录与写入许可，展示结果。
+
+- **判断标准**：某条规则变化时如果需要改动两个入口，它就属于共享包。
+- **写入许可**：服务在即将写入时调用入口提供的 `authorizeWrite`，并告知动作与会写入的目录。
+  许可针对的目录就是随后写入的目录，入口无需另行推算。预演不征求许可。
+- **修改设置**：`fbcc init` 与 DSH 的设置界面都经过 `initWorkspaceContext`，旧位置仍有记录时同样拒绝换目录。
+- **结果格式**：`CONTEXT_RECORDS_RESULT_SCHEMAS` 由结果类型约束，新增字段而未描述时无法编译。
+- **收回底层导出**：查找、设置合并、路径推算与配置读写不从 `./node` 导出，入口想重新拼装时无法编译。
+  导出清单由测试固定，扩大时需要说明理由。
+
+以下差异来自 DSH 本身，保留在插件中：
+
+| 差异 | 原因 |
+| --- | --- |
+| 从会话或已登记工作区取得目录，排除子智能体与远程会话 | 只有 DSH 有会话与宿主的概念；MCP 与 CLI 使用进程目录 |
+| 按沙箱模式决定是否请求审批 | DSH 自己管理沙箱；MCP 由宿主审批整个工具，CLI 由用户直接执行 |
+| 注入系统提示词并随设置更新，工具说明因此较短 | MCP 只能靠启动说明与工具说明传达规则 |
+| 记录页面不限条数，可以预览文件，且不能离开工作区（`confineToWorkspace`） | 页面操作不经过审批 |
+| 工具卡片、本地化文案、HTTP 状态与失败结果的形状 | 由 DSH 的界面与工具协议规定 |
 
 ## 分层与导出契约
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
 | `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、`.fbcc/` 布局常量与归档路径规则（`WORKSPACE_HOME_DIR` / `CONTAINED_LAYOUT` / `composeArchiveRef`）、两层 MCP 文案常量（`MCP_SERVER_INSTRUCTIONS` 与由 `SHARED_CONTINUATION_RULES` 组合的 `MCP_CONTEXT_RECORDS_DESCRIPTION`）、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
-| `./node` | Node.js `>=22.18.0` | 提供统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、工作区定位与初始化 `resolveWorkspaceRoot` / `initWorkspaceContext`、`LIST_RECORDS_SCOPES`、窗口、搜索与告警常量（`DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。底层记录与链接原语保持包内私有，不再平行导出旧过程式包装函数。 |
+| `./node` | Node.js `>=22.18.0` | 提供服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff` / `previewRecord` / `describeWorkspace` / `configureWorkspace`）、工作区初始化 `initWorkspaceContext`、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`）、结果 Schema `CONTEXT_RECORDS_RESULT_SCHEMAS`，以及检查写入许可用的 `writeActionOf` / `isPathWithinRoots`。其余均为包内私有，见[一个服务，三个入口](#一个服务三个入口)。 |
 | `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），通过 `initialize.instructions` 返回启动规则 `MCP_SERVER_INSTRUCTIONS`，仅向模型暴露 1 个统一工具 `context_records`（`description` 使用自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION`；支持 `list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时接受 `workspace`，`lockRoot: true` 时隐藏并拒绝；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `workspace`），不暴露 `resources/*`。 |
 
 `fbcc` 命令行与 `fbcc mcp` 启动壳作为独立工具置于工作区 `mio/fbcc/`（经 `miobin` 全局分发），只通过本包的 `./core`、
@@ -116,8 +139,7 @@ FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某
 - **工作区级配置文件（`.fbcc/config.json`）与四层优先级**：`./core` 定义纯校验与归并函数（`DEFAULT_ARCHIVE_DIR`、
   `validateWorkspaceContextDir`、`isArchiveInsideContextDir`、`parseWorkspaceContextConfig`、
   `parseWorkspaceContextPatch`、`applyWorkspaceContextPatch`、`isEmptyWorkspaceContextConfig`），
-  `./node` 提供带 `mtime`/`size` 缓存与原子写入（清空全部覆盖时写入 `{}`，
-  工作区保持启用）的 `readWorkspaceContextConfig` / `writeWorkspaceContextConfig` / `resolveEffectiveContextConfig`。
+  `./node` 在包内完成带 `mtime`/`size` 缓存的读取、原子写入与归并（清空全部覆盖时写入 `{}`，工作区保持启用）。
   允许覆盖的字段仅限工作区相对 `contextDir`、`archiveRootDir`（均拒绝绝对路径、
   盘符、UNC 与 `..`）、`placeholderByDefault`、`requireTemplate` 与 `opening`；
   全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 不再包含 `contextDir`，

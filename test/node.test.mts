@@ -1,29 +1,35 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { CONTAINED_LAYOUT } from '../dist/core/index.js'
+import { CONTAINED_LAYOUT, RECORD_METADATA_FILE } from '../dist/core/index.js'
+import * as publicNode from '../dist/node/index.js'
 import {
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+  CONTEXT_RECORDS_RESULT_SCHEMAS,
   ContextContinuationError,
-  RECORD_METADATA_FILE,
   createContextContinuationService,
   formatContextResult,
   initWorkspaceContext,
   isPathWithinRoots,
   parseContextRecordsArgs,
   parseHandoffArgs,
+  type ContextErrorCode,
+  type ContextRecordsExecutionResult,
+  type RecordWriteRequest,
+  type ResultSchemaNode,
+} from '../dist/node/index.js'
+import { resolveContextPaths } from '../dist/node/records.js'
+import { resolveEffectiveContextConfig } from '../dist/node/service.js'
+import {
   readWorkspaceContextConfig,
-  resolveContextPaths,
   resolveWorkspaceRoot,
-  resolveEffectiveContextConfig,
   workspaceContextConfigPath,
   writeWorkspaceContextConfig,
-  type ContextErrorCode,
-} from '../dist/node/index.js'
+} from '../dist/node/workspace-config.js'
 
 const ZH_TEMPLATE = '# {{title}}\n\n## 完成标准\n'
 
@@ -593,6 +599,162 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
     assert.equal(readFileSync(file, 'utf8'), '{}\n')
     assert.deepEqual(readWorkspaceContextConfig(root), {})
   }, 'fbcc-ws-cfg-')
+})
+
+test('the public surface leaves an interface nothing to rebuild a call from', () => {
+  // Before adding an export here, check that the rule behind it cannot live in the service instead.
+  assert.deepEqual(Object.keys(publicNode).sort(), [
+    'CONTEXT_RECORDS_PARAMETERS_SCHEMA',
+    'CONTEXT_RECORDS_RESULT_SCHEMAS',
+    'CONTEXT_RECORDS_TOOL_DESCRIPTION',
+    'ContextContinuationError',
+    'createContextContinuationService',
+    'formatContextResult',
+    'httpStatusForContextErrorCode',
+    'initWorkspaceContext',
+    'isContextContinuationError',
+    'isPathWithinRoots',
+    'parseContextRecordsArgs',
+    'parseHandoffArgs',
+    'toContextContinuationError',
+    'writeActionOf',
+  ])
+})
+
+test('write permission is asked once per real write, for exactly the folders the call uses', async () => {
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root })
+    const asked: RecordWriteRequest[] = []
+    let allow = true
+    const run = (args: Record<string, unknown>) => {
+      const parsed = parseContextRecordsArgs(args)
+      assert.ok(parsed.ok)
+      return svc.executeRecords(parsed.value, undefined, {
+        authorizeWrite: (request) => {
+          asked.push(request)
+          if (!allow) throw new ContextContinuationError('write-denied', 'no')
+        },
+      })
+    }
+    const tasks = join(root, 'tasks')
+    const both = [tasks, join(root, 'archive', 'tasks')]
+
+    allow = false
+    await assertErrorAsync(() => run({ action: 'create', slug: 'a', date: '2026-12-31' }), 'write-denied')
+    assert.ok(!existsSync(tasks))
+    allow = true
+    await run({ action: 'create', slug: 'a', date: '2026-12-31', placeholder: true })
+    await run({ action: 'establish', task: 'a' })
+    await run({ action: 'archive', task: 'a' })
+    await run({ action: 'restore', task: 'a' })
+    assert.deepEqual(asked, [
+      { action: 'create', directories: [tasks] },
+      { action: 'create', directories: [tasks] },
+      { action: 'establish', directories: [tasks] },
+      { action: 'archive', directories: both },
+      { action: 'restore', directories: both },
+    ])
+    for (const args of [
+      { action: 'list' }, { action: 'search', query: 'a' }, { action: 'audit' },
+      { action: 'create', slug: 'b', dryRun: true }, { action: 'archive', task: 'a', dryRun: true },
+    ]) await run(args)
+    assert.equal(asked.length, 5)
+  }, 'fbcc-authorize-')
+})
+
+test('every action returns what its result schema describes', async () => {
+  const problems = (node: ResultSchemaNode, value: unknown, at: string): string[] => {
+    switch (node.type) {
+      case 'string':
+        return typeof value === 'string' && (node.const === undefined || value === node.const) && (node.enum?.includes(value) ?? true) ? [] : [at]
+      case 'integer':
+        return Number.isSafeInteger(value) ? [] : [at]
+      case 'boolean':
+        return typeof value === 'boolean' && (node.const === undefined || value === node.const) ? [] : [at]
+      case 'array':
+        return Array.isArray(value) ? value.flatMap((item, i) => problems(node.items, item, `${at}[${i}]`)) : [at]
+      case 'object': {
+        if (typeof value !== 'object' || value === null) return [at]
+        // Results leave as JSON, where an undefined field is an absent one.
+        const fields = Object.entries(value).filter(([, item]) => item !== undefined)
+        return [
+          ...node.required.filter(key => !fields.some(([name]) => name === key)).map(key => `${at}.${key} missing`),
+          ...fields.flatMap(([key, item]) => {
+            const child = node.properties[key]
+            return child === undefined ? [`${at}.${key} undescribed`] : problems(child, item, `${at}.${key}`)
+          }),
+        ]
+      }
+    }
+  }
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root, activeWarningThreshold: 1 })
+    const check = async (args: Parameters<typeof svc.executeRecords>[0], overrides?: { unbounded: boolean }) => {
+      const result = await svc.executeRecords(args, overrides)
+      const matching = CONTEXT_RECORDS_RESULT_SCHEMAS.filter(schema => problems(schema, result, args.action).length === 0)
+      const named = CONTEXT_RECORDS_RESULT_SCHEMAS.find(schema => (schema.properties.action as { const?: string }).const === args.action)!
+      assert.deepEqual(problems(named, result, args.action), [])
+      assert.equal(matching.length, 1)
+      return result
+    }
+    await check({ action: 'create', slug: 'one', date: '2026-12-31', placeholder: true })
+    await check({ action: 'create', slug: 'two', date: '2026-12-31' })
+    const draft = join(root, 'tasks', '2026-12-31-one')
+    for (let i = 0; i < 40; i += 1) writeFileSync(join(draft, `f${i}.md`), 'needle\n', 'utf8')
+    for (let i = 0; i < 18; i += 1) {
+      mkdirSync(join(draft, `d${i}`, 'node_modules'), { recursive: true })
+      writeFileSync(join(draft, `d${i}`, 'node_modules', 'x.js'), '', 'utf8')
+    }
+    mkdirSync(join(draft, 'scratch'))
+    writeFileSync(join(draft, 'scratch', 'tmp'), '', 'utf8')
+    writeFileSync(join(root, 'NOTES.md'), '[one](tasks/2026-12-31-one/)\n', 'utf8')
+
+    const listed = await check({ action: 'list', limit: 1 }) as Extract<ContextRecordsExecutionResult, { action: 'list' }>
+    assert.ok(listed.activeWarning !== undefined && listed.nextOffset === 1)
+    await check({ action: 'list' }, { unbounded: true })
+    await check({ action: 'search', query: 'needle' })
+    const audited = await check({ action: 'audit' }) as Extract<ContextRecordsExecutionResult, { action: 'audit' }>
+    assert.equal(audited.placeholders[0]?.assessment.extraFilesTruncated, true)
+    await check({ action: 'establish', task: 'one' })
+    const archived = await check({ action: 'archive', task: 'one', dropScratch: true }) as Extract<ContextRecordsExecutionResult, { action: 'archive' }>
+    assert.ok(archived.externalReferences.length === 1 && archived.droppedScratchEntries.length === 1)
+    await check({ action: 'list', scope: 'archived' })
+    await check({ action: 'restore', task: 'one' })
+  }, 'fbcc-schema-')
+})
+
+test('a host describes and changes the located workspace under the rules of init', async () => {
+  await withTemp(async (rawRoot) => {
+    const root = realpathSync(rawRoot)
+    const below = join(root, 'docs')
+    mkdirSync(below)
+    await initWorkspaceContext({ rootDir: root })
+    const svc = createContextContinuationService({ rootDir: below, placeholderByDefault: true, confineToWorkspace: true, surface: 'ui' })
+    assert.deepEqual(svc.describeWorkspace(), {
+      rootDir: root,
+      contextPath: join(root, 'tasks'),
+      workspaceConfig: {},
+      effective: { contextDir: 'tasks', archiveRootDir: 'archive', placeholderByDefault: true, requireTemplate: false, opening: { mode: 'builtin' } },
+    })
+    const changed = await svc.configureWorkspace({ contextDir: 'notes', requireTemplate: false })
+    assert.deepEqual(changed.workspaceConfig, { contextDir: 'notes', requireTemplate: false })
+    assert.ok(!existsSync(join(below, '.fbcc')))
+
+    // Neither a new folder nor a reset may leave existing records behind.
+    await svc.executeRecords({ action: 'create', slug: 'kept', date: '2026-12-31' })
+    for (const patch of [{ contextDir: 'other' }, null]) {
+      await assertErrorAsync(() => svc.configureWorkspace(patch), 'already-exists', /Move notes\/ \(1 active\) to /)
+    }
+    assert.deepEqual(readWorkspaceContextConfig(root), changed.workspaceConfig)
+    renameSync(join(root, 'notes'), join(root, 'tasks'))
+    // The files moved, so clearing the setting no longer hides anything.
+    assert.deepEqual((await svc.configureWorkspace(null)).workspaceConfig, {})
+
+    // Without a directory only the prompt works, with global settings.
+    const nowhere = createContextContinuationService({ placeholderByDefault: true })
+    assert.equal(nowhere.getPrompt().contextDir, 'tasks')
+    await assertErrorAsync(() => nowhere.executeRecords({ action: 'list' }), 'invalid-input', /No directory/)
+  }, 'fbcc-describe-')
 })
 
 test('calls land in the nearest workspace at or above the path, and a wrong path never falls back', async () => {
