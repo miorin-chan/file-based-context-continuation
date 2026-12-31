@@ -7,7 +7,8 @@
  * `Content-Length` framing, replying in the framing used by the client.
  */
 
-import { resolve } from 'node:path'
+import { statSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import {
   isPlainObject,
@@ -54,16 +55,19 @@ export interface McpOverrideOptions {
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
   readonly requireTemplate?: boolean
+  readonly activeWarningThreshold?: number
   readonly opening?: TemplateConfig
 }
 
 /** Server construction options shared by {@link createMcpServer} and {@link attachMcpStreams}. */
 export interface McpServerOptions {
   readonly rootDir?: string
+  readonly lockRoot?: boolean
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
   readonly requireTemplate?: boolean
+  readonly activeWarningThreshold?: number
   readonly prompt?: TemplateConfig
   readonly opening?: TemplateConfig
   readonly locale?: string
@@ -114,47 +118,80 @@ function toolSuccess(payload: ContextExecutionResult) {
   }
 }
 
-const TOOL_DEFINITIONS = [
-  {
-    name: 'context_records',
-    description: CONTEXT_RECORDS_TOOL_DESCRIPTION,
-    inputSchema: {
+function resolvePerCallRootDir(raw: unknown, lockRoot: boolean): string | undefined {
+  if (raw === undefined) return undefined
+  if (lockRoot) {
+    throw new ContextContinuationError('invalid-input', 'Argument "rootDir" is not allowed when the server workspace root is locked.')
+  }
+  if (typeof raw !== 'string') {
+    throw new ContextContinuationError('invalid-input', 'Argument "rootDir" must be a string.')
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '' || !(isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed))) {
+    throw new ContextContinuationError('invalid-input', 'Argument "rootDir" must be an absolute directory path.')
+  }
+  const resolved = resolve(trimmed)
+  if (!statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new ContextContinuationError('invalid-input', `Workspace rootDir "${trimmed}" does not exist or is not a directory.`)
+  }
+  return resolved
+}
+
+function buildToolDefinitions(lockRoot: boolean) {
+  const inputSchema = lockRoot
+    ? CONTEXT_RECORDS_PARAMETERS_SCHEMA
+    : {
       ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
       properties: {
         ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
-        contextDir: { type: 'string', description: 'Override context directory.' },
-        archiveRootDir: { type: 'string', description: 'Override archive root.' },
+        rootDir: { type: 'string', description: 'Absolute workspace root when different from server cwd.' },
       },
+    }
+  return [
+    {
+      name: 'context_records',
+      description: CONTEXT_RECORDS_TOOL_DESCRIPTION,
+      inputSchema,
     },
-  },
-] as const
+  ] as const
+}
 
-const PROMPT_DEFINITIONS = [
-  {
-    name: 'context-continuation-instructions',
-    description: 'System prompt instructing an agent to record high-signal state in the context folder and cite paths at the end.',
-    arguments: [
-      { name: 'contextDir', description: 'Override context directory.', required: false },
-      { name: 'promptTemplate', description: 'Override prompt template (empty string disables prompt text).', required: false },
-    ],
-  },
-  {
-    name: 'continue-from-context',
-    description: 'Create a fresh-session continuation prompt referencing matched context paths and the localized opening prompt.',
-    arguments: [
-      { name: 'task', description: 'Active task name or slug.', required: false },
-      { name: 'markdown', description: 'Markdown reply citing context files or directories.', required: false },
-      { name: 'paths', description: 'Explicit paths inside the context directory (newline-separated).', required: false },
-      { name: 'contextDir', description: 'Override context directory.', required: false },
-      { name: 'openingTemplate', description: 'Custom opening prompt template.', required: false },
-      { name: 'locale', description: 'Locale code for default opening text.', required: false },
-      { name: 'scope', description: 'Link extraction scope: trailing (default) or all.', required: false },
-    ],
-  },
-] as const
+function buildPromptDefinitions(lockRoot: boolean) {
+  const rootArg = lockRoot
+    ? []
+    : [{ name: 'rootDir', description: 'Absolute workspace root.', required: false }]
+  return [
+    {
+      name: 'context-continuation-instructions',
+      description: 'System prompt instructing an agent to record high-signal state in the context folder and cite paths at the end.',
+      arguments: [
+        ...rootArg,
+        { name: 'contextDir', description: 'Override context directory.', required: false },
+        { name: 'promptTemplate', description: 'Override prompt template (empty string disables prompt text).', required: false },
+      ],
+    },
+    {
+      name: 'continue-from-context',
+      description: 'Create a fresh-session continuation prompt referencing matched context paths and the localized opening prompt.',
+      arguments: [
+        ...rootArg,
+        { name: 'task', description: 'Active task name or slug.', required: false },
+        { name: 'markdown', description: 'Markdown reply citing context files or directories.', required: false },
+        { name: 'paths', description: 'Explicit paths inside the context directory (newline-separated).', required: false },
+        { name: 'contextDir', description: 'Override context directory.', required: false },
+        { name: 'openingTemplate', description: 'Custom opening prompt template.', required: false },
+        { name: 'locale', description: 'Locale code for default opening text.', required: false },
+        { name: 'scope', description: 'Link extraction scope: trailing (default) or all.', required: false },
+      ],
+    },
+  ] as const
+}
 
 /** Create a framework-free MCP JSON-RPC dispatcher bound to `options`. */
 export function createMcpServer(options: McpServerOptions = {}): McpServer {
+  const lockRoot = options.lockRoot === true
+  const toolDefinitions = buildToolDefinitions(lockRoot)
+  const promptDefinitions = buildPromptDefinitions(lockRoot)
   const service = createContextContinuationService({
     ...options,
     rootDir: resolve(options.rootDir ?? process.cwd()),
@@ -162,22 +199,20 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   })
 
   async function callTool(name: string, args: Record<string, unknown>) {
-    const contextDir = checkedOptionalString(args, 'contextDir') ?? options.defaultOverrides?.contextDir
-    const baseOverrides = {
-      ...(contextDir !== undefined ? { contextDir } : {}),
-      ...(options.defaultOverrides?.placeholderByDefault !== undefined
-        ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault }
-        : {}),
-      ...(options.defaultOverrides?.requireTemplate !== undefined
-        ? { requireTemplate: options.defaultOverrides.requireTemplate }
-        : {}),
-    }
     switch (name) {
       case 'context_records': {
-        const archiveRootDir = checkedOptionalString(args, 'archiveRootDir') ?? options.defaultOverrides?.archiveRootDir
-        const parsed = parseContextRecordsArgs(args, { allowPathOverrides: true })
+        const { rootDir: rawRootDir, ...recordArgs } = args
+        const rootDir = resolvePerCallRootDir(rawRootDir, lockRoot)
+        const parsed = parseContextRecordsArgs(recordArgs)
         if (!parsed.ok) throw new ContextContinuationError(parsed.code, parsed.message)
-        return toolSuccess(await service.executeRecords(parsed.value, { ...baseOverrides, archiveRootDir }))
+        return toolSuccess(await service.executeRecords(parsed.value, {
+          ...(rootDir !== undefined ? { rootDir } : {}),
+          ...(options.defaultOverrides?.contextDir !== undefined ? { contextDir: options.defaultOverrides.contextDir } : {}),
+          ...(options.defaultOverrides?.archiveRootDir !== undefined ? { archiveRootDir: options.defaultOverrides.archiveRootDir } : {}),
+          ...(options.defaultOverrides?.placeholderByDefault !== undefined ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault } : {}),
+          ...(options.defaultOverrides?.requireTemplate !== undefined ? { requireTemplate: options.defaultOverrides.requireTemplate } : {}),
+          ...(options.defaultOverrides?.activeWarningThreshold !== undefined ? { activeWarningThreshold: options.defaultOverrides.activeWarningThreshold } : {}),
+        }))
       }
       default:
         throw new RpcError(-32601, `Unknown tool: ${name}`)
@@ -185,13 +220,16 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   }
 
   function getPrompt(name: string, args: Record<string, unknown>) {
-    const contextDir = checkedOptionalString(args, 'contextDir') ?? options.defaultOverrides?.contextDir
+    const { rootDir: rawRootDir, ...restArgs } = args
+    const rootDir = resolvePerCallRootDir(rawRootDir, lockRoot)
+    const contextDir = checkedOptionalString(restArgs, 'contextDir') ?? options.defaultOverrides?.contextDir
     if (name === 'context-continuation-instructions') {
-      const promptTemplate = checkedOptionalString(args, 'promptTemplate')
+      const promptTemplate = checkedOptionalString(restArgs, 'promptTemplate')
       const prompt = promptTemplate !== undefined
         ? templateConfigFromOptionalString(promptTemplate)
         : undefined
       const result = service.getPrompt({
+        ...(rootDir !== undefined ? { rootDir } : {}),
         ...(contextDir !== undefined ? { contextDir } : {}),
         ...(options.defaultOverrides?.placeholderByDefault !== undefined
           ? { placeholderByDefault: options.defaultOverrides.placeholderByDefault }
@@ -204,12 +242,13 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       }
     }
     if (name === 'continue-from-context') {
-      const parsed = parseHandoffArgs(args, { allowDelimitedPathsString: true })
+      const parsed = parseHandoffArgs(restArgs, { allowDelimitedPathsString: true })
       if (!parsed.ok) throw new RpcError(-32602, parsed.message)
       const opening = parsed.value.opening ?? options.defaultOverrides?.opening
       const result = service.prepareHandoff(
         { ...parsed.value, ...(opening !== undefined ? { opening } : {}) },
         {
+          ...(rootDir !== undefined ? { rootDir } : {}),
           ...(contextDir !== undefined ? { contextDir } : {}),
           ...(options.defaultOverrides?.archiveRootDir !== undefined
             ? { archiveRootDir: options.defaultOverrides.archiveRootDir }
@@ -266,7 +305,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           case 'ping':
             return { jsonrpc: '2.0', id, result: {} }
           case 'tools/list':
-            return { jsonrpc: '2.0', id, result: { tools: TOOL_DEFINITIONS } }
+            return { jsonrpc: '2.0', id, result: { tools: toolDefinitions } }
           case 'tools/call': {
             const toolName = requiredString(params, 'name')
             const toolArgs = asRecord(params.arguments)
@@ -291,7 +330,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             }
           }
           case 'prompts/list':
-            return { jsonrpc: '2.0', id, result: { prompts: PROMPT_DEFINITIONS } }
+            return { jsonrpc: '2.0', id, result: { prompts: promptDefinitions } }
           case 'prompts/get': {
             const promptName = requiredString(params, 'name')
             const promptArgs = asRecord(params.arguments)

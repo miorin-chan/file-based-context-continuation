@@ -60,7 +60,7 @@ test('service lifecycle covers templates, dryRun, collisions, promotion, and typ
     const svc = createContextContinuationService({ rootDir: root, contextDir: 'tasks' })
     assertError(() => svc.getPrompt({ contextDir: '../bad' }), 'invalid-input')
     await assertErrorAsync(
-      () => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-24', requireTemplate: true }),
+      () => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-24' }, { requireTemplate: true }),
       'missing-template',
       /Task template is missing/,
     )
@@ -109,16 +109,16 @@ test('service lifecycle covers templates, dryRun, collisions, promotion, and typ
 test('body bypasses templates, stays out of metadata, and never establishes a draft', async () => {
   await withTemp(async root => {
     const svc = createContextContinuationService({ rootDir: root, placeholderByDefault: true })
-    const args = { action: 'create', slug: 'idea', title: '独立标题', requireTemplate: true } as const
+    const args = { action: 'create', slug: 'idea', title: '独立标题' } as const
     const conflict = parseContextRecordsArgs({ ...args, body: '', templatePath: 'template.md' }, { allowTemplatePath: true })
     assert.ok(!conflict.ok && conflict.code === 'invalid-input' && conflict.message.includes('Cannot combine'))
     const misplaced = parseContextRecordsArgs({ action: 'archive', task: 'idea', body: 'invalid' })
     assert.ok(!misplaced.ok && misplaced.message.includes('body'))
-    const empty = await svc.executeRecords({ ...args, slug: 'empty', placeholder: false, body: '' })
+    const empty = await svc.executeRecords({ ...args, slug: 'empty', placeholder: false, body: '' }, { requireTemplate: true })
     assert.ok(empty.action === 'create' && !empty.hasPlaceholder)
     assert.equal(readFileSync(join(root, empty.readmePath), 'utf8'), '')
     const body = '# 不同标题\r\n- 状态：已完成\r\n- [x] 完成\r\n' + '  {{date}}  \n'.repeat(6000)
-    const draft = await svc.executeRecords({ ...args, body })
+    const draft = await svc.executeRecords({ ...args, body }, { requireTemplate: true })
     assert.ok(draft.action === 'create' && draft.hasPlaceholder)
     const found = await svc.executeRecords({ action: 'search', query: '独立标题 draft' })
     assert.ok(found.action === 'search' && found.total === 1 && found.records[0]?.hasPlaceholder)
@@ -436,9 +436,8 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
     assert.equal(parseContextRecordsArgs({ action: 'list', templatePath: '/tmp/t.md' }, { allowTemplatePath: true }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 'other' }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', archiveRootDir: 'old' }).ok, false)
-    assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 'other', archiveRootDir: 'old' }, { allowPathOverrides: true }).ok, true)
-    assert.equal(parseContextRecordsArgs({ action: 'list', contextDir: 123 }, { allowPathOverrides: true }).ok, false)
-    assert.equal(parseContextRecordsArgs({ action: 'list', archiveRootDir: true }, { allowPathOverrides: true }).ok, false)
+    assert.equal(parseContextRecordsArgs({ action: 'create', slug: 'x', requireTemplate: false }).ok, false)
+    assert.equal('requireTemplate' in CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', dropScratch: true }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'archive', task: 'x', limit: 5 }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'establish', task: 'x', slug: 'y' }).ok, false)
@@ -532,8 +531,8 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     // Workspace requireTemplate blocks create without template; explicit override wins.
     await assertErrorAsync(() => svc.executeRecords({ action: 'create', slug: 'no-tpl', date: '2026-12-25' }), 'missing-template')
     const explicit = await svc.executeRecords(
-      { action: 'create', slug: 'ok', date: '2026-12-25', requireTemplate: false, placeholder: false },
-      { contextDir: 'override-dir', archiveRootDir: 'override-arc' },
+      { action: 'create', slug: 'ok', date: '2026-12-25', placeholder: false },
+      { contextDir: 'override-dir', archiveRootDir: 'override-arc', requireTemplate: false },
     )
     assert.ok(explicit.action === 'create' && explicit.contextDir === 'override-dir' && !explicit.hasPlaceholder)
     const archivedExplicit = await svc.executeRecords(
@@ -543,7 +542,10 @@ test('workspace config file caches by mtime/size, unlinks when empty, ignores ba
     assert.ok(archivedExplicit.action === 'archive' && archivedExplicit.destination === 'override-arc/override-dir/2026/2026-12-25-ok')
 
     // Workspace archiveRootDir governs list, archive, and archived-task handoff.
-    const wsCreated = await svc.executeRecords({ action: 'create', slug: 'ws-arc', date: '2026-12-25', requireTemplate: false, placeholder: false })
+    const wsCreated = await svc.executeRecords(
+      { action: 'create', slug: 'ws-arc', date: '2026-12-25', placeholder: false },
+      { requireTemplate: false },
+    )
     assert.ok(wsCreated.action === 'create')
     const wsArchived = await svc.executeRecords({ action: 'archive', task: 'ws-arc' })
     assert.ok(wsArchived.action === 'archive' && wsArchived.destination === 'history/records/2026/2026-12-25-ws-arc')
@@ -1231,4 +1233,36 @@ test('list uses newest-first sliding windows, countRecords ignores malformed yea
       (error: unknown) => error instanceof Error && error.name === 'AbortError',
     )
   }, 'fbcc-window-search-')
+})
+
+test('tool surface attaches activeWarning when active count exceeds threshold and formatContextResult prepends it', async () => {
+  await withTemp(async (root) => {
+    const svc = createContextContinuationService({ rootDir: root, surface: 'tool', activeWarningThreshold: 2 })
+    const r1 = await svc.executeRecords({ action: 'create', slug: 'one', date: '2026-12-01' })
+    const r2 = await svc.executeRecords({ action: 'create', slug: 'two', date: '2026-12-02' })
+    assert.ok(r1.action === 'create' && r1.activeWarning === undefined)
+    assert.ok(r2.action === 'create' && r2.activeWarning === undefined)
+
+    const dry = await svc.executeRecords({ action: 'create', slug: 'three', date: '2026-12-03', dryRun: true })
+    assert.ok(dry.action === 'create' && dry.activeWarning === undefined)
+
+    const r3 = await svc.executeRecords({ action: 'create', slug: 'three', date: '2026-12-03', placeholder: true })
+    assert.ok(r3.action === 'create' && r3.activeWarning?.includes('3 active records exceed threshold 2'))
+    assert.match(formatContextResult(r3).text, /^Warning: 3 active records exceed threshold 2/)
+
+    const listed = await svc.executeRecords({ action: 'list', limit: 1 })
+    assert.ok(listed.action === 'list' && listed.activeWarning?.includes('3 active records exceed threshold 2'))
+    const searched = await svc.executeRecords({ action: 'search', query: 'no-such-task' })
+    assert.ok(searched.action === 'search' && searched.activeWarning?.includes('3 active records exceed threshold 2'))
+
+    await svc.executeRecords({ action: 'archive', task: 'one' })
+    const afterArchive = await svc.executeRecords({ action: 'list' })
+    assert.ok(afterArchive.action === 'list' && afterArchive.activeWarning === undefined)
+
+    const restored = await svc.executeRecords({ action: 'restore', task: 'one' })
+    assert.ok(restored.action === 'restore' && restored.activeWarning?.includes('3 active records exceed threshold 2'))
+
+    const disabled = await svc.executeRecords({ action: 'list' }, { activeWarningThreshold: 0 })
+    assert.ok(disabled.action === 'list' && disabled.activeWarning === undefined)
+  }, 'fbcc-active-warning-')
 })

@@ -5,7 +5,9 @@
  */
 
 import {
+  DEFAULT_ACTIVE_WARNING_THRESHOLD,
   DEFAULT_CONTEXT_DIR,
+  exceedsActiveThreshold,
   isPlainObject,
   normalizeTemplateConfig,
   resolvePromptText,
@@ -32,6 +34,7 @@ import {
   LIST_RECORDS_SCOPES,
   archiveRecord,
   auditRecords,
+  countRecords,
   createRecord,
   establishRecord,
   extractTargets,
@@ -48,15 +51,18 @@ import {
   type ListRecordsScope,
   type RecordCounts,
   type RecordSearchMatch,
+  type ResolvedContextPaths,
   type RestoreTaskResult,
   type SearchRecordHit,
   type TaskRecordSummary,
 } from './records.js'
 export {
+  DEFAULT_ACTIVE_WARNING_THRESHOLD,
   DEFAULT_RECORDS_LIMIT,
   LIST_RECORDS_SCOPES,
   MAX_RECORDS_LIMIT,
   MAX_SEARCH_MATCHES_PER_RECORD,
+  exceedsActiveThreshold,
   type ListRecordsScope,
   type RecordSearchMatch,
   type SearchRecordHit,
@@ -93,7 +99,6 @@ export type ParsedContextRecordsArgs =
     readonly title?: string
     readonly date?: string
     readonly placeholder?: boolean
-    readonly requireTemplate?: boolean
     readonly dryRun?: boolean
   } & ({ readonly body: string; readonly templatePath?: never } | { readonly templatePath?: string; readonly body?: never }))
   | { readonly action: 'establish'; readonly task: string; readonly dryRun?: boolean }
@@ -140,6 +145,7 @@ export type ContextRecordsExecutionResult =
   | {
     readonly ok: true
     readonly action: 'list'
+    readonly activeWarning?: string
     readonly contextDir: string
     readonly archiveDir: string
     readonly scope: ListRecordsScope
@@ -154,6 +160,7 @@ export type ContextRecordsExecutionResult =
   | {
     readonly ok: true
     readonly action: 'search'
+    readonly activeWarning?: string
     readonly contextDir: string
     readonly archiveDir: string
     readonly query: string
@@ -166,10 +173,10 @@ export type ContextRecordsExecutionResult =
     readonly nextOffset?: number
     readonly records: readonly SearchRecordHit[]
   }
-  | ({ readonly ok: true; readonly action: 'create'; readonly contextDir: string } & CreateTaskResult)
+  | ({ readonly ok: true; readonly action: 'create'; readonly activeWarning?: string; readonly contextDir: string } & CreateTaskResult)
   | ({ readonly ok: true; readonly action: 'establish'; readonly contextDir: string } & EstablishTaskResult)
   | ({ readonly ok: true; readonly action: 'archive'; readonly contextDir: string } & ArchiveTaskResult)
-  | ({ readonly ok: true; readonly action: 'restore'; readonly contextDir: string } & RestoreTaskResult)
+  | ({ readonly ok: true; readonly action: 'restore'; readonly activeWarning?: string; readonly contextDir: string } & RestoreTaskResult)
   | ({ readonly ok: true; readonly action: 'audit'; readonly contextDir: string } & AuditReport)
 
 /** Structured result returned by `extractLinks`. */
@@ -209,6 +216,7 @@ export interface ContextServiceConfig {
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
   readonly requireTemplate?: boolean
+  readonly activeWarningThreshold?: number
   readonly ignoreWorkspaceConfig?: boolean
   readonly prompt?: TemplateConfig
   readonly opening?: TemplateConfig
@@ -231,6 +239,7 @@ type PromptOverrides = { readonly rootDir?: string; readonly contextDir?: string
 type RecordsOverrides = PathOverrides & {
   readonly placeholderByDefault?: boolean
   readonly requireTemplate?: boolean
+  readonly activeWarningThreshold?: number
   readonly unbounded?: boolean
 }
 type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string }
@@ -274,7 +283,7 @@ export interface ContextContinuationService {
 }
 
 /** Shared model-facing tool description for `context_records`. */
-export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated work records. List and search omit discarded drafts. Restore accepts them by name, slug or path.'
+export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated work records. List and search omit discarded drafts; restore accepts them.'
 
 /** Shared JSON Schema for `context_records` parameters. */
 export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
@@ -290,20 +299,19 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
     },
     query: {
       type: 'string',
-      description: 'Search metadata and text. Terms use AND. Quote phrases.',
+      description: 'Search metadata and text (AND terms, quoted phrases).',
     },
-    limit: { type: 'integer', description: `List/search page size 1..${MAX_RECORDS_LIMIT} (default ${DEFAULT_RECORDS_LIMIT}).` },
-    offset: { type: 'integer', description: 'List/search starting index (>= 0).' },
-    slug: { type: 'string', description: 'Create requires ASCII kebab-case without date.' },
-    title: { type: 'string', description: 'Create display title.' },
-    body: { type: 'string', description: 'Create README.md verbatim. Omit for template.' },
-    date: { type: 'string', description: 'Create date YYYY-MM-DD (default today).' },
-    placeholder: { type: 'boolean', description: 'Create as draft (true) or established (false).' },
-    requireTemplate: { type: 'boolean', description: 'Require a template when creating without body.' },
-    task: { type: 'string', description: 'Establish/archive/restore by name, slug or path.' },
-    dropScratch: { type: 'boolean', description: 'Archive and delete scratch/ contents.' },
+    limit: { type: 'integer', description: `Page size 1..${MAX_RECORDS_LIMIT} (default ${DEFAULT_RECORDS_LIMIT}).` },
+    offset: { type: 'integer', description: 'Page offset (>= 0).' },
+    slug: { type: 'string', description: 'ASCII kebab-case without date (create).' },
+    title: { type: 'string', description: 'Display title (create).' },
+    body: { type: 'string', description: 'Verbatim README.md markdown; omit for template (create).' },
+    date: { type: 'string', description: 'YYYY-MM-DD, default today (create).' },
+    placeholder: { type: 'boolean', description: 'Draft (true) or established (false) on create.' },
+    task: { type: 'string', description: 'Record name, slug or path (establish/archive/restore).' },
+    dropScratch: { type: 'boolean', description: 'Delete scratch/ on archive.' },
     establish: { type: 'boolean', description: 'Promote draft on archive or restore.' },
-    forcePlaceholder: { type: 'boolean', description: 'Archive as discarded draft despite protection.' },
+    forcePlaceholder: { type: 'boolean', description: 'Discard protected draft on archive.' },
     dryRun: { type: 'boolean', description: 'Preview writes.' },
   },
 } as const
@@ -371,20 +379,17 @@ const ALLOWED_KEYS_BY_ACTION: Readonly<Record<ContextRecordsAction, ReadonlySet<
   list: new Set(['action', 'scope', 'includeDeadbeef', 'limit', 'offset']),
   search: new Set(['action', 'query', 'scope', 'includeDeadbeef', 'limit', 'offset']),
   audit: new Set(['action']),
-  create: new Set(['action', 'slug', 'title', 'body', 'date', 'placeholder', 'requireTemplate', 'templatePath', 'dryRun']),
+  create: new Set(['action', 'slug', 'title', 'body', 'date', 'placeholder', 'templatePath', 'dryRun']),
   establish: new Set(['action', 'task', 'dryRun']),
   archive: new Set(['action', 'task', 'dropScratch', 'establish', 'forcePlaceholder', 'dryRun']),
   restore: new Set(['action', 'task', 'establish', 'dryRun']),
 }
-
-const CONTEXT_RECORDS_PATH_OVERRIDE_KEYS = new Set(['contextDir', 'archiveRootDir'])
 
 /** Validate and narrow untrusted `context_records` arguments. */
 export function parseContextRecordsArgs(
   raw: unknown,
   options?: {
     readonly allowTemplatePath?: boolean
-    readonly allowPathOverrides?: boolean
     readonly allowIncludeDeadbeef?: boolean
     readonly allowWindow?: boolean
   },
@@ -396,13 +401,6 @@ export function parseContextRecordsArgs(
     const action = obj.action as ContextRecordsAction
     const allowedKeys = ALLOWED_KEYS_BY_ACTION[action]
     for (const key of Object.keys(obj)) {
-      if (CONTEXT_RECORDS_PATH_OVERRIDE_KEYS.has(key)) {
-        if (options?.allowPathOverrides !== true) {
-          throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}".`)
-        }
-        optString(obj, key)
-        continue
-      }
       if (!allowedKeys.has(key)) {
         throw new ContextContinuationError('invalid-input', `Unsupported argument "${key}" for action "${action}".`)
       }
@@ -472,7 +470,6 @@ export function parseContextRecordsArgs(
           ...(body === undefined ? { templatePath } : { body }),
           date: optString(obj, 'date'),
           placeholder: optBoolean(obj, 'placeholder'),
-          requireTemplate: optBoolean(obj, 'requireTemplate'),
           dryRun: optBoolean(obj, 'dryRun'),
         }
       }
@@ -611,12 +608,18 @@ function formatRecordSummaryRow(record: TaskRecordSummary, scope: ListRecordsSco
 
 /** Format any structured service result into lines, stderr warnings, exit code, and combined text. */
 export function formatContextResult(result: ContextExecutionResult): FormattedContextOutput {
-  const finish = (lines: readonly string[], warnings: readonly string[] = [], exitCode: 0 | 1 = 0): FormattedContextOutput => ({
-    lines,
-    warnings,
-    exitCode,
-    text: [...lines, ...warnings].join('\n'),
-  })
+  const activeWarning = 'activeWarning' in result && typeof result.activeWarning === 'string'
+    ? result.activeWarning
+    : undefined
+  const finish = (lines: readonly string[], warnings: readonly string[] = [], exitCode: 0 | 1 = 0): FormattedContextOutput => {
+    const outputLines = activeWarning !== undefined ? [activeWarning, ...lines] : lines
+    return {
+      lines: outputLines,
+      warnings,
+      exitCode,
+      text: [...outputLines, ...warnings].join('\n'),
+    }
+  }
 
   switch (result.action) {
     case 'prompt':
@@ -760,6 +763,33 @@ export function formatContextResult(result: ContextExecutionResult): FormattedCo
   }
 }
 
+async function maybeAttachActiveWarning(
+  result: ContextRecordsExecutionResult,
+  threshold: number,
+  paths: ResolvedContextPaths,
+  signal?: AbortSignal,
+): Promise<ContextRecordsExecutionResult> {
+  if (!Number.isSafeInteger(threshold) || threshold <= 0) return result
+  let active: number
+  if (result.action === 'list' || result.action === 'search') {
+    active = result.counts.active
+  } else if ((result.action === 'create' || result.action === 'restore') && !result.dryRun) {
+    // A failed advisory read must never turn a committed mutation into a failed tool call.
+    try {
+      active = (await countRecords(paths, signal)).active
+    } catch {
+      return result
+    }
+  } else {
+    return result
+  }
+  if (!exceedsActiveThreshold(active, threshold)) return result
+  return {
+    ...result,
+    activeWarning: `Warning: ${active} active records exceed threshold ${threshold}; mention once and suggest archiving finished records (not authorization to archive).`,
+  }
+}
+
 /** Create a unified {@link ContextContinuationService} bound to static or dynamic config. */
 export function createContextContinuationService(
   configOrGetter: ContextServiceConfig | (() => ContextServiceConfig) = {},
@@ -819,6 +849,9 @@ export function createContextContinuationService(
       options?.signal?.throwIfAborted()
       const cfg = readConfig()
       const { paths, effective } = pathsFor(cfg, overrides)
+      const threshold = overrides?.activeWarningThreshold
+        ?? cfg.activeWarningThreshold
+        ?? (cfg.surface === 'tool' ? DEFAULT_ACTIVE_WARNING_THRESHOLD : 0)
       switch (args.action) {
         case 'list':
         case 'search': {
@@ -833,9 +866,10 @@ export function createContextContinuationService(
             scope,
             includeDeadbeef,
           }
-          return args.action === 'list'
+          const result: ContextRecordsExecutionResult = args.action === 'list'
             ? { ...common, action: 'list', ...await listRecords(paths, queryOptions) }
             : { ...common, action: 'search', ...await searchRecords(paths, { ...queryOptions, query: args.query }) }
+          return maybeAttachActiveWarning(result, threshold, paths, options?.signal)
         }
         case 'audit':
           return { ok: true, action: 'audit', contextDir: paths.contextDir, ...await auditRecords(paths, options?.signal) }
@@ -846,23 +880,28 @@ export function createContextContinuationService(
             body: args.body,
             date: args.date,
             placeholder: args.placeholder ?? effective.placeholderByDefault,
-            requireTemplate: args.requireTemplate ?? effective.requireTemplate,
+            requireTemplate: effective.requireTemplate,
             templatePath: args.templatePath,
             dryRun: args.dryRun,
           })
-          return {
+          return maybeAttachActiveWarning({
             ok: true,
             action: 'create',
             contextDir: paths.contextDir,
             ...created,
-          }
+          }, threshold, paths, options?.signal)
         }
         case 'establish':
           return { ok: true, action: 'establish', contextDir: paths.contextDir, ...establishRecord(paths, args) }
         case 'archive':
           return { ok: true, action: 'archive', contextDir: paths.contextDir, ...await archiveRecord(paths, args, options?.signal) }
         case 'restore':
-          return { ok: true, action: 'restore', contextDir: paths.contextDir, ...await restoreRecord(paths, args, options?.signal) }
+          return maybeAttachActiveWarning(
+            { ok: true, action: 'restore', contextDir: paths.contextDir, ...await restoreRecord(paths, args, options?.signal) },
+            threshold,
+            paths,
+            options?.signal,
+          )
       }
     },
 

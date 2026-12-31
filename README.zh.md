@@ -13,16 +13,18 @@
 - `@miorin/file-based-context-continuation` / `./core`：
   零 Node/DOM/React 依赖的类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、
   领域错误 `ContextContinuationError` / `ContextErrorCode`（含 `httpStatusForContextErrorCode`）、目录校验、
-  点名 `context_records` / `fbcc` 的提示词展开、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，
-  默认 `scope: 'trailing'`）、`composeHandoffPayload`、纯生命周期规则与 `./core/search.ts` 零依赖查询解析、
-  评分及预览裁剪。
+  点名 `context_records` 的提示词展开、`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`、
+  8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets`，默认 `scope: 'trailing'`）、
+  `composeHandoffPayload`、纯生命周期规则与 `./core/search.ts` 零依赖查询解析、评分及预览裁剪。
 - `./node`：统一四动作服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt`
   / 异步 `executeRecords` / `extractLinks` / `prepareHandoff`）、`LIST_RECORDS_SCOPES`、
-  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD`、
-  `RecordCounts`、`RecordSearchMatch` / `SearchRecordHit`、`resolveEffectiveContextConfig`、
-  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、双模态 `formatContextResult`、
-  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`parseContextRecordsArgs`（含 `allowWindow`）、
-  `parseHandoffArgs`），以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
+  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD`
+  / `exceedsActiveThreshold`、`RecordCounts`、`RecordSearchMatch` / `SearchRecordHit`、
+  `resolveEffectiveContextConfig`、`readWorkspaceContextConfig` / `writeWorkspaceContextConfig`、
+  双模态 `formatContextResult`（在 `surface: 'tool'` 超阈值时前置 `activeWarning`）、
+  共享 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` 不含 `requireTemplate`、
+  `contextDir` 或 `archiveRootDir`；`parseContextRecordsArgs`（含 `allowWindow`）、`parseHandoffArgs`），
+  以及供宿主沙箱检查复用的 `resolveContextPaths` / `isPathWithinRoots`。
   `list` 按最新优先返回滑动窗口（默认 `limit: 20`、`1..100`、`offset: 0`，先切片再读摘要；
   `surface: 'ui'` 与 `--no-limit` 保持全量）；`search` 提供零依赖元数据 + UTF-8 全文检索（默认 `scope: 'all'`，
   活跃优先 → 相关度降序 → 最新优先，每条记录最多 3 条 `file:line` 摘录）。
@@ -35,6 +37,7 @@
   `extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（漏写尾斜杠的目录自动补 `/`、逃逸软链自动过滤）。
 - `./mcp`：异步 `createMcpServer`、`attachMcpStreams`（按 FIFO 串行分发并隔离单帧异常）、
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
+  未锁根时支持单次无状态绝对路径 `rootDir`；`lockRoot: true` 时隐藏并拒绝 `rootDir`。
 
 本包不包含 `bin` 或 `./cli` 导出；命令行入口 `fbcc` 由工作区 `mio/fbcc/cli.mts` 提供。
 
@@ -83,9 +86,9 @@ fbcc mcp --dir tasks --locale zh
 ```json
 {
   "mcpServers": {
-    "context-continuation": {
+    "fbcc": {
       "command": "fbcc",
-      "args": ["mcp", "--dir", "tasks", "--locale", "zh"]
+      "args": ["mcp"]
     }
   }
 }

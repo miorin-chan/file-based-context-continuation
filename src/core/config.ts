@@ -12,12 +12,20 @@ export const DEFAULT_CONTEXT_DIR = 'tasks'
 /** Default workspace-relative archive root. */
 export const DEFAULT_ARCHIVE_DIR = 'archive'
 
+/** Default active-record count above which tool surfaces emit an advisory archive reminder. */
+export const DEFAULT_ACTIVE_WARNING_THRESHOLD = 40
+
+/** Return true when `active` exceeds a positive warning `threshold` (`0` disables warnings). */
+export function exceedsActiveThreshold(active: number, threshold: number): boolean {
+  return threshold > 0 && active > threshold
+}
+
 /** Workspace-relative path for project-committed continuation settings. */
 export const WORKSPACE_CONFIG_RELATIVE_PATH = '.dsh/context-continuation.json'
 
 function lifecycleRule(scope: string, creation: string): string {
   return [
-    `- ${scope}, manage \`{{dir}}/\` via \`context_records\` or \`fbcc\`. Reuse the active record (\`@\` reference, \`list\` or \`search\`). Archives are read-only background.`,
+    `- ${scope}, manage \`{{dir}}/\` via \`context_records\`. Reuse the active record (\`@\` reference, \`list\` or \`search\`). Archives are read-only background.`,
     `- For new work, \`create\` with the full Markdown \`body\`. ${creation} Use \`archive\` when no open items remain.`,
   ].join('\n')
 }

@@ -15,16 +15,19 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 
 - `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
   typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`), validation,
-  prompt template expansion naming `context_records` / `fbcc`, 8-locale default openings,
+  prompt template expansion naming `context_records`, `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
+  8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
 - `./node`: unified `ContextContinuationService` / `createContextContinuationService` (`getPrompt`,
   async `executeRecords`, `extractLinks`, `prepareHandoff`), `LIST_RECORDS_SCOPES`,
-  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD`,
-  `RecordCounts`, `RecordSearchMatch` / `SearchRecordHit`, `resolveEffectiveContextConfig`,
-  `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`, dual-modal `formatContextResult`,
-  shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `parseContextRecordsArgs`
-  with `allowWindow`, `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
+  `DEFAULT_RECORDS_LIMIT` / `MAX_RECORDS_LIMIT` / `MAX_SEARCH_MATCHES_PER_RECORD` / `DEFAULT_ACTIVE_WARNING_THRESHOLD`
+  / `exceedsActiveThreshold`, `RecordCounts`, `RecordSearchMatch` / `SearchRecordHit`,
+  `resolveEffectiveContextConfig`, `readWorkspaceContextConfig` / `writeWorkspaceContextConfig`,
+  dual-modal `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
+  on `surface: 'tool'`), shared parameter schema and parsers (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`
+  without `requireTemplate`, `contextDir`, or `archiveRootDir`; `parseContextRecordsArgs` with `allowWindow`,
+  `parseHandoffArgs`), and sandbox path helpers (`resolveContextPaths`, `isPathWithinRoots`).
   `list` returns newest-first records in a sliding window (default `limit: 20`, `1..100`,
   `offset: 0`, unbounded for `surface: 'ui'` and CLI `--no-limit`) slicing candidates before summarizing;
   `search` performs zero-dependency metadata + UTF-8 full-text search (default `scope: 'all'`,
@@ -40,6 +43,8 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   escaping symlinks filtered).
 - `./mcp`: async `createMcpServer`, `attachMcpStreams` (serialized fault-tolerant FIFO dispatch),
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
+  Unlocked servers accept an optional stateless absolute `rootDir` per call;
+  `lockRoot: true` omits and rejects `rootDir`.
 
 This package ships no `bin` or `./cli` export; install `fbcc` from the enclosing workspace
 via `miobin` (`mio/fbcc/cli.mts`).
@@ -93,9 +98,9 @@ and a non-empty custom template omits `{{lifecycle}}`, the placeholder rules are
 ```json
 {
   "mcpServers": {
-    "context-continuation": {
+    "fbcc": {
       "command": "fbcc",
-      "args": ["mcp", "--dir", "tasks", "--locale", "en"]
+      "args": ["mcp"]
     }
   }
 }

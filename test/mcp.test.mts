@@ -104,6 +104,10 @@ test('attachMcpStreams exposes unified tools and structured errors over newline 
     assert.equal('query' in toolDef.inputSchema.properties, true)
     assert.equal('limit' in toolDef.inputSchema.properties, true)
     assert.equal('offset' in toolDef.inputSchema.properties, true)
+    assert.equal('rootDir' in toolDef.inputSchema.properties, true)
+    assert.equal('contextDir' in toolDef.inputSchema.properties, false)
+    assert.equal('archiveRootDir' in toolDef.inputSchema.properties, false)
+    assert.equal('requireTemplate' in toolDef.inputSchema.properties, false)
     assert.equal(lines[2]!.result!.isError, true)
     assert.equal((lines[2]!.result!.structuredContent as { code: string }).code, 'not-found')
     assert.equal(lines[3]!.error?.code, -32601)
@@ -202,5 +206,78 @@ test('MCP server frames malformed Content-Length headers with Content-Length and
     assert.deepEqual(orderedFrames[2]!.result, {})
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('MCP server supports stateless per-call rootDir when unlocked and hides/rejects it when locked', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'fbcc-mcp-rootdir-'))
+  try {
+    const wsA = join(base, 'ws-a')
+    const wsB = join(base, 'ws-b')
+    const plainFile = join(base, 'file.txt')
+    mkdirSync(wsA, { recursive: true })
+    mkdirSync(join(wsB, '.dsh'), { recursive: true })
+    writeFileSync(plainFile, 'not a dir\n', 'utf8')
+    writeFileSync(join(wsB, '.dsh', 'context-continuation.json'), JSON.stringify({
+      contextDir: 'records',
+      placeholderByDefault: true,
+      opening: { mode: 'custom', template: 'Resume {{dir}}/' },
+    }), 'utf8')
+
+    const run = async (options: McpServerOptions, messages: Record<string, unknown>[]) => {
+      const input = new PassThrough()
+      const output = new PassThrough()
+      let stdout = ''
+      output.setEncoding('utf8')
+      output.on('data', chunk => { stdout += chunk })
+      const done = attachMcpStreams(input, output, options)
+      for (const msg of messages) input.write(`${JSON.stringify(msg)}\n`)
+      input.end()
+      await done
+      return stdout.trim().split('\n').map(line => JSON.parse(line) as { id: number; result?: Record<string, unknown>; error?: { code: number; message: string } })
+    }
+
+    const unlocked = await run({ rootDir: wsA }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', rootDir: wsB, slug: 'remote', date: '2026-12-30', body: '# Remote\n' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: wsB } } },
+      { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { rootDir: wsB } } },
+      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { rootDir: wsB, paths: 'records/2026-12-30-remote' } } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: './ws-b' } } },
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: join(base, 'missing') } } },
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: plainFile } } },
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: 123 } } },
+      { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', contextDir: 'records' } } },
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', archiveRootDir: 'old' } } },
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'bad', requireTemplate: false } } },
+    ])
+    assert.equal(existsSync(join(wsA, 'tasks')), false)
+    assert.equal(existsSync(join(wsA, 'records')), false)
+    assert.equal((unlocked[0]!.result!.structuredContent as { hasPlaceholder: boolean; readmePath: string }).hasPlaceholder, true)
+    assert.equal((unlocked[0]!.result!.structuredContent as { readmePath: string }).readmePath, 'records/2026-12-30-remote/README.md')
+    assert.equal((unlocked[1]!.result!.structuredContent as { records: { name: string }[] }).records[0]!.name, '2026-12-30-remote')
+    assert.ok((unlocked[2]!.result!.messages as { content: { text: string } }[])[0]!.content.text.includes('records/'))
+    const handoffMsg = (unlocked[3]!.result!.messages as { content: { text: string } }[])[0]!.content.text
+    assert.ok(handoffMsg.includes(`@${wsB}/records/2026-12-30-remote/`) && handoffMsg.endsWith('Resume records/'))
+    for (const i of [4, 5, 6, 7, 8, 9, 10]) {
+      assert.equal(unlocked[i]!.result!.isError, true, `id ${unlocked[i]!.id}`)
+      assert.equal((unlocked[i]!.result!.structuredContent as { code: string }).code, 'invalid-input', `id ${unlocked[i]!.id}`)
+    }
+
+    const locked = await run({ rootDir: wsA, lockRoot: true }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 2, method: 'prompts/list' },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', rootDir: wsB } } },
+      { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { rootDir: wsB } } },
+    ])
+    const lockedTool = (locked[0]!.result!.tools as { inputSchema: { properties: Record<string, unknown> } }[])[0]!
+    assert.equal('rootDir' in lockedTool.inputSchema.properties, false)
+    for (const prompt of locked[1]!.result!.prompts as { arguments: { name: string }[] }[]) {
+      assert.equal(prompt.arguments.some(arg => arg.name === 'rootDir'), false)
+    }
+    assert.equal(locked[2]!.result!.isError, true)
+    assert.equal((locked[2]!.result!.structuredContent as { code: string }).code, 'invalid-input')
+    assert.equal(locked[3]!.error?.code, -32602)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
   }
 })

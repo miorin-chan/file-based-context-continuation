@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ContextContinuationError,
+  DEFAULT_ACTIVE_WARNING_THRESHOLD,
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONFIG,
   DEFAULT_OPENINGS,
@@ -9,6 +10,7 @@ import {
   composeHandoffPayload,
   defaultOpeningForLocale,
   evaluatePlaceholderContent,
+  exceedsActiveThreshold,
   expandDirPlaceholder,
   extractAssistantMarkdown,
   extractContextTargets,
@@ -73,7 +75,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'Store in records/ and keep {{other}} literal (records).',
   )
   const active = resolvePromptText({})
-  assert.ok(active.includes('tasks/') && active.includes('context_records') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}'))
+  assert.ok(active.includes('tasks/') && active.includes('context_records') && !active.includes('fbcc') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: '{{lifecycle}}' } })
@@ -109,6 +111,11 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     opening: { mode: 'builtin' },
   })
   assert.equal(DEFAULT_ARCHIVE_DIR, 'archive')
+  assert.equal(DEFAULT_ACTIVE_WARNING_THRESHOLD, 40)
+  assert.equal(exceedsActiveThreshold(40, 40), false)
+  assert.equal(exceedsActiveThreshold(41, 40), true)
+  assert.equal(exceedsActiveThreshold(100, 0), false)
+  assert.equal(exceedsActiveThreshold(1, -1), false)
   assert.deepEqual(templateConfigFromOptionalString(undefined), { mode: 'builtin' })
   assert.deepEqual(templateConfigFromOptionalString('  '), { mode: 'disabled' })
   assert.deepEqual(templateConfigFromOptionalString('Hi {{dir}}'), { mode: 'custom', template: 'Hi {{dir}}' })
