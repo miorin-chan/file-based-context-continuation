@@ -476,15 +476,29 @@ test('arbitrary contextDir, disk-verified markdown extract/handoff, symlink cont
   }, 'fbcc-ext-'))
 })
 
-test('workspace config file caches by mtime/size, stays when emptied, ignores bad fields, and layers precedence', async () => {
+test('workspace config file caches by mtime/size, stays when emptied, reports invalid content, and layers precedence', async () => {
   await withTemp(async (root) => {
     const file = workspaceContextConfigPath(root)
     assert.deepEqual(readWorkspaceContextConfig(root), {})
 
-    // Malformed JSON degrades silently.
+    // Invalid content is reported on every read, for every operation, and names the file.
     mkdirSync(join(root, '.fbcc'), { recursive: true })
-    writeFileSync(file, '{not json', 'utf8')
-    assert.deepEqual(readWorkspaceContextConfig(root), {})
+    const broken = createContextContinuationService({ rootDir: root })
+    for (const [content, reason] of [
+      ['', /JSON/],
+      ['{not json', /JSON/],
+      ['[]', /must be a JSON object/],
+      ['{"contextDir":"/abs"}', /"contextDir"/],
+      ['{"contextDirr":"notes"}', /"contextDirr"/],
+      ['{"contextDir":"notes","archiveRootDir":"notes/old"}', /cannot resolve inside/],
+    ] as const) {
+      writeFileSync(file, content, 'utf8')
+      for (const attempt of [() => readWorkspaceContextConfig(root), () => readWorkspaceContextConfig(root), () => broken.getPrompt()]) {
+        assertError(attempt, 'invalid-input', reason)
+      }
+      await assertErrorAsync(() => broken.executeRecords({ action: 'create', slug: 'lost' }), 'invalid-input', /Cannot use .*config\.json: /)
+    }
+    assert.ok(!existsSync(join(root, 'tasks')))
 
     // Rejects invalid writes without modifying file.
     assertError(() => writeWorkspaceContextConfig(root, { prompt: { mode: 'disabled' } } as never), 'invalid-input')
@@ -568,9 +582,11 @@ test('workspace config file caches by mtime/size, stays when emptied, ignores ba
     assert.equal(effective.requireTemplate, true)
     assert.deepEqual(effective.opening, { mode: 'custom', template: 'Continue from {{dir}}/' })
 
-    // External hand-edit containing disallowed or overlapping fields degrades safely.
-    writeFileSync(file, JSON.stringify({ contextDir: 'notes', archiveRootDir: 'notes/old', placeholderByDefault: false, prompt: { mode: 'disabled' } }), 'utf8')
+    // A hand edit replaces the cached config, whether it is valid or not. Repositories cannot inject a prompt.
+    writeFileSync(file, JSON.stringify({ contextDir: 'notes', placeholderByDefault: false }), 'utf8')
     assert.deepEqual(readWorkspaceContextConfig(root), { contextDir: 'notes', placeholderByDefault: false })
+    writeFileSync(file, JSON.stringify({ contextDir: 'notes', prompt: { mode: 'disabled' } }), 'utf8')
+    assertError(() => readWorkspaceContextConfig(root), 'invalid-input', /"prompt"/)
 
     // Clearing all overrides keeps the file, which marks the workspace as opted in.
     assert.deepEqual(writeWorkspaceContextConfig(root, {}), {})

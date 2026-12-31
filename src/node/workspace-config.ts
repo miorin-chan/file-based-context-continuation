@@ -1,11 +1,10 @@
 /**
  * Reads, initializes, and atomically writes `<rootDir>/.fbcc/config.json`.
  *
- * Reads fail open to `{}` so an unreadable or malformed repository file never
- * breaks prompt assembly, tools, or session creation. Locating a workspace
- * rejects a `.fbcc/` folder without the file, since its records would look gone. Writes
- * validate strictly and serialize keys in canonical order. Clearing every
- * override leaves `{}`, because the file also marks the workspace as opted in.
+ * The file says where records are stored, so a missing or invalid one is an error:
+ * falling back to defaults would make existing records look gone. Reads and writes
+ * share one strict validation, and writes serialize keys in canonical order. Clearing
+ * every override leaves `{}`, because the file also marks the workspace as opted in.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -19,7 +18,6 @@ import {
   applyWorkspaceContextPatch,
   composeArchiveRef,
   isArchiveInsideContextDir,
-  parseWorkspaceContextConfig,
   parseWorkspaceContextPatch,
   type WorkspaceContextConfig,
   type WorkspaceContextPatch,
@@ -97,33 +95,25 @@ export function contextPathFrom(baseDir: string, workspaceRoot: string, contextD
   return resolve(baseDir) === workspaceRoot ? contextDir : resolve(workspaceRoot, contextDir)
 }
 
-/** Read and cache `<rootDir>/.fbcc/config.json`, degrading to `{}` on error. */
+/** Read and cache `<rootDir>/.fbcc/config.json`. Returns `{}` only when there is no file, and rejects invalid content. */
 export function readWorkspaceContextConfig(rootDir: string): WorkspaceContextConfig {
   const filePath = workspaceContextConfigPath(rootDir)
-  let stats: ReturnType<typeof statSync>
   try {
-    stats = statSync(filePath)
-  } catch {
+    const stats = statSync(filePath, { throwIfNoEntry: false })
+    if (!stats?.isFile()) {
+      configCache.delete(filePath)
+      return {}
+    }
+    const cached = configCache.get(filePath)
+    if (cached !== undefined && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) return cached.config
+    const config = normalizeStrictConfig(JSON.parse(readFileSync(filePath, 'utf8')))
+    configCache.set(filePath, { mtimeMs: stats.mtimeMs, size: stats.size, config })
+    return config
+  } catch (error) {
     configCache.delete(filePath)
-    return {}
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new ContextContinuationError('invalid-input', `Cannot use ${filePath}: ${reason}`, { cause: error })
   }
-  if (!stats.isFile()) {
-    configCache.delete(filePath)
-    return {}
-  }
-  const cached = configCache.get(filePath)
-  if (cached !== undefined && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
-    return cached.config
-  }
-  let config: WorkspaceContextConfig = {}
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'))
-    config = parseWorkspaceContextConfig(parsed)
-  } catch {
-    config = {}
-  }
-  configCache.set(filePath, { mtimeMs: stats.mtimeMs, size: stats.size, config })
-  return config
 }
 
 function normalizeStrictConfig(raw: unknown): WorkspaceContextConfig {
@@ -184,22 +174,6 @@ export interface InitWorkspaceResult {
   readonly dryRun: boolean
 }
 
-/** Read the config for `init`, which must not overwrite content that ordinary reads would ignore. */
-function readConfigForInit(rootDir: string): WorkspaceContextConfig | undefined {
-  const filePath = workspaceContextConfigPath(rootDir)
-  if (!existsSync(filePath)) return undefined
-  try {
-    return normalizeStrictConfig(JSON.parse(readFileSync(filePath, 'utf8')))
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    throw new ContextContinuationError(
-      'invalid-input',
-      `Cannot initialize over invalid ${WORKSPACE_CONFIG_RELATIVE_PATH}: ${reason}`,
-      { cause: error },
-    )
-  }
-}
-
 /**
  * Create or update `<rootDir>/.fbcc/config.json`, changing only the keys in `patch`.
  * Refuses a directory change that would hide records still stored in the previous location.
@@ -210,7 +184,7 @@ export async function initWorkspaceContext(params: {
   readonly dryRun?: boolean
 }): Promise<InitWorkspaceResult> {
   const { rootDir, patch = {}, dryRun = false } = params
-  const existing = readConfigForInit(rootDir)
+  const existing = existsSync(workspaceContextConfigPath(rootDir)) ? readWorkspaceContextConfig(rootDir) : undefined
   const current = existing ?? {}
   const next = normalizeStrictConfig(applyWorkspaceContextPatch(current, patch))
   const before = resolveContextPaths({ rootDir, ...current })

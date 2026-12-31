@@ -319,7 +319,8 @@ export function isEmptyWorkspaceContextConfig(cfg: WorkspaceContextConfig): bool
 }
 
 /**
- * Tolerantly parse untrusted `.fbcc/config.json` content.
+ * Tolerantly decode a workspace config that the Host already validated, for browser clients.
+ * Reading `.fbcc/config.json` itself uses the strict {@link parseWorkspaceContextPatch}.
  * Invalid fields, `prompt`, absolute directory values, overlapping paths, and unknown keys are ignored.
  */
 export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfig {
@@ -361,7 +362,7 @@ export function parseWorkspaceContextPatch(
   raw: unknown,
 ): { readonly ok: true; readonly value: WorkspaceContextPatch } | { readonly ok: false; readonly message: string } {
   if (!isPlainObject(raw)) {
-    return { ok: false, message: 'Workspace config patch must be a JSON object.' }
+    return { ok: false, message: 'Workspace config must be a JSON object.' }
   }
   for (const key of Object.keys(raw)) {
     if (!WORKSPACE_CONFIG_KEYS.has(key)) {

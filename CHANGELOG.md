@@ -16,6 +16,8 @@
   It replaces the MCP argument `rootDir` and the service override of the same name.
 - Report a `.fbcc/` folder without `config.json` as an error that names the restore command,
   instead of showing an empty list.
+- Report a `config.json` with broken JSON, an invalid value or an unknown key as an error.
+  Previously the affected settings were ignored without notice.
 - Report the absolute `workspace` in every `context_records` result and on its own line in the text.
 
 ## 0.1.2 — 2026-12-30
