@@ -374,7 +374,7 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
     action: { type: 'string', enum: CONTEXT_RECORDS_ACTIONS },
     workspace: {
       type: 'string',
-      description: 'Any path in the project concerned, if not the current folder. Uses the nearest .fbcc/ at or above it.',
+      description: 'Path in the target project (pass an absolute path over MCP, whose server cwd may not be the workspace). Uses the nearest .fbcc/ at or above it.',
     },
     scope: {
       type: 'string',

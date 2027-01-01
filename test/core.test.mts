@@ -80,7 +80,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
   )
   const active = resolvePromptText({})
   assert.ok(active.includes('tasks/') && active.includes('context_records') && !active.includes('fbcc') && active.includes('`list` or `search`') && active.includes('read-only background') && active.includes('single trailing list') && !active.includes('{{dir}}'))
-  assert.ok(active.includes('When work targets another repository or subproject, pass a path in it as `workspace` to `context_records`.'))
+  assert.ok(active.includes('Pass a path in the target project as `workspace` when targeting another repository/subproject or over unlocked MCP (server cwd may differ from the session workspace).'))
 
   const placeholder = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'builtin' } })
   const lifecycle = resolvePromptText({ contextDir: 'notes', placeholderByDefault: true, prompt: { mode: 'custom', template: '{{lifecycle}}' } })
@@ -109,7 +109,8 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
 
   assert.equal(MCP_SERVER_INSTRUCTIONS.includes('\n'), false)
   for (const snippet of [
-    'here, in an opted-in parent, or via workspace for a child project with .fbcc/',
+    'here, in an opted-in parent, or in a child project with .fbcc/',
+    'pass a project path as workspace when accepted',
     'context_records before starting work',
     '.fbcc/',
     'only on request',
@@ -123,7 +124,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'placeholder: false',
     'establish',
     'archive',
-    'another repository or subproject',
+    'another repository/subproject or over unlocked MCP',
     'session history',
     'single trailing list',
   ]) {

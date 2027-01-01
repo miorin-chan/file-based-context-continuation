@@ -56,7 +56,7 @@ export const PLACEHOLDER_LIFECYCLE_RULE = lifecycleRule(
 
 const SHARED_CONTINUATION_RULES = [
   '- Keep README.md current with goals, decisions, verified progress and next steps. FBCC handles metadata.',
-  '- When work targets another repository or subproject, pass a path in it as `workspace` to `context_records`.',
+  '- Pass a path in the target project as `workspace` when targeting another repository/subproject or over unlocked MCP (server cwd may differ from the session workspace).',
   '- Use available session history only on request or for missing evidence that affects the next step. Verify attribution against the original message.',
   '- End the final reply with a single trailing list of Markdown links to this task’s active record directory (trailing `/`) or its files, if any.',
 ] as const
@@ -70,7 +70,7 @@ function composeBuiltinPrompt(lifecycleRule: string): string {
  * only this text at first, so it states when `context_records` must be used.
  */
 export const MCP_SERVER_INSTRUCTIONS =
-  'In a workspace with a .fbcc/ folder (here, in an opted-in parent, or via workspace for a child project with .fbcc/), call context_records before starting work: reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
+  'In a workspace with a .fbcc/ folder (here, in an opted-in parent, or in a child project with .fbcc/), call context_records before starting work (pass a project path as workspace when accepted): reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. In other workspaces, use it only on request. Root session only, no subagents.'
 
 /**
  * Self-contained operational specification exposed as `context_records` tool
