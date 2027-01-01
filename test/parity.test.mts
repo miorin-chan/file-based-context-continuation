@@ -10,7 +10,10 @@ test('service and MCP emit identical structured envelopes for the shared workflo
   const base = mkdtempSync(join(tmpdir(), 'fbcc-parity-'))
   try {
     const roots = { service: join(base, 'ws-svc'), mcp: join(base, 'ws-mcp') }
-    for (const root of Object.values(roots)) mkdirSync(root, { recursive: true })
+    for (const root of Object.values(roots)) {
+      mkdirSync(join(root, '.fbcc'), { recursive: true })
+      writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
+    }
     const relativeTo = (root: string, value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(root, '<ROOT>')) as unknown
     const markdown = '[bare](records/2026-12-24-flow) [plan](records/2026-12-24-flow/plan.md)'
 

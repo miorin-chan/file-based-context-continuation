@@ -22,14 +22,14 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
   8-locale default openings,
   Markdown link extraction (`extractContextTargets` with `scope: 'trailing' | 'all'`), `composeHandoffPayload`,
 pure record lifecycle rules, and pure search query parsing/scoring/preview helpers (`./core/search.ts`).
-- `./node`: `createContextContinuationService`, one service that runs a whole call: it locates the workspace,
-  merges settings, asks for write permission (`authorizeWrite`) and acts.
+- `./node`: `createContextContinuationService`, one service that runs a whole call:
+  it locates the workspace, merges settings, asks for write permission (`authorizeWrite`) and acts.
   Its methods are `getPrompt` (returning `enabled`), `executeRecords`, `extractLinks`, `prepareHandoff`,
   `previewRecord`, `describeWorkspace`, `enableWorkspace`, `disableWorkspace` and `configureWorkspace`.
-  Around it are `initWorkspaceContext`, `uninitWorkspaceContext`, the shared parsers (`parseContextRecordsArgs`, `parseHandoffArgs`),
-  the parameter and result schemas (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`, `CONTEXT_RECORDS_RESULT_SCHEMAS`),
-  the text output `formatContextResult` (prepending `activeWarning` when active records exceed the threshold
-  on `surface: 'tool'`), the concise `CONTEXT_RECORDS_TOOL_DESCRIPTION`
+  Around it are `initWorkspaceContext`, `uninitWorkspaceContext`, the shared parsers (`parseContextRecordsArgs`,
+  `parseHandoffArgs`), the parameter and result schemas (`CONTEXT_RECORDS_PARAMETERS_SCHEMA`,
+  `CONTEXT_RECORDS_RESULT_SCHEMAS`), the text output `formatContextResult` (prepending `activeWarning`
+  when active records exceed the threshold on `surface: 'tool'`), the concise `CONTEXT_RECORDS_TOOL_DESCRIPTION`
   (for hosts like DSH that already inject a workspace system-prompt section),
   and two helpers for permission checks, `writeActionOf` and `isPathWithinRoots`.
   Lookup, settings and path functions are [private on purpose](DESIGN.md#一个服务三个入口).
@@ -50,9 +50,10 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
   `initialize` returns `instructions: MCP_SERVER_INSTRUCTIONS`,
   and `context_records` exposes the self-contained `MCP_CONTEXT_RECORDS_DESCRIPTION` for lazy-loading hosts.
-  Each call locates the governing `.fbcc/` at or above the server's directory (or the optional `workspace`
-  path), stopping at `.git`/`.jj` boundaries unless the parent sets `childRepos` and capping lookup below `$HOME`,
-  and its result names the workspace used.
+  Each call checks `<dir>/.fbcc/config.json` directly on the server's directory
+  (or the optional `workspace` argument holding the session start directory),
+  with no upward lookup and no repository concept, and its result names the workspace used.
+  Unequipped directories return `not-found` without creating folders.
   `lockRoot: true` uses exactly `rootDir` and rejects `workspace`.
 
 This package ships no `bin` or `./cli` export; install `fbcc` from the enclosing workspace
@@ -103,8 +104,7 @@ Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `a
 or `restore`), `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
-Workspace config: `<rootDir>/.fbcc/config.json` accepts `childRepos` (`true` or relative path array),
-relative `contextDir`,
+Workspace config: `<rootDir>/.fbcc/config.json` accepts relative `contextDir`,
 `archiveRootDir` (must not overlap `contextDir`), `placeholderByDefault`,
 `requireTemplate`, and `opening` (never `prompt` or absolute paths),
 with precedence **explicit call/CLI flags > workspace file > global config > defaults**.

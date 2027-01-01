@@ -28,6 +28,8 @@ function decodeContentLengthFrames(raw: string): Record<string, unknown>[] {
 test('MCP server supports Content-Length framing, prompt overrides, and omits resources', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-'))
   try {
+    mkdirSync(join(root, '.fbcc'), { recursive: true })
+    writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
     const input = new PassThrough()
     const output = new PassThrough()
     let received = ''
@@ -77,6 +79,8 @@ test('MCP server supports Content-Length framing, prompt overrides, and omits re
 test('attachMcpStreams exposes unified tools and structured errors over newline stdio', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-stdio-'))
   try {
+    mkdirSync(join(root, '.fbcc'), { recursive: true })
+    writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
     const input = new PassThrough()
     const output = new PassThrough()
     let stdout = ''
@@ -179,6 +183,8 @@ test('attachMcpStreams honors .fbcc/config.json unless overridden by defaultOver
 test('MCP server frames malformed Content-Length headers with Content-Length and preserves response ordering', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-cl-err-'))
   try {
+    mkdirSync(join(root, '.fbcc'), { recursive: true })
+    writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
     const runRaw = async (payload: string): Promise<Record<string, unknown>[]> => {
       const input = new PassThrough()
       const output = new PassThrough()
@@ -215,7 +221,7 @@ test('MCP server frames malformed Content-Length headers with Content-Length and
   }
 })
 
-test('MCP server applies each call to the workspace owning the given path, names it, and hides the argument when locked', async () => {
+test('MCP server checks .fbcc/config.json directly in the given session directory and hides workspace when locked', async () => {
   const base = mkdtempSync(join(tmpdir(), 'fbcc-mcp-workspace-'))
   try {
     const wsA = join(base, 'ws-a')
@@ -246,8 +252,8 @@ test('MCP server applies each call to the workspace owning the given path, names
     }
 
     const unlocked = await run({ rootDir: wsA }, [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', workspace: join(wsB, 'src', 'main.ts'), slug: 'remote', date: '2026-12-30', body: '# Remote\n' } } },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: '../ws-b/src' } } },
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', workspace: wsB, slug: 'remote', date: '2026-12-30', body: '# Remote\n' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: '../ws-b' } } },
       { jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { workspace: wsB } } },
       { jsonrpc: '2.0', id: 4, method: 'prompts/get', params: { name: 'continue-from-context', arguments: { workspace: wsB, paths: 'records/2026-12-30-remote' } } },
       { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: '  ' } } },
@@ -259,26 +265,33 @@ test('MCP server applies each call to the workspace owning the given path, names
       { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'bad', requireTemplate: false } } },
       { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'create', slug: 'bad', workspace: plainFile } } },
       { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', scope: 'all' } } },
+      { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: join(wsB, 'src') } } },
+      { jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'context_records', arguments: { action: 'list', workspace: join(wsB, 'src', 'main.ts') } } },
+      { jsonrpc: '2.0', id: 16, method: 'prompts/get', params: { name: 'context-continuation-instructions' } },
+      { jsonrpc: '2.0', id: 17, method: 'prompts/get', params: { name: 'context-continuation-instructions', arguments: { workspace: join(wsB, 'src') } } },
     ])
     assert.equal(existsSync(join(wsA, 'tasks')), false)
     assert.equal(existsSync(join(wsA, 'records')), false)
     assert.equal((unlocked[0]!.result!.structuredContent as { hasPlaceholder: boolean; readmePath: string }).hasPlaceholder, true)
     assert.equal((unlocked[0]!.result!.structuredContent as { readmePath: string }).readmePath, 'records/2026-12-30-remote/README.md')
-    for (const [i, workspace] of [[0, wsB], [1, wsB], [12, wsA]] as const) {
+    for (const [i, workspace] of [[0, wsB], [1, wsB]] as const) {
       assert.equal((unlocked[i]!.result!.structuredContent as { workspace: string }).workspace, workspace)
       assert.ok((unlocked[i]!.result!.content as { text: string }[])[0]!.text.includes(`Workspace: ${workspace}\n`))
     }
     assert.equal((unlocked[1]!.result!.structuredContent as { records: { name: string }[] }).records[0]!.name, '2026-12-30-remote')
-    assert.ok((unlocked[2]!.result!.messages as { content: { text: string } }[])[0]!.content.text.includes(`${wsB}/records/`))
+    assert.ok((unlocked[2]!.result!.messages as { content: { text: string } }[])[0]!.content.text.includes('records/'))
     const handoffMsg = (unlocked[3]!.result!.messages as { content: { text: string } }[])[0]!.content.text
-    assert.ok(handoffMsg.includes(`@${wsB}/records/2026-12-30-remote/`) && handoffMsg.endsWith(`Resume ${wsB}/records/`))
+    assert.ok(handoffMsg.includes(`@${wsB}/records/2026-12-30-remote/`) && handoffMsg.endsWith('Resume records/'))
     for (const [i, code] of [
       [4, 'invalid-input'], [5, 'invalid-input'], [6, 'not-found'], [7, 'invalid-input'],
       [8, 'invalid-input'], [9, 'invalid-input'], [10, 'invalid-input'], [11, 'not-found'],
+      [12, 'not-found'], [13, 'not-found'], [14, 'not-found'],
     ] as const) {
       assert.equal(unlocked[i]!.result!.isError, true, `id ${unlocked[i]!.id}`)
       assert.equal((unlocked[i]!.result!.structuredContent as { code: string }).code, code, `id ${unlocked[i]!.id}`)
     }
+    assert.equal(unlocked[15]!.error?.code, -32603)
+    assert.equal(unlocked[16]!.error?.code, -32603)
 
     const locked = await run({ rootDir: wsA, lockRoot: true }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },

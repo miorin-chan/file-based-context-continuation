@@ -22,8 +22,8 @@
   定位工作区、合并设置、征求写入许可（`authorizeWrite`）并执行。
   方法有 `getPrompt`（返回 `enabled`）、`executeRecords`、`extractLinks`、`prepareHandoff`、`previewRecord`、
   `describeWorkspace`、`enableWorkspace`、`disableWorkspace` 与 `configureWorkspace`。
-  此外导出 `initWorkspaceContext`、`uninitWorkspaceContext`、共享解析器（`parseContextRecordsArgs`、`parseHandoffArgs`）、
-  入参与结果 Schema（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`CONTEXT_RECORDS_RESULT_SCHEMAS`）、
+  此外导出 `initWorkspaceContext`、`uninitWorkspaceContext`、共享解析器（`parseContextRecordsArgs`、
+  `parseHandoffArgs`）、入参与结果 Schema（`CONTEXT_RECORDS_PARAMETERS_SCHEMA`、`CONTEXT_RECORDS_RESULT_SCHEMAS`）、
   文本输出 `formatContextResult`（在 `surface: 'tool'` 超阈值时前置 `activeWarning`）、
   精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用），
   以及检查写入许可用的 `writeActionOf` 与 `isPathWithinRoots`。
@@ -42,8 +42,8 @@
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
   `initialize` 返回 `instructions: MCP_SERVER_INSTRUCTIONS`，
   `context_records` 暴露自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION` 供懒加载宿主按需展开。
-  每次调用沿服务端目录或可选参数 `workspace` 所指路径向上查找管辖的 `.fbcc/`
-  （在 `.git`/`.jj` 边界处停止，除非上级设置 `childRepos`；在 `$HOME` 之下封顶），并在结果中报告所用工作区；
+  每次调用只检查服务端目录或可选参数 `workspace`（会话启动目录）自身是否存在 `.fbcc/config.json`，不向上查找，
+  也不引入仓库或继承概念，并在结果中报告所用工作区；未启用目录直接报 `not-found`。
   `lockRoot: true` 时只用 `rootDir`，隐藏并拒绝 `workspace`。
 
 本包不包含 `bin` 或 `./cli` 导出；命令行入口 `fbcc` 由工作区 `mio/fbcc/cli.mts` 提供。
@@ -87,8 +87,7 @@ fbcc mcp --dir tasks --locale zh
 需配合 `--archived` 或 `--all` 显式开启）、`--limit <n>`（`1..100`，默认 `20`）、`--offset <n>`、`--no-limit`。
 归档与恢复参数：`--drop-scratch`、`--establish`（在 `archive` 或 `restore` 时一步立项）、`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
-工作区配置文件：`<rootDir>/.fbcc/config.json` 支持 `childRepos`（`true` 或相对路径数组）、
-相对 `contextDir`、`archiveRootDir`（不得与 `contextDir` 重叠）、
+工作区配置文件：`<rootDir>/.fbcc/config.json` 支持相对 `contextDir`、`archiveRootDir`（不得与 `contextDir` 重叠）、
 `placeholderByDefault`、`requireTemplate` 与 `opening`（禁止 `prompt` 与绝对路径），
 优先级为 **显式参数 / CLI 标志 > 工作区文件 > 全局配置 > 默认值**。
 全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 仅包含 `placeholderByDefault`、`prompt` 与 `opening`。

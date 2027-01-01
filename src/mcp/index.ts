@@ -22,6 +22,7 @@ import {
 } from '../core/errors.js'
 import {
   CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+  MCP_WORKSPACE_PARAMETER_SCHEMA,
   createContextContinuationService,
   formatContextResult,
   parseContextRecordsArgs,
@@ -110,10 +111,15 @@ function toolSuccess(payload: ContextExecutionResult) {
 }
 
 function buildToolDefinitions(lockRoot: boolean) {
-  const { workspace: _workspace, ...lockedProperties } = CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties
   const inputSchema = lockRoot
-    ? { ...CONTEXT_RECORDS_PARAMETERS_SCHEMA, properties: lockedProperties }
-    : CONTEXT_RECORDS_PARAMETERS_SCHEMA
+    ? CONTEXT_RECORDS_PARAMETERS_SCHEMA
+    : {
+      ...CONTEXT_RECORDS_PARAMETERS_SCHEMA,
+      properties: {
+        ...CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties,
+        workspace: MCP_WORKSPACE_PARAMETER_SCHEMA,
+      },
+    }
   return [
     {
       name: 'context_records',
@@ -126,7 +132,7 @@ function buildToolDefinitions(lockRoot: boolean) {
 function buildPromptDefinitions(lockRoot: boolean) {
   const workspaceArg = lockRoot
     ? []
-    : [{ name: 'workspace', description: CONTEXT_RECORDS_PARAMETERS_SCHEMA.properties.workspace.description, required: false }]
+    : [{ name: 'workspace', description: MCP_WORKSPACE_PARAMETER_SCHEMA.description, required: false }]
   return [
     {
       name: 'context-continuation-instructions',
@@ -194,6 +200,13 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         ...overrides,
         ...(prompt !== undefined ? { prompt } : {}),
       })
+      if (!result.enabled) {
+        const targetDir = resolve(options.rootDir ?? process.cwd(), workspace ?? '.')
+        throw new ContextContinuationError(
+          'not-found',
+          `Context continuation is not enabled in ${targetDir} (.fbcc/config.json not found). Run "fbcc init" first.`,
+        )
+      }
       return {
         description: 'File-based context continuation guidance',
         messages: [{ role: 'user', content: { type: 'text', text: result.prompt } }],

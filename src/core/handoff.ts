@@ -18,13 +18,12 @@ export interface HandoffPayload {
 export function composeHandoffPayload(params: {
   readonly targets: readonly MatchedContextTarget[]
   readonly contextDir?: string
-  readonly openingDir?: string
   readonly opening?: TemplateConfig
   readonly locale?: string
 }): HandoffPayload {
   const contextDir = normalizeContextDir(params.contextDir)
   const openingText = resolveOpeningText({
-    contextDir: params.openingDir ?? contextDir,
+    contextDir,
     opening: params.opening,
     locale: params.locale,
   })

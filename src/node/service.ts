@@ -13,6 +13,7 @@ import {
   DEFAULT_ACTIVE_WARNING_THRESHOLD,
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_CONTEXT_DIR,
+  WORKSPACE_CONFIG_RELATIVE_PATH,
   WORKSPACE_HOME_DIR,
   exceedsActiveThreshold,
   isPlainObject,
@@ -65,7 +66,6 @@ import {
 } from './records.js'
 import { previewRecord, type RecordFilePreview } from './preview.js'
 import {
-  contextPathFrom,
   initWorkspaceContext,
   isWorkspaceRoot,
   locateWorkspace,
@@ -231,12 +231,10 @@ export interface ContextServiceConfig {
    * Without one, `getPrompt` uses the global settings and every other operation fails.
    */
   readonly rootDir?: string
-  /** Use exactly `rootDir`: no lookup in parent directories and no per-call `workspace`. */
+  /** Use exactly `rootDir` and reject per-call `workspace`. */
   readonly lockRoot?: boolean
   /** Reject record folders and settings that lead out of the workspace, for callers that act without asking. */
   readonly confineToWorkspace?: boolean
-  /** Override the user home directory used to cap upward workspace lookup (defaults to `os.homedir()`). */
-  readonly homedir?: string
   readonly contextDir?: string
   readonly archiveRootDir?: string
   readonly placeholderByDefault?: boolean
@@ -321,16 +319,10 @@ export function writeActionOf(args: ParsedContextRecordsArgs): RecordWriteAction
 
 /** The located workspace and its settings, for hosts that show or edit them. */
 export interface WorkspaceDescription {
-  /** Real path of the located workspace, so that views opened through different folders recognise the same workspace. */
+  /** Real path of the workspace directory, so that views opened through different aliases recognise the same workspace. */
   readonly rootDir: string
-  /** Real path of the directory this service was opened in. */
-  readonly localRootDir: string
-  /** Whether context continuation is enabled for this directory (locally or via an opted-in parent). */
+  /** Whether context continuation is enabled directly in this directory. */
   readonly enabled: boolean
-  /** Whether the governing workspace lies above `localRootDir`. */
-  readonly inherited: boolean
-  /** Record folder as links in this session spell it; absolute when the workspace lies above the session. */
-  readonly contextPath: string
   readonly workspaceConfig: WorkspaceContextConfig
   readonly effective: Omit<EffectiveContextConfig, 'workspaceConfig' | 'archiveRootDir'> & { readonly archiveRootDir: string }
 }
@@ -365,6 +357,12 @@ export interface ContextContinuationService {
 /** Shared model-facing tool description for `context_records`. */
 export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated work records. List and search omit discarded drafts; restore accepts them.'
 
+/** Package-internal schema for the unlocked MCP `workspace` parameter (not re-exported from `./node`). */
+export const MCP_WORKSPACE_PARAMETER_SCHEMA = {
+  type: 'string',
+  description: 'Absolute path of the session start directory (MCP server cwd may differ). The directory itself must contain .fbcc/config.json.',
+} as const
+
 /** Shared JSON Schema for `context_records` parameters. */
 export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
   type: 'object',
@@ -372,10 +370,6 @@ export const CONTEXT_RECORDS_PARAMETERS_SCHEMA = {
   required: ['action'],
   properties: {
     action: { type: 'string', enum: CONTEXT_RECORDS_ACTIONS },
-    workspace: {
-      type: 'string',
-      description: 'Path in the target project (pass an absolute path over MCP, whose server cwd may not be the workspace). Uses the nearest .fbcc/ at or above it.',
-    },
     scope: {
       type: 'string',
       enum: LIST_RECORDS_SCOPES,
@@ -909,13 +903,17 @@ export function createContextContinuationService(
     if (cfg.confineToWorkspace !== true || directories.every(directory => isPathWithinRoots(directory, [rootDir]))) return
     throw new ContextContinuationError('outside-context', 'Record paths must stay inside the workspace.')
   }
+  const notEnabledError = (rootDir: string): ContextContinuationError => new ContextContinuationError(
+    'not-found',
+    `Context continuation is not enabled in ${rootDir} (${WORKSPACE_CONFIG_RELATIVE_PATH} not found). Run "fbcc init" in ${rootDir} first.`,
+  )
   const locate = (base: string, cfg: ContextServiceConfig, workspace: string | undefined): LocatedWorkspace => {
-    if (!cfg.lockRoot) return locateWorkspace(base, { workspace, homedir: cfg.homedir })
+    if (!cfg.lockRoot) return locateWorkspace(base, { workspace })
     if (workspace !== undefined) {
       throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not allowed when the workspace root is locked.')
     }
-    // Skips the lookup, but a missing config must still be reported.
-    return { rootDir: base, enabled: isWorkspaceRoot(base), inherited: false }
+    // Missing config.json inside an existing .fbcc/ folder must still be reported.
+    return { rootDir: base, enabled: isWorkspaceRoot(base) }
   }
   const locatedFor = (cfg: ContextServiceConfig, workspace?: string): LocatedWorkspace => {
     if (cfg.rootDir === undefined) throw new ContextContinuationError('invalid-input', 'No directory to locate the workspace from.')
@@ -925,34 +923,36 @@ export function createContextContinuationService(
     confine(cfg, located.rootDir, [dirname(configPath), configPath])
     return located
   }
-  const rootFor = (cfg: ContextServiceConfig, workspace?: string): string => locatedFor(cfg, workspace).rootDir
   const localDirFor = (cfg: ContextServiceConfig): string => {
     if (cfg.rootDir === undefined) throw new ContextContinuationError('invalid-input', 'No directory to locate the workspace from.')
     const localDir = resolve(cfg.rootDir)
     confine(cfg, localDir, [join(localDir, WORKSPACE_HOME_DIR), workspaceContextConfigPath(localDir)])
     return localDir
   }
-  const pathsFor = (cfg: ContextServiceConfig, overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig }) => {
-    const rootDir = rootFor(cfg, overrides?.workspace)
-    const effective = resolveEffectiveContextConfig({ rootDir, global: cfg, overrides })
+  const pathsFor = (
+    cfg: ContextServiceConfig,
+    overrides?: RecordsOverrides & { readonly workspace?: string; readonly opening?: TemplateConfig },
+    options?: { readonly requireEnabled?: boolean },
+  ) => {
+    const located = locatedFor(cfg, overrides?.workspace)
+    if (options?.requireEnabled !== false && !located.enabled) {
+      throw notEnabledError(located.rootDir)
+    }
+    const effective = resolveEffectiveContextConfig({ rootDir: located.rootDir, global: cfg, overrides })
     const paths = resolveContextPaths({
-      rootDir,
+      rootDir: located.rootDir,
       contextDir: effective.contextDir,
       archiveRootDir: effective.archiveRootDir,
     })
-    confine(cfg, rootDir, [paths.contextDirAbs, paths.archiveBaseAbs])
-    return { effective, paths }
+    confine(cfg, located.rootDir, [paths.contextDirAbs, paths.archiveBaseAbs])
+    return { located, effective, paths }
   }
   const describe = (cfg: ContextServiceConfig): WorkspaceDescription => {
     const located = locatedFor(cfg)
-    const localDir = resolve(cfg.rootDir!)
     const { workspaceConfig, archiveRootDir = DEFAULT_ARCHIVE_DIR, ...effective } = resolveEffectiveContextConfig({ rootDir: located.rootDir, global: cfg })
     return {
       rootDir: realpathSync(located.rootDir),
-      localRootDir: realpathSync(localDir),
       enabled: located.enabled,
-      inherited: located.inherited,
-      contextPath: contextPathFrom(localDir, located.rootDir, effective.contextDir),
       workspaceConfig,
       effective: { ...effective, archiveRootDir },
     }
@@ -972,32 +972,14 @@ export function createContextContinuationService(
     async disableWorkspace() {
       const cfg = readConfig()
       const localDir = localDirFor(cfg)
-      const localEnabled = isWorkspaceRoot(localDir)
-      if (!localEnabled) {
-        const located = locate(localDir, cfg, undefined)
-        if (located.enabled && located.inherited) {
-          throw new ContextContinuationError(
-            'invalid-input',
-            `Context continuation is inherited from ${located.rootDir}; disable it there or enable separate records here.`,
-          )
-        }
-      }
-      await uninitWorkspaceContext({ rootDir: localDir, homedir: cfg.homedir })
+      await uninitWorkspaceContext({ rootDir: localDir })
       return describe(readConfig())
     },
 
     async configureWorkspace(patch) {
       const cfg = readConfig()
       const localDir = localDirFor(cfg)
-      const localEnabled = isWorkspaceRoot(localDir)
-      if (!localEnabled) {
-        const located = locate(localDir, cfg, undefined)
-        if (located.enabled && located.inherited) {
-          throw new ContextContinuationError(
-            'invalid-input',
-            `Context continuation is inherited from ${located.rootDir}. Edit settings there or enable separate records in ${localDir} first.`,
-          )
-        }
+      if (!isWorkspaceRoot(localDir)) {
         throw new ContextContinuationError(
           'not-found',
           `Context continuation is not enabled in ${localDir}. Enable it first.`,
@@ -1020,10 +1002,7 @@ export function createContextContinuationService(
       if (!checked.ok) {
         throw new ContextContinuationError('invalid-input', `Invalid context directory "${effective.contextDir}": ${checked.reason}`)
       }
-      // The model follows this text from the session directory, which may lie below the workspace.
-      const contextDir = cfg.rootDir === undefined || rootDir === undefined
-        ? checked.normalized
-        : contextPathFrom(cfg.rootDir, rootDir, checked.normalized)
+      const contextDir = checked.normalized
       return {
         ok: true,
         action: 'prompt',
@@ -1041,6 +1020,25 @@ export function createContextContinuationService(
     async executeRecords(args, overrides, options) {
       options?.signal?.throwIfAborted()
       const cfg = readConfig()
+      if (cfg.surface === 'ui' && args.action === 'list') {
+        const located = locatedFor(cfg, args.workspace)
+        if (!located.enabled) {
+          const { paths } = pathsFor(cfg, { ...overrides, workspace: args.workspace }, { requireEnabled: false })
+          return {
+            ok: true,
+            action: 'list',
+            workspace: paths.rootDir,
+            contextDir: paths.contextDir,
+            archiveDir: paths.archiveBaseRef,
+            scope: args.scope ?? 'active',
+            includeDeadbeef: args.includeDeadbeef === true,
+            counts: { active: 0, archivedFormal: 0, archivedDeadbeef: 0 },
+            total: 0,
+            offset: args.offset ?? 0,
+            records: [],
+          }
+        }
+      }
       const { paths, effective } = pathsFor(cfg, { ...overrides, workspace: args.workspace })
       const where = { ok: true as const, workspace: paths.rootDir, contextDir: paths.contextDir }
       const threshold = overrides?.activeWarningThreshold
@@ -1108,7 +1106,7 @@ export function createContextContinuationService(
     },
 
     extractLinks(args, overrides) {
-      const { paths } = pathsFor(readConfig(), overrides)
+      const { paths } = pathsFor(readConfig(), overrides, { requireEnabled: false })
       const scope = args.scope ?? 'trailing'
       return {
         ok: true,
@@ -1125,15 +1123,11 @@ export function createContextContinuationService(
         ...overrides,
         ...(args.opening !== undefined ? { opening: args.opening } : {}),
       })
-      const openingDir = cfg.rootDir === undefined
-        ? paths.contextDir
-        : contextPathFrom(cfg.rootDir, paths.rootDir, paths.contextDir)
       return {
         ok: true,
         action: 'handoff',
         ...resolveHandoff(paths, args.source, {
           opening: effective.opening,
-          openingDir,
           locale: args.locale ?? cfg.locale,
         }),
       }
