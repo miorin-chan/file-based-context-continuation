@@ -12,6 +12,7 @@ import type { Readable, Writable } from 'node:stream'
 import {
   MCP_CONTEXT_RECORDS_DESCRIPTION,
   MCP_SERVER_INSTRUCTIONS,
+  WORKSPACE_CONFIG_RELATIVE_PATH,
   isPlainObject,
   templateConfigFromOptionalString,
   type TemplateConfig,
@@ -51,7 +52,7 @@ interface JsonRpcResponse {
   readonly error?: { readonly code: number; readonly message: string }
 }
 
-/** Explicit overrides that take precedence over `.fbcc/config.json`. */
+/** Explicit overrides that take precedence over `.kanon/fbcc.json`. */
 export interface McpOverrideOptions {
   readonly contextDir?: string
   readonly archiveRootDir?: string
@@ -204,7 +205,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         const targetDir = resolve(options.rootDir ?? process.cwd(), workspace ?? '.')
         throw new ContextContinuationError(
           'not-found',
-          `Context continuation is not enabled in ${targetDir} (.fbcc/config.json not found). Run "fbcc init" first.`,
+          `Context continuation is not enabled in ${targetDir} (${WORKSPACE_CONFIG_RELATIVE_PATH} not found). Run "fbcc init" first.`,
         )
       }
       return {

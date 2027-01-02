@@ -16,7 +16,7 @@ and the mapping to retire workspace `tools/task-*.mts` scripts.
 - `@miorin/file-based-context-continuation` / `./core`: pure `TemplateConfig` (`builtin` / `disabled` / `custom`),
   typed `ContextContinuationError` / `ContextErrorCode` (`httpStatusForContextErrorCode`),
   validation, prompt template expansion naming `context_records`,
-  `CONTAINED_LAYOUT` / `composeArchiveRef` (keeping records and archives inside `.fbcc/`),
+  `CONTAINED_LAYOUT` / `composeArchiveRef` (keeping records and archives inside `.kanon/`),
   `MCP_SERVER_INSTRUCTIONS` / `MCP_CONTEXT_RECORDS_DESCRIPTION` (two-tier MCP startup rule
   and self-contained tool description), `DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`,
   8-locale default openings,
@@ -50,7 +50,7 @@ pure record lifecycle rules, and pure search query parsing/scoring/preview helpe
   and `runMcpStdioServer` (supports both newline-delimited JSON and `Content-Length` framing).
   `initialize` returns `instructions: MCP_SERVER_INSTRUCTIONS`,
   and `context_records` exposes the self-contained `MCP_CONTEXT_RECORDS_DESCRIPTION` for lazy-loading hosts.
-  Each call checks `<dir>/.fbcc/config.json` directly on the server's directory
+  Each call checks `<dir>/.kanon/fbcc.json` directly on the server's directory
   (or the optional `workspace` argument holding the session start directory),
   with no upward lookup and no repository concept, and its result names the workspace used.
   Unequipped directories return `not-found` without creating folders.
@@ -85,9 +85,9 @@ fbcc restore 2026-12-24-auth-flow --dir tasks
 fbcc mcp --dir tasks --locale en
 ```
 
-`fbcc init` creates `.fbcc/config.json`, which tells every host to keep records in this workspace.
+`fbcc init` creates `.kanon/fbcc.json`, which tells every host to keep records in this workspace.
 Records stay in `tasks/` and `archive/tasks/` by default.
-`--contained` keeps them in `.fbcc/tasks/` and `.fbcc/archive/tasks/` instead,
+`--contained` keeps them in `.kanon/tasks/` and `.kanon/archive/tasks/` instead,
 and `--dir` / `--archive-dir` choose other relative paths.
 Rerunning it changes only the settings you pass.
 It refuses to change folders while the old ones still hold records.
@@ -104,7 +104,7 @@ Archive/restore flags: `--drop-scratch`, `--establish` (one-step promotion on `a
 or `restore`), `--force-placeholder`.
 Env: `FBCC_PLACEHOLDER_BY_DEFAULT=1` enables placeholder-by-default mode (off by default
 so regular users create active records directly).
-Workspace config: `<rootDir>/.fbcc/config.json` accepts relative `contextDir`,
+Workspace config: `<rootDir>/.kanon/fbcc.json` accepts relative `contextDir`,
 `archiveRootDir` (must not overlap `contextDir`), `placeholderByDefault`,
 `requireTemplate`, and `opening` (never `prompt` or absolute paths),
 with precedence **explicit call/CLI flags > workspace file > global config > defaults**.

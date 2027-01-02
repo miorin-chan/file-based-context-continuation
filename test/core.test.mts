@@ -109,10 +109,10 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
 
   assert.equal(MCP_SERVER_INSTRUCTIONS.includes('\n'), false)
   for (const snippet of [
-    'When the session directory itself has a .fbcc/ folder',
+    'When the session directory itself has .kanon/fbcc.json',
     'passing the session directory as workspace when accepted',
     'context_records before starting work',
-    'If the session directory has no .fbcc/ folder, do not use context_records.',
+    'If the session directory has no .kanon/fbcc.json, do not use context_records.',
     'no subagents',
   ]) {
     assert.ok(MCP_SERVER_INSTRUCTIONS.includes(snippet), snippet)
@@ -125,7 +125,7 @@ test('prompt templates, placeholder mode rules, and localized openings', () => {
     'establish',
     'archive',
     'Pass the session directory as `workspace` when accepted',
-    'the directory itself must contain `.fbcc/config.json`',
+    'the directory itself must contain `.kanon/fbcc.json`',
     'session history',
     'single trailing list',
   ]) {
@@ -369,7 +369,7 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     ['docs', 'docs/old'],
     ['archive', DEFAULT_ARCHIVE_DIR],
     ['archive/archive', DEFAULT_ARCHIVE_DIR],
-    ['.fbcc/tasks', '.fbcc'],
+    ['.kanon/tasks', '.kanon'],
   ] as const) {
     assert.equal(isArchiveInsideContextDir(ctxDir, arcDir), true, `${ctxDir} vs ${arcDir}`)
   }

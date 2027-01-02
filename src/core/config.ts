@@ -20,11 +20,14 @@ export function exceedsActiveThreshold(active: number, threshold: number): boole
   return threshold > 0 && active > threshold
 }
 
-/** Workspace-relative directory owned by FBCC. Hosts treat its presence as the workspace opting in. */
-export const WORKSPACE_HOME_DIR = '.fbcc'
+/** Shared workspace-relative directory holding project governance configs (including FBCC). */
+export const WORKSPACE_HOME_DIR = '.kanon'
+
+/** Filename of FBCC's project-committed continuation settings inside {@link WORKSPACE_HOME_DIR}. */
+export const WORKSPACE_CONFIG_FILE = 'fbcc.json'
 
 /** Workspace-relative path for project-committed continuation settings. */
-export const WORKSPACE_CONFIG_RELATIVE_PATH = `${WORKSPACE_HOME_DIR}/config.json`
+export const WORKSPACE_CONFIG_RELATIVE_PATH = `${WORKSPACE_HOME_DIR}/${WORKSPACE_CONFIG_FILE}`
 
 /** Directory settings that keep both records and archives inside {@link WORKSPACE_HOME_DIR}. */
 export const CONTAINED_LAYOUT = {
@@ -34,7 +37,7 @@ export const CONTAINED_LAYOUT = {
 
 /**
  * Join an archive root with a normalized context directory. The home directory is only a container,
- * so `.fbcc/tasks` archives to `<archiveRootDir>/tasks`.
+ * so `.kanon/tasks` archives to `<archiveRootDir>/tasks`.
  */
 export function composeArchiveRef(archiveRootDir: string, contextDir: string): string {
   const home = `${WORKSPACE_HOME_DIR}/`
@@ -69,7 +72,7 @@ function composeBuiltinPrompt(lifecycleRule: string): string {
  * only this text at first, so it states when `context_records` must be used.
  */
 export const MCP_SERVER_INSTRUCTIONS =
-  'When the session directory itself has a .fbcc/ folder, call context_records before starting work (passing the session directory as workspace when accepted): reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. If the session directory has no .fbcc/ folder, do not use context_records. Root session only, no subagents.'
+  'When the session directory itself has .kanon/fbcc.json, call context_records before starting work (passing the session directory as workspace when accepted): reuse the matching active record or create one, keep it current as you go, and archive it when no open items remain. If the session directory has no .kanon/fbcc.json, do not use context_records. Root session only, no subagents.'
 
 /**
  * Self-contained operational specification exposed as `context_records` tool
@@ -77,10 +80,10 @@ export const MCP_SERVER_INSTRUCTIONS =
  * injecting a per-workspace system-prompt section.
  */
 export const MCP_CONTEXT_RECORDS_DESCRIPTION = [
-  'Manage dated work records (in `tasks/` unless `.fbcc/config.json` names another folder). Root session only; subagents must not call. List and search omit discarded drafts; restore accepts them.',
+  'Manage dated work records (in `tasks/` unless `.kanon/fbcc.json` names another folder). Root session only; subagents must not call. List and search omit discarded drafts; restore accepts them.',
   '- Reuse the active record (`@` reference, `list` or `search`). Archives are read-only background.',
   '- For new work, `create` with the full Markdown `body` (`placeholder: false` for confirmed work, `true` for drafts, or omit for workspace default; `establish` promotes a draft). Use `archive` when no open items remain.',
-  '- Pass the session directory as `workspace` when accepted (MCP server cwd may differ from the session directory); the directory itself must contain `.fbcc/config.json`.',
+  '- Pass the session directory as `workspace` when accepted (MCP server cwd may differ from the session directory); the directory itself must contain `.kanon/fbcc.json`.',
   ...SHARED_CONTINUATION_RULES,
 ].join('\n')
 
@@ -196,7 +199,7 @@ export type WorkspaceContextDirValidation =
   | { readonly ok: false; readonly reason: WorkspaceContextDirError }
 
 /**
- * Constrained project-level overrides stored in `<rootDir>/.fbcc/config.json`.
+ * Constrained project-level overrides stored in `<rootDir>/.kanon/fbcc.json`.
  * Custom system-prompt templates (`prompt`) and non-relative directory values are
  * intentionally excluded so repository config files cannot escape the workspace or
  * inject arbitrary system prompt instructions.
@@ -209,7 +212,7 @@ export interface WorkspaceContextConfig {
   readonly opening?: TemplateConfig
 }
 
-/** Strict patch accepted when updating `.fbcc/config.json` (`null` clears a key). */
+/** Strict patch accepted when updating `.kanon/fbcc.json` (`null` clears a key). */
 export interface WorkspaceContextPatch {
   readonly contextDir?: string | null
   readonly archiveRootDir?: string | null
@@ -276,7 +279,7 @@ export function normalizeContextDir(raw: unknown): string {
 }
 
 /**
- * Validate a context directory declared inside `.fbcc/config.json`.
+ * Validate a context directory declared inside `.kanon/fbcc.json`.
  * Rejects POSIX absolute paths, UNC paths, and Windows drive prefixes so a
  * repository config file cannot redirect records outside the workspace.
  */
@@ -321,7 +324,7 @@ export function isEmptyWorkspaceContextConfig(cfg: WorkspaceContextConfig): bool
 
 /**
  * Tolerantly decode a workspace config that the Host already validated, for browser clients.
- * Reading `.fbcc/config.json` itself uses the strict {@link parseWorkspaceContextPatch}.
+ * Reading `.kanon/fbcc.json` itself uses the strict {@link parseWorkspaceContextPatch}.
  * Invalid fields, `prompt`, absolute directory values, overlapping paths, and unknown keys are ignored.
  */
 export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfig {
@@ -355,7 +358,7 @@ export function parseWorkspaceContextConfig(raw: unknown): WorkspaceContextConfi
 }
 
 /**
- * Strictly validate a patch targeting `.fbcc/config.json`.
+ * Strictly validate a patch targeting `.kanon/fbcc.json`.
  * Rejects unknown keys (including `prompt`), non-relative directory values,
  * and malformed `opening` unions.
  */

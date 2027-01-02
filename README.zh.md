@@ -42,7 +42,7 @@
   `runMcpStdioServer`（支持换行 JSON 与 `Content-Length` 帧）。
   `initialize` 返回 `instructions: MCP_SERVER_INSTRUCTIONS`，
   `context_records` 暴露自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION` 供懒加载宿主按需展开。
-  每次调用只检查服务端目录或可选参数 `workspace`（会话启动目录）自身是否存在 `.fbcc/config.json`，不向上查找，
+  每次调用只检查服务端目录或可选参数 `workspace`（会话启动目录）自身是否存在 `.kanon/fbcc.json`，不向上查找，
   也不引入仓库或继承概念，并在结果中报告所用工作区；未启用目录直接报 `not-found`。
   `lockRoot: true` 时只用 `rootDir`，隐藏并拒绝 `workspace`。
 
@@ -73,8 +73,8 @@ fbcc restore 2026-12-24-auth-flow --dir tasks
 fbcc mcp --dir tasks --locale zh
 ```
 
-`fbcc init` 建立 `.fbcc/config.json`，各宿主据此判断该工作区已启用 FBCC。
-记录默认留在 `tasks/` 与 `archive/tasks/`；`--contained` 改放 `.fbcc/tasks/` 与 `.fbcc/archive/tasks/`，
+`fbcc init` 建立 `.kanon/fbcc.json`，各宿主据此判断该工作区已启用 FBCC。
+记录默认留在 `tasks/` 与 `archive/tasks/`；`--contained` 改放 `.kanon/tasks/` 与 `.kanon/archive/tasks/`，
 `--dir` 与 `--archive-dir` 可指定其他相对路径。
 重复运行只改动传入的设置；旧目录仍有记录时拒绝改目录。
 
@@ -87,7 +87,7 @@ fbcc mcp --dir tasks --locale zh
 需配合 `--archived` 或 `--all` 显式开启）、`--limit <n>`（`1..100`，默认 `20`）、`--offset <n>`、`--no-limit`。
 归档与恢复参数：`--drop-scratch`、`--establish`（在 `archive` 或 `restore` 时一步立项）、`--force-placeholder`。
 环境变量：`FBCC_PLACEHOLDER_BY_DEFAULT=1` 开启默认占位模式（通用默认关闭，直接创建正式记录）。
-工作区配置文件：`<rootDir>/.fbcc/config.json` 支持相对 `contextDir`、`archiveRootDir`（不得与 `contextDir` 重叠）、
+工作区配置文件：`<rootDir>/.kanon/fbcc.json` 支持相对 `contextDir`、`archiveRootDir`（不得与 `contextDir` 重叠）、
 `placeholderByDefault`、`requireTemplate` 与 `opening`（禁止 `prompt` 与绝对路径），
 优先级为 **显式参数 / CLI 标志 > 工作区文件 > 全局配置 > 默认值**。
 全局 `ContextContinuationConfig` / `DEFAULT_CONFIG` 仅包含 `placeholderByDefault`、`prompt` 与 `opening`。

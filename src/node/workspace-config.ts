@@ -1,13 +1,15 @@
 /**
- * Reads, initializes, and atomically writes `<rootDir>/.fbcc/config.json`.
+ * Reads, initializes, and atomically writes `<rootDir>/.kanon/fbcc.json`.
  *
- * The file says where records are stored, so a missing or invalid one is an error:
- * falling back to defaults would make existing records look gone. Reads and writes
- * share one strict validation, and writes serialize keys in canonical order. Clearing
- * every override leaves `{}`, because the file also marks the workspace as opted in.
+ * The file says where records are stored, so a missing file beside contained
+ * `.kanon/tasks/` or `.kanon/archive/` directories, or an invalid file, is an
+ * error: falling back to defaults would make existing records look gone. Reads
+ * and writes share one strict validation, and writes serialize keys in
+ * canonical order. Clearing every override leaves `{}`, because the file also
+ * marks the workspace as opted in.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
   CONTAINED_LAYOUT,
@@ -33,22 +35,25 @@ interface CachedWorkspaceConfig {
 
 const configCache = new Map<string, CachedWorkspaceConfig>()
 
-/** Absolute path of `.fbcc/config.json` for `rootDir`. */
+/** Absolute path of `.kanon/fbcc.json` for `rootDir`. */
 export function workspaceContextConfigPath(rootDir: string): string {
   return join(resolve(rootDir), WORKSPACE_CONFIG_RELATIVE_PATH)
 }
 
 /**
- * Whether `dir` is a workspace. A `.fbcc/` folder that lost its `config.json` is an error: only that
- * file says where the records are, so guessing would show an empty list and write to the wrong place.
+ * Whether `dir` is an FBCC workspace. `.kanon/` is shared with sibling tools
+ * (such as `agents/` and `repositories.json`), so only `.kanon/fbcc.json` opts
+ * in, and missing `fbcc.json` is an error only when contained `.kanon/tasks/`
+ * or `.kanon/archive/` directories are already present.
  */
 export function isWorkspaceRoot(dir: string): boolean {
-  if (statSync(workspaceContextConfigPath(dir), { throwIfNoEntry: false })?.isFile()) return true
+  if (lstatSync(workspaceContextConfigPath(dir), { throwIfNoEntry: false }) !== undefined) return true
   if (!statSync(join(dir, WORKSPACE_HOME_DIR), { throwIfNoEntry: false })?.isDirectory()) return false
-  const contained = Object.values(CONTAINED_LAYOUT).some(path => existsSync(join(dir, path)))
+  const contained = Object.values(CONTAINED_LAYOUT).some(path => lstatSync(join(dir, path), { throwIfNoEntry: false }) !== undefined)
+  if (!contained) return false
   throw new ContextContinuationError(
     'not-found',
-    `${join(dir, WORKSPACE_CONFIG_RELATIVE_PATH)} is missing, so the location of the records is unknown. Run "fbcc init${contained ? ' --contained' : ''}" in ${dir} to restore it.`,
+    `${join(dir, WORKSPACE_CONFIG_RELATIVE_PATH)} is missing, so the location of the records is unknown. Run "fbcc init --contained" in ${dir} to restore it.`,
   )
 }
 
@@ -59,7 +64,7 @@ export interface LocatedWorkspace {
 }
 
 /**
- * Inspect whether `options.workspace` (or `baseDir` when omitted) itself has `.fbcc/config.json`.
+ * Inspect whether `options.workspace` (or `baseDir` when omitted) itself has `.kanon/fbcc.json`.
  * Never walks upward into parent directories.
  */
 export function locateWorkspace(
@@ -88,7 +93,7 @@ export function locateWorkspace(
 }
 
 /**
- * Require `.fbcc/config.json` directly in `workspace` (or `baseDir` when omitted).
+ * Require `.kanon/fbcc.json` directly in `workspace` (or `baseDir` when omitted).
  */
 export function resolveWorkspaceRoot(baseDir: string, workspace?: string): string {
   const located = locateWorkspace(baseDir, { workspace })
@@ -101,7 +106,7 @@ export function resolveWorkspaceRoot(baseDir: string, workspace?: string): strin
   return located.rootDir
 }
 
-/** Read and cache `<rootDir>/.fbcc/config.json`. Returns `{}` only when there is no file, and rejects invalid content. */
+/** Read and cache `<rootDir>/.kanon/fbcc.json`. Returns `{}` only when there is no file, and rejects invalid content. */
 export function readWorkspaceContextConfig(rootDir: string): WorkspaceContextConfig {
   const filePath = workspaceContextConfigPath(rootDir)
   try {
@@ -139,7 +144,7 @@ function normalizeStrictConfig(raw: unknown): WorkspaceContextConfig {
   return config
 }
 
-/** Validate and atomically write `<rootDir>/.fbcc/config.json`. */
+/** Validate and atomically write `<rootDir>/.kanon/fbcc.json`. */
 export function writeWorkspaceContextConfig(
   rootDir: string,
   next: WorkspaceContextConfig,
@@ -181,7 +186,7 @@ export interface InitWorkspaceResult {
 }
 
 /**
- * Create or update `<rootDir>/.fbcc/config.json`, changing only the keys in `patch`; `null` clears every key.
+ * Create or update `<rootDir>/.kanon/fbcc.json`, changing only the keys in `patch`; `null` clears every key.
  * Refuses a directory change that would hide records still stored in the previous location.
  */
 export async function initWorkspaceContext(params: {
@@ -238,28 +243,39 @@ export interface UninitWorkspaceResult {
   readonly dryRun: boolean
 }
 
-function assertWorkspaceHomeRemovable(homeDir: string): void {
-  const stack: string[] = [homeDir]
+function hasOnlyEmptySubdirsOrDsStore(rootDir: string): boolean {
+  const stack: string[] = [rootDir]
   while (stack.length > 0) {
     const currentDir = stack.pop()!
     for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
       if (entry.name === '.DS_Store') continue
-      if (currentDir === homeDir && entry.name === 'config.json') continue
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         stack.push(join(currentDir, entry.name))
         continue
       }
-      throw new ContextContinuationError(
-        'already-exists',
-        `Cannot remove ${WORKSPACE_HOME_DIR}/ while files remain inside it.`,
-      )
+      return false
     }
+  }
+  return true
+}
+
+function assertContainedDirRemovable(targetDir: string, label: string): void {
+  const info = lstatSync(targetDir, { throwIfNoEntry: false })
+  if (info === undefined) return
+  if (!info.isDirectory() || info.isSymbolicLink() || !hasOnlyEmptySubdirsOrDsStore(targetDir)) {
+    throw new ContextContinuationError(
+      'already-exists',
+      `Cannot uninit while files remain inside ${label}/.`,
+    )
   }
 }
 
 /**
- * Remove `<rootDir>/.fbcc/config.json` and the empty `<rootDir>/.fbcc/` folder.
- * Refuses to delete invalid config, hide existing records, or remove remaining files inside `.fbcc/`.
+ * Remove `<rootDir>/.kanon/fbcc.json`, empty contained `.kanon/tasks/` and
+ * `.kanon/archive/` trees, and `<rootDir>/.kanon/` itself only when no sibling
+ * entries (such as `agents/` or `repositories.json`) remain inside it.
+ * Refuses to delete invalid config, hide existing records, or remove remaining
+ * files inside `.kanon/tasks/` or `.kanon/archive/`.
  */
 export async function uninitWorkspaceContext(params: {
   readonly rootDir: string
@@ -297,14 +313,24 @@ export async function uninitWorkspaceContext(params: {
     )
   }
 
-  const homeDir = join(dir, WORKSPACE_HOME_DIR)
-  assertWorkspaceHomeRemovable(homeDir)
+  for (const rel of Object.values(CONTAINED_LAYOUT)) {
+    assertContainedDirRemovable(join(dir, rel), rel)
+  }
 
   if (!dryRun) {
     const configFile = workspaceContextConfigPath(dir)
     unlinkSync(configFile)
     configCache.delete(configFile)
-    rmSync(homeDir, { recursive: true, force: true })
+    for (const rel of Object.values(CONTAINED_LAYOUT)) {
+      const containedDir = join(dir, rel)
+      if (lstatSync(containedDir, { throwIfNoEntry: false }) !== undefined) {
+        rmSync(containedDir, { recursive: true, force: true })
+      }
+    }
+    const homeDir = join(dir, WORKSPACE_HOME_DIR)
+    if (lstatSync(homeDir, { throwIfNoEntry: false })?.isDirectory() && hasOnlyEmptySubdirsOrDsStore(homeDir)) {
+      rmSync(homeDir, { recursive: true, force: true })
+    }
   }
   return {
     ok: true,

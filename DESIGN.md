@@ -54,46 +54,52 @@ FBCC 让 agent 一次提交当前已知的内容，只在工作意图改变时�
   不从正文或其他文件推断，不自动补写。
   立项、归档和恢复在变更文件前校验元数据。
 
-## 工作区目录 `.fbcc/`
+## 工作区目录 `.kanon/`
 
-FBCC 由多个宿主共用，配置因此放在自己的目录里，不借用某个宿主的目录。
-`.fbcc/config.json` 存在即表示该工作区启用 FBCC，各宿主据此判断是否主动建档；内容可以是 `{}`，即全部采用默认值。
+FBCC 由多个宿主共用，配置因此与其余项目级治理配置一起放在宿主无关的 `.kanon/` 目录里。
+`.kanon/fbcc.json` 存在即表示该工作区启用 FBCC，各宿主据此判断是否主动建档；内容可以是 `{}`，即全部采用默认值。
+`.kanon/` 本身可能同时存放 `agents/`、`repositories.json` 等兄弟工具文件，因此单有 `.kanon/` 不代表已启用 FBCC。
 
-| 内容 | 默认位置 | 收进 `.fbcc/` |
+| 内容 | 默认位置 | 收进 `.kanon/` |
 | --- | --- | --- |
-| 配置 | `.fbcc/config.json` | 同左 |
-| 活跃记录 | `tasks/` | `.fbcc/tasks/` |
-| 归档 | `archive/tasks/` | `.fbcc/archive/tasks/` |
+| 配置 | `.kanon/fbcc.json` | 同左 |
+| 活跃记录 | `tasks/` | `.kanon/tasks/` |
+| 归档 | `archive/tasks/` | `.kanon/archive/tasks/` |
 
 - 记录和归档默认留在工作区顶层，便于人直接浏览和引用。
-  不希望顶层多出目录时，用 `fbcc init --contained` 把两者都放进 `.fbcc/`。
-  这个选择只是写入 `contextDir: ".fbcc/tasks"` 与 `archiveRootDir: ".fbcc/archive"`，不另设开关，
-  因此也可以逐项填写其他相对路径。
+  不希望顶层多出目录时，用 `fbcc init --contained` 把两者都放进 `.kanon/`。
+  这个选择只是写入 `contextDir: ".kanon/tasks"` 与 `archiveRootDir: ".kanon/archive"`，
+  不另设开关，因此也可以逐项填写其他相对路径。
 - 归档路径通常是 `<archiveRootDir>/<contextDir>`。
-  `contextDir` 位于 `.fbcc/` 内时去掉这层前缀，避免出现 `.fbcc/archive/.fbcc/tasks/`。
+  `contextDir` 位于 `.kanon/` 内时去掉这层前缀，避免出现 `.kanon/archive/.kanon/tasks/`。
 - `init` 可重复运行，只改动参数提到的字段。
   改动目录会让旧位置的记录从列表中消失，所以旧位置仍有记录时 `init` 报错，列出需要移动的目录，不代为移动，也不写入配置。
   现有配置无法解析或含非法字段时同样报错，不覆盖。
-- `uninit` 移除 `.fbcc/config.json` 与空的 `.fbcc/`（忽略 `.DS_Store` 与空子目录）。
-  配置文件缺失或损坏、删除会让现有记录与默认位置不一致，或 `.fbcc/` 内仍留有其他文件或符号链接时拒绝执行。
+- `uninit` 移除 `.kanon/fbcc.json` 与空的 `.kanon/tasks/`、
+  `.kanon/archive/`，仅当 `.kanon/` 内没有其余兄弟文件或目录（如 `agents/`、
+  `repositories.json`）时才一并移除 `.kanon/`（忽略 `.DS_Store` 与空子目录）。
+  配置损坏、删除会让现有记录与默认位置不一致，或 `.kanon/tasks/`、
+  `.kanon/archive/` 内仍留有其他文件或符号链接时拒绝执行。
 - `init` 与 `uninit` 都是用户决定，只由 CLI 和界面提供，不进入面向模型的 `context_records`。
 
 ### 定位工作区
 
-FBCC 只看会话启动位置自身是否配备 `.fbcc/config.json`：不向上查找父目录，不引入仓库边界或 `childRepos` 概念，
+FBCC 只看会话启动位置自身是否配备 `.kanon/fbcc.json`：不向上查找父目录，不引入仓库边界或 `childRepos` 概念，
 也不存在父子继承。
 
-- 目标目录存在 `.fbcc/config.json` 即启用 FBCC；不存在则视作未启用，不使用 FBCC。
+- 目标目录存在 `.kanon/fbcc.json` 即启用 FBCC；不存在则视作未启用，不使用 FBCC。
   - `executeRecords`、`previewRecord`、`prepareHandoff` 在未启用目录直接报 `not-found`（不落盘创建任何目录），
     仅 `surface: 'ui'` 的 `list` 返回空列表，便于界面展示一键启用提示。
   - `getPrompt` 省略 `workspace` 时仍返回 `{ enabled, ... }` 供 DSH 与 `fbcc prompt` 判断；
     显式传入 `workspace` 时若该目录未启用直接报 `not-found`。
-  - `extractLinks` 不要求 `.fbcc/config.json`，便于纯链接提取。
-- 找到的 `.fbcc/` 里没有 `config.json` 时报错，并给出恢复命令；锁定根目录时同样检查。
+  - `extractLinks` 不要求 `.kanon/fbcc.json`，便于纯链接提取。
+- 找到的 `.kanon/` 里已有内聚目录（`.kanon/tasks/` 或 `.kanon/archive/`）却缺少 `fbcc.json` 时报错，
+  并给出恢复命令；锁定根目录时同样检查。
+  仅有 `agents/` 或 `repositories.json` 等兄弟文件时视作未启用。
   文件内容无效时出于同一理由报错。
 - 面向模型的 `context_records` 默认不带 `workspace` 参数（DSH 等已知会话启动目录的宿主直接锁定当前目录）。
   仅在未锁根的 stdio MCP（进程 `cwd` 可能与会话目录不同）上暴露 `workspace`，用来接收**会话启动目录的绝对路径**，
-  同样只检查该目录自身是否含有 `.fbcc/config.json`，不存在即报 `not-found`，不退回服务端目录。
+  同样只检查该目录自身是否含有 `.kanon/fbcc.json`，不存在即报 `not-found`，不退回服务端目录。
 - `context_records` 的每个结果都返回实际使用的 `workspace` 绝对路径，文本输出也单列一行。
   结果中的其他路径均相对于它。
 - 查找只针对当次调用，服务端不保存「当前项目」。
@@ -132,7 +138,7 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
 
 | 子路径 | 运行环境 | 职责与约束 |
 | --- | --- | --- |
-| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、`.fbcc/` 布局常量与归档路径规则（`WORKSPACE_HOME_DIR` / `CONTAINED_LAYOUT` / `composeArchiveRef`）、两层 MCP 文案常量（`MCP_SERVER_INSTRUCTIONS` 与由 `SHARED_CONTINUATION_RULES` 组合的 `MCP_CONTEXT_RECORDS_DESCRIPTION`）、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
+| `.` / `./core` | 任意 JS 运行时 | 严格零 Node、DOM 与 React 依赖（由 `tsconfig.core.json` 校验）。提供类型化 `TemplateConfig`（`builtin` / `disabled` / `custom`）、领域错误 `ContextContinuationError` / `ContextErrorCode` 与 `httpStatusForContextErrorCode`、目录校验、活跃记录阈值常量与判定（`DEFAULT_ACTIVE_WARNING_THRESHOLD` / `exceedsActiveThreshold`）、点名 `context_records`（`list` / `search`）的提示词展开、`.kanon/` 布局常量与归档路径规则（`WORKSPACE_HOME_DIR` / `WORKSPACE_CONFIG_FILE` / `CONTAINED_LAYOUT` / `composeArchiveRef`）、两层 MCP 文案常量（`MCP_SERVER_INSTRUCTIONS` 与由 `SHARED_CONTINUATION_RULES` 组合的 `MCP_CONTEXT_RECORDS_DESCRIPTION`）、8 语默认开场白、Markdown 尾簇/全文链接提取（`extractContextTargets` 支持 `scope: 'trailing' | 'all'`）、`composeHandoffPayload`、`./core/lifecycle.ts` 纯规则，以及 `./core/search.ts` 零依赖查询解析、NFKC/大小写折叠、评分与预览窗裁剪。 |
 | `./node` | Node.js `>=22.18.0` | 提供服务 `ContextContinuationService` / `createContextContinuationService`（`getPrompt` 含 `enabled` / 异步 `executeRecords` / `extractLinks` / `prepareHandoff` / `previewRecord` / `describeWorkspace` / `enableWorkspace` / `disableWorkspace` / `configureWorkspace`）、工作区启停 `initWorkspaceContext` / `uninitWorkspaceContext`、双模态渲染器 `formatContextResult`（在 `list`/`search`/`create`/`restore` 超阈值时前置 `activeWarning`）、精简版 `CONTEXT_RECORDS_TOOL_DESCRIPTION`（供已注入系统提示词的 DSH 复用）、共享入参 Schema 与解析器（`CONTEXT_RECORDS_PARAMETERS_SCHEMA` / `parseContextRecordsArgs`、`parseHandoffArgs`）、结果 Schema `CONTEXT_RECORDS_RESULT_SCHEMAS`，以及检查写入许可用的 `writeActionOf` / `isPathWithinRoots`。其余均为包内私有，见[一个服务，三个入口](#一个服务三个入口)。 |
 | `./mcp` | Node.js `>=22.18.0` | 基于 `ContextContinuationService` 的零依赖异步 stdio JSON-RPC 2.0 MCP Server（同时兼容换行 JSON 与 `Content-Length` 帧，按 FIFO 串行回写响应），通过 `initialize.instructions` 返回启动规则 `MCP_SERVER_INSTRUCTIONS`，仅向模型暴露 1 个统一工具 `context_records`（`description` 使用自包含的 `MCP_CONTEXT_RECORDS_DESCRIPTION`；支持 `list` / `search` / `create` / `establish` / `archive` / `restore` / `audit`；不暴露 `contextDir`、`archiveRootDir` 与 `requireTemplate`；未锁根时额外暴露 `workspace` 接收会话启动目录，`lockRoot: true` 时隐藏并拒绝；`content[0].text` 输出精简 `formatContextResult` 摘要、`structuredContent` 返回统一信封）与 2 个 Prompts（支持 `promptTemplate` 与换行分隔 `paths`，未锁根时同样接受 `workspace`），不暴露 `resources/*`。 |
 
@@ -145,7 +151,7 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
   归档根目录支持显式 `archiveRootDir`；缺省时，工作区内目录归档至 `<root>/archive/<contextRef>/`，
   外部绝对目录归档至 `<parent>/archive/<basename>/`（若直挂磁盘根目录则落入 `<contextDir>/_archive/`）。
   路径包含判定兼容 macOS `/var` ↔ `/private/var` 等符号链接前缀，同时保留用户书写拼写用于展示。
-- **工作区级配置文件（`.fbcc/config.json`）与四层优先级**：`./core` 定义纯校验与归并函数（`DEFAULT_ARCHIVE_DIR`、
+- **工作区级配置文件（`.kanon/fbcc.json`）与四层优先级**：`./core` 定义纯校验与归并函数（`DEFAULT_ARCHIVE_DIR`、
   `validateWorkspaceContextDir`、`isArchiveInsideContextDir`、`parseWorkspaceContextConfig`、
   `parseWorkspaceContextPatch`、`applyWorkspaceContextPatch`、`isEmptyWorkspaceContextConfig`），
   `./node` 在包内完成带 `mtime`/`size` 缓存的读取、原子写入与归并（清空全部覆盖时写入 `{}`，工作区保持启用）。
@@ -158,7 +164,7 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
   自定义系统提示词 `prompt` 禁止出现在工作区文件中，以免仓库内容注入任意系统提示词。
   读取与写入使用同一套严格校验，JSON 语法错误、非法值、未知键与重叠路径都会报错，并指出文件与原因。
   所有 Node 前端（`ContextContinuationService`、`fbcc` CLI、
-  stdio MCP 与 DSH 插件）统一按 **显式调用参数 / CLI 标志 > `<rootDir>/.fbcc/config.json` > 全局配置 > 内置默认** 解析。
+  stdio MCP 与 DSH 插件）统一按 **显式调用参数 / CLI 标志 > `<rootDir>/.kanon/fbcc.json` > 全局配置 > 内置默认** 解析。
 - **严格目录边界、磁盘核验与只传路径**：
   `ContextContinuationService.extractLinks` 与 `prepareHandoff` 默认启用磁盘核验（`verifyOnDisk: true`，
   CLI 可用 `--no-verify` 关闭），自动将漏写尾斜杠的目录链接升级为带尾斜杠的 `directory` 目标、
@@ -177,7 +183,7 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
   `includeDeadbeef`（仅 CLI `--include-deadbeef` 与受控 UI 路由开启 `allowIncludeDeadbeef: true`，
   不进入面向模型的 `CONTEXT_RECORDS_PARAMETERS_SCHEMA`），
   且不在面向模型的 `context_records` 参数中暴露 `requireTemplate`、
-  `contextDir` 或 `archiveRootDir`（路径与模板策略由 `<rootDir>/.fbcc/config.json`、
+  `contextDir` 或 `archiveRootDir`（路径与模板策略由 `<rootDir>/.kanon/fbcc.json`、
   服务/CLI 覆写或锁根参数决定；`workspace` 只选择工作区，owner 界面路由不接受它）。
   在 `surface: 'tool'`（或显式指定 `activeWarningThreshold > 0`）下，活跃记录数超过阈值（默认 `40`，
   `0` 关闭）时，`list`、`search`、非 `dryRun` 的 `create` 与 `restore` 会附加 `activeWarning` 字段，
@@ -224,16 +230,17 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
   `prompt` 和 `opening` 使用 `builtin`、`disabled`、`custom` 三态。
   自定义提示用 `{{lifecycle}}` 定位生命周期说明，默认草稿模式下非空自定义提示若省略该标记则自动追加。
 - **MCP 启动规则**：宿主通常懒加载工具说明，启动时只向模型展示 `initialize.instructions`。
-  因此这一句直接写明何时必须使用：只有当会话启动目录自身含有 `.fbcc/` 时，
-  开工前才调用 `context_records` 复用或新建记录，随工作更新，没有未完事项时归档；没有 `.fbcc/` 时不使用。
+  因此这一句直接写明何时必须使用：只有当会话启动目录自身含有 `.kanon/fbcc.json` 时，
+  开工前才调用 `context_records` 复用或新建记录，随工作更新，没有未完事项时归档；没有 `.kanon/fbcc.json` 时不使用。
   触发条件不看 `tasks/`，因为许多仓库的同名目录与 FBCC 无关。
 - **通用外部引用扫描与单一异步服务入口**：
   `service.executeRecords` 统一返回 `Promise`（MCP `handleMessage` 同步升级为异步，
   并在流队列中对异常做隔离恢复以防止单帧故障卡死后续请求），不再维护同步/异步双轨扫描代码。
   引用扫描使用异步 `node:fs/promises` 实现并响应 `AbortSignal`，共享单次批扫描（无占位目录时零扫描），
-  按 16 文件批读取 `rootDir` 下的 `*.md` / `*.markdown` 并跳过符号链接、点目录、常见构建/缓存目录、
-  嵌套 `.fbcc/` 工作区、逐级子树 `.gitignore`（在嵌套 `.git`/`.jj` 边界重置继承的 `anyDepth` 规则，
-  避免跨仓误漏）、活跃 `contextDir` 与归档目录。
+  按 16 文件批读取 `rootDir` 下的 `*.md` / `*.markdown` 并跳过符号链接、点目录、
+  常见构建/缓存目录、嵌套 `.kanon/fbcc.json`（或含 `.kanon/tasks/`、`.kanon/archive/`）工作区、
+  逐级子树 `.gitignore`（在嵌套 `.git`/`.jj` 边界重置继承的 `anyDepth` 规则，避免跨仓误漏）、
+  活跃 `contextDir` 与归档目录。
 - **MCP 边界**：仅声明 `tools` 与 `prompts` 能力（不提供 `resources/list` 或 `resources/read`）；
   `tools/call` 的业务错误以 `isError: true` 返回，不破坏传输层连接。
 
@@ -272,7 +279,7 @@ CLI、MCP 与 DSH 插件行为一致，靠的是入口没有可以自行实现�
 - `tsconfig.core.json` 严格通过，确保 `./core` 不引入 Node、DOM 或 React 符号。
 - `npm run check` 覆盖 `core`、`node`、`mcp` 全部单测、类型检查及 `dist/` 新鲜度检查，覆盖完整正文、
   模板回退、长草稿误弃保护、元数据缺失时拒绝变更、嵌套/外部 `contextDir`、`establish`、
-  `.fbcc/` 内的完整记录生命周期、`workspace` 的直接检查与拒绝条件、`init` 的新建、重复运行与拒绝条件，
+  `.kanon/` 内的完整记录生命周期、`workspace` 的直接检查与拒绝条件、`init` 的新建、重复运行与拒绝条件，
   以及含 `%` 文件名场景（`fbcc` CLI 子进程测试位于工作区 `mio/fbcc/cli.test.mts`）。
 - MCP 同时通过 `Content-Length` 帧与换行 JSON 帧往返校验，支持外部绝对 `contextDir`，
   不暴露 `resources/list` 与 `resources/read`，且 `continue-from-context` 仅返回纯路径提示文本。

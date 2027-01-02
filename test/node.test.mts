@@ -36,8 +36,8 @@ import {
 const ZH_TEMPLATE = '# {{title}}\n\n## 完成标准\n'
 
 function enableRoot(root: string): string {
-  mkdirSync(join(root, '.fbcc'), { recursive: true })
-  writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
+  mkdirSync(join(root, '.kanon'), { recursive: true })
+  writeFileSync(join(root, '.kanon', 'fbcc.json'), '{}\n', 'utf8')
   return root
 }
 
@@ -503,7 +503,7 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
     assert.deepEqual(readWorkspaceContextConfig(root), {})
 
     // Invalid content is reported on every read, for every operation, and names the file.
-    mkdirSync(join(root, '.fbcc'), { recursive: true })
+    mkdirSync(join(root, '.kanon'), { recursive: true })
     const broken = createContextContinuationService({ rootDir: root })
     for (const [content, reason] of [
       ['', /JSON/],
@@ -517,7 +517,7 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
       for (const attempt of [() => readWorkspaceContextConfig(root), () => readWorkspaceContextConfig(root), () => broken.getPrompt()]) {
         assertError(attempt, 'invalid-input', reason)
       }
-      await assertErrorAsync(() => broken.executeRecords({ action: 'create', slug: 'lost' }), 'invalid-input', /Cannot use .*config\.json: /)
+      await assertErrorAsync(() => broken.executeRecords({ action: 'create', slug: 'lost' }), 'invalid-input', /Cannot use .*fbcc\.json: /)
     }
     assert.ok(!existsSync(join(root, 'tasks')))
 
@@ -814,11 +814,11 @@ test('a host describes, enables, disables, and changes the workspace explicitly'
     assert.equal(disabledChild.rootDir, below)
     assert.equal(disabledChild.enabled, false)
 
-    // Confined services reject symlinked .fbcc/ directories on enable/disable/configure.
+    // Confined services reject symlinked .kanon/ directories on enable/disable/configure.
     await withTemp(async (outside) => {
       const evil = join(root, 'evil')
       mkdirSync(evil)
-      symlinkSync(outside, join(evil, '.fbcc'))
+      symlinkSync(outside, join(evil, '.kanon'))
       const evilSvc = createContextContinuationService({ rootDir: evil, confineToWorkspace: true })
       await assertErrorAsync(() => evilSvc.enableWorkspace(), 'outside-context')
       await assertErrorAsync(() => evilSvc.disableWorkspace(), 'outside-context')
@@ -888,7 +888,7 @@ test('workspace checks only the given directory directly, never walks upward, an
     assert.equal(parseContextRecordsArgs({ action: 'list', workspace: inner }).ok, false)
     assert.equal(parseContextRecordsArgs({ action: 'list', workspace: inner }, { allowWorkspace: true }).ok, true)
 
-    // Tool surface rejects unequipped root; extractLinks still works without .fbcc/config.json.
+    // Tool surface rejects unequipped root; extractLinks still works without .kanon/fbcc.json.
     const plainSvc = createContextContinuationService({ rootDir: plain, surface: 'tool' })
     await assertErrorAsync(() => plainSvc.executeRecords({ action: 'list' }), 'not-found', /not enabled/)
     assert.deepEqual(plainSvc.extractLinks({ markdown: '[a](tasks/2026-12-31-a/)' }).targets.length, 1)
@@ -897,24 +897,32 @@ test('workspace checks only the given directory directly, never walks upward, an
   }
 })
 
-test('uninitWorkspaceContext validates config, protects records and files, and removes empty .fbcc cleanly', async () => {
+test('uninitWorkspaceContext validates config, preserves sibling .kanon entries, and removes empty .kanon cleanly', async () => {
   await withTemp(async (base) => {
     const dir = join(base, 'proj')
     mkdirSync(dir, { recursive: true })
 
     const noop = await uninitWorkspaceContext({ rootDir: dir })
-    assert.deepEqual(noop, { ok: true, action: 'uninit', status: 'unchanged', configPath: '.fbcc/config.json', dryRun: false })
-    assert.equal(formatContextResult(noop).text, 'Unchanged .fbcc/config.json')
+    assert.deepEqual(noop, { ok: true, action: 'uninit', status: 'unchanged', configPath: '.kanon/fbcc.json', dryRun: false })
+    assert.equal(formatContextResult(noop).text, 'Unchanged .kanon/fbcc.json')
 
-    // Missing config.json throws instead of deleting .fbcc/.
-    mkdirSync(join(dir, '.fbcc'))
-    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'not-found', /Run "fbcc init"/)
-    rmSync(join(dir, '.fbcc'), { recursive: true })
+    // Shared .kanon/ with sibling entries (agents/, repositories.json) and no fbcc.json is simply disabled.
+    mkdirSync(join(dir, '.kanon', 'agents'), { recursive: true })
+    writeFileSync(join(dir, '.kanon', 'agents', 'selection.json'), '{}\n', 'utf8')
+    writeFileSync(join(dir, '.kanon', 'repositories.json'), '{}\n', 'utf8')
+    const sharedNoop = await uninitWorkspaceContext({ rootDir: dir })
+    assert.deepEqual(sharedNoop, { ok: true, action: 'uninit', status: 'unchanged', configPath: '.kanon/fbcc.json', dryRun: false })
+    assert.equal(createContextContinuationService({ rootDir: dir }).describeWorkspace().enabled, false)
 
-    // Invalid config.json is refused without deletion.
+    // Missing fbcc.json beside contained .kanon/tasks/ throws instead of guessing.
+    mkdirSync(join(dir, '.kanon', 'tasks'), { recursive: true })
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'not-found', /Run "fbcc init --contained"/)
+    rmSync(join(dir, '.kanon', 'tasks'), { recursive: true })
+
+    // Invalid fbcc.json is refused without deletion.
     await initWorkspaceContext({ rootDir: dir })
     writeFileSync(workspaceContextConfigPath(dir), '{broken', 'utf8')
-    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'invalid-input', /\.fbcc\/config\.json/)
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'invalid-input', /\.kanon\/fbcc\.json/)
     assert.equal(existsSync(workspaceContextConfigPath(dir)), true)
 
     // Records in a custom directory are protected when removing local config.
@@ -923,34 +931,46 @@ test('uninitWorkspaceContext validates config, protects records and files, and r
     await svc.executeRecords({ action: 'create', slug: 'keep', date: '2026-12-31' })
     await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'already-exists', /Move notes\/ \(1 active\) to tasks\//)
 
-    // Stray files, nested config.json, or symlinks inside .fbcc/ block removal.
+    // Stray files, nested config.json, or symlinks inside .kanon/tasks/ block removal.
     rmSync(join(dir, 'notes'), { recursive: true })
-    mkdirSync(join(dir, '.fbcc', 'tasks', 'nested'), { recursive: true })
-    writeFileSync(join(dir, '.fbcc', 'tasks', 'nested', 'config.json'), '{}', 'utf8')
-    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'already-exists', /files remain/)
-    rmSync(join(dir, '.fbcc', 'tasks', 'nested', 'config.json'))
+    mkdirSync(join(dir, '.kanon', 'tasks', 'nested'), { recursive: true })
+    writeFileSync(join(dir, '.kanon', 'tasks', 'nested', 'config.json'), '{}', 'utf8')
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'already-exists', /\.kanon\/tasks\//)
+    rmSync(join(dir, '.kanon', 'tasks', 'nested', 'config.json'))
     const outside = join(base, 'outside.txt')
     writeFileSync(outside, 'x', 'utf8')
-    symlinkSync(outside, join(dir, '.fbcc', 'link'))
-    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'already-exists', /files remain/)
-    rmSync(join(dir, '.fbcc', 'link'))
+    symlinkSync(outside, join(dir, '.kanon', 'tasks', 'link'))
+    await assertErrorAsync(() => uninitWorkspaceContext({ rootDir: dir }), 'already-exists', /\.kanon\/tasks\//)
+    rmSync(join(dir, '.kanon', 'tasks', 'link'))
 
-    // Empty subdirectories and .DS_Store files are allowed.
-    writeFileSync(join(dir, '.fbcc', '.DS_Store'), '', 'utf8')
-    writeFileSync(join(dir, '.fbcc', 'tasks', '.DS_Store'), '', 'utf8')
+    // Empty subdirectories and .DS_Store files are allowed; sibling .kanon entries stay intact.
+    writeFileSync(join(dir, '.kanon', '.DS_Store'), '', 'utf8')
+    writeFileSync(join(dir, '.kanon', 'tasks', '.DS_Store'), '', 'utf8')
     const dry = await uninitWorkspaceContext({ rootDir: dir, dryRun: true })
-    assert.deepEqual(dry, { ok: true, action: 'uninit', status: 'removed', configPath: '.fbcc/config.json', dryRun: true })
-    assert.equal(formatContextResult(dry).text, '[dry-run] Removed .fbcc/config.json')
-    assert.equal(existsSync(join(dir, '.fbcc')), true)
+    assert.deepEqual(dry, { ok: true, action: 'uninit', status: 'removed', configPath: '.kanon/fbcc.json', dryRun: true })
+    assert.equal(formatContextResult(dry).text, '[dry-run] Removed .kanon/fbcc.json')
+    assert.equal(existsSync(workspaceContextConfigPath(dir)), true)
 
-    const removed = await uninitWorkspaceContext({ rootDir: dir })
-    assert.deepEqual(removed, { ok: true, action: 'uninit', status: 'removed', configPath: '.fbcc/config.json', dryRun: false })
-    assert.equal(formatContextResult(removed).text, 'Removed .fbcc/config.json')
-    assert.equal(existsSync(join(dir, '.fbcc')), false)
+    const removedShared = await uninitWorkspaceContext({ rootDir: dir })
+    assert.deepEqual(removedShared, { ok: true, action: 'uninit', status: 'removed', configPath: '.kanon/fbcc.json', dryRun: false })
+    assert.equal(formatContextResult(removedShared).text, 'Removed .kanon/fbcc.json')
+    assert.equal(existsSync(workspaceContextConfigPath(dir)), false)
+    assert.equal(existsSync(join(dir, '.kanon', 'tasks')), false)
+    assert.equal(existsSync(join(dir, '.kanon', 'repositories.json')), true)
+    assert.equal(existsSync(join(dir, '.kanon', 'agents', 'selection.json')), true)
+
+    // When no sibling entries remain inside .kanon/, uninit removes .kanon/ completely.
+    const solo = join(base, 'solo')
+    mkdirSync(solo, { recursive: true })
+    await initWorkspaceContext({ rootDir: solo, patch: CONTAINED_LAYOUT })
+    writeFileSync(join(solo, '.kanon', '.DS_Store'), '', 'utf8')
+    const removedSolo = await uninitWorkspaceContext({ rootDir: solo })
+    assert.deepEqual(removedSolo, { ok: true, action: 'uninit', status: 'removed', configPath: '.kanon/fbcc.json', dryRun: false })
+    assert.equal(existsSync(join(solo, '.kanon')), false)
   }, 'fbcc-uninit-')
 })
 
-test('a .fbcc folder that lost config.json is reported with the command that restores it', async () => {
+test('a .kanon folder with contained directories that lost fbcc.json is reported with the command that restores it', async () => {
   const outer = mkdtempSync(join(tmpdir(), 'fbcc-lost-config-'))
   try {
     const inner = join(outer, 'inner')
@@ -959,7 +979,7 @@ test('a .fbcc folder that lost config.json is reported with the command that res
     await initWorkspaceContext({ rootDir: inner, patch: CONTAINED_LAYOUT })
     const svc = createContextContinuationService({ rootDir: inner })
     await svc.executeRecords({ action: 'create', slug: 'kept', date: '2026-12-31' })
-    rmSync(join(inner, '.fbcc', 'config.json'))
+    rmSync(join(inner, '.kanon', 'fbcc.json'))
 
     // Neither the default folder nor the healthy workspace above is used instead.
     const locked = createContextContinuationService({ rootDir: inner, lockRoot: true })
@@ -973,9 +993,10 @@ test('a .fbcc folder that lost config.json is reported with the command that res
     const restored = await svc.executeRecords({ action: 'list' })
     assert.ok(restored.action === 'list' && restored.workspace === inner && restored.total === 1)
 
-    // With no records inside .fbcc/, the plain command is suggested.
-    rmSync(join(outer, '.fbcc', 'config.json'))
-    assertError(() => resolveWorkspaceRoot(outer), 'not-found', /Run "fbcc init" in /)
+    // Without contained directories inside .kanon/, removing fbcc.json simply disables FBCC.
+    rmSync(join(outer, '.kanon', 'fbcc.json'))
+    assert.equal(createContextContinuationService({ rootDir: outer }).describeWorkspace().enabled, false)
+    assertError(() => resolveWorkspaceRoot(outer), 'not-found', /\.kanon\/fbcc\.json not found/)
   } finally {
     rmSync(outer, { recursive: true, force: true })
   }
@@ -999,13 +1020,13 @@ test('init creates, updates and re-runs without touching unrelated keys, and nev
 
     for (const invalid of ['{not json', '{"contextDir":"/abs"}', '{"unknown":1}']) {
       writeFileSync(file, invalid, 'utf8')
-      await assertErrorAsync(() => initWorkspaceContext({ rootDir: root }), 'invalid-input', /\.fbcc\/config\.json/)
+      await assertErrorAsync(() => initWorkspaceContext({ rootDir: root }), 'invalid-input', /\.kanon\/fbcc\.json/)
       assert.equal(readFileSync(file, 'utf8'), invalid)
     }
   }, 'fbcc-init-')
 })
 
-test('init refuses to hide existing records, then keeps the full lifecycle inside .fbcc once they are moved', async () => {
+test('init refuses to hide existing records, then keeps the full lifecycle inside .kanon once they are moved', async () => {
   await withTemp(async (root) => {
     const svc = createContextContinuationService({ rootDir: root })
     for (const [slug, rel] of [['open', 'tasks/2026-12-31-open'], ['done', 'archive/tasks/2026/2026-12-31-done']] as const) {
@@ -1015,32 +1036,32 @@ test('init refuses to hide existing records, then keeps the full lifecycle insid
       writeFileSync(join(dir, 'README.md'), `# ${slug}\n`, 'utf8')
     }
     const contain = () => initWorkspaceContext({ rootDir: root, patch: CONTAINED_LAYOUT })
-    await assertErrorAsync(contain, 'already-exists', /tasks\/ \(1 active\) to \.fbcc\/tasks\/ and archive\/tasks\/ \(1 archived\) to \.fbcc\/archive\/tasks\//)
-    assert.equal(existsSync(join(root, '.fbcc')), false)
+    await assertErrorAsync(contain, 'already-exists', /tasks\/ \(1 active\) to \.kanon\/tasks\/ and archive\/tasks\/ \(1 archived\) to \.kanon\/archive\/tasks\//)
+    assert.equal(existsSync(join(root, '.kanon')), false)
 
-    mkdirSync(join(root, '.fbcc', 'archive'), { recursive: true })
-    renameSync(join(root, 'tasks'), join(root, '.fbcc', 'tasks'))
-    renameSync(join(root, 'archive', 'tasks'), join(root, '.fbcc', 'archive', 'tasks'))
-    assert.equal((await contain()).archiveDir, '.fbcc/archive/tasks')
+    mkdirSync(join(root, '.kanon', 'archive'), { recursive: true })
+    renameSync(join(root, 'tasks'), join(root, '.kanon', 'tasks'))
+    renameSync(join(root, 'archive', 'tasks'), join(root, '.kanon', 'archive', 'tasks'))
+    assert.equal((await contain()).archiveDir, '.kanon/archive/tasks')
 
     const listed = await svc.executeRecords({ action: 'list', scope: 'all' })
     assert.ok(listed.action === 'list')
     assert.deepEqual(listed.records.map(record => record.taskDir), [
-      '.fbcc/tasks/2026-12-31-open',
-      '.fbcc/archive/tasks/2026/2026-12-31-done',
+      '.kanon/tasks/2026-12-31-open',
+      '.kanon/archive/tasks/2026/2026-12-31-done',
     ])
     const found = await svc.executeRecords({ action: 'search', query: 'open' })
     assert.ok(found.action === 'search' && found.total === 1)
-    const links = svc.extractLinks({ markdown: '- [record](.fbcc/tasks/2026-12-31-open/)' })
-    assert.equal(links.targets[0]?.path, `${join(root, '.fbcc', 'tasks', '2026-12-31-open')}/`)
+    const links = svc.extractLinks({ markdown: '- [record](.kanon/tasks/2026-12-31-open/)' })
+    assert.equal(links.targets[0]?.path, `${join(root, '.kanon', 'tasks', '2026-12-31-open')}/`)
 
-    writeFileSync(join(root, 'NOTES.md'), 'See .fbcc/tasks/2026-12-31-open and .fbcc/archive/tasks/2026/2026-12-31-done.\n', 'utf8')
-    const archived = await svc.executeRecords({ action: 'archive', task: '.fbcc/tasks/2026-12-31-open' })
+    writeFileSync(join(root, 'NOTES.md'), 'See .kanon/tasks/2026-12-31-open and .kanon/archive/tasks/2026/2026-12-31-done.\n', 'utf8')
+    const archived = await svc.executeRecords({ action: 'archive', task: '.kanon/tasks/2026-12-31-open' })
     assert.ok(archived.action === 'archive')
-    assert.equal(archived.destination, '.fbcc/archive/tasks/2026/2026-12-31-open')
+    assert.equal(archived.destination, '.kanon/archive/tasks/2026/2026-12-31-open')
     assert.deepEqual(archived.externalReferences, [{ file: 'NOTES.md', line: 1 }])
     const restored = await svc.executeRecords({ action: 'restore', task: 'done' })
-    assert.ok(restored.action === 'restore' && restored.destination === '.fbcc/tasks/2026-12-31-done')
+    assert.ok(restored.action === 'restore' && restored.destination === '.kanon/tasks/2026-12-31-done')
   }, 'fbcc-contained-')
 })
 
@@ -1063,7 +1084,7 @@ test('list structural cues, archived handoff read-only opening, archived limit, 
     )
 
     // Nested sub-repo .gitignore rules exclude ignored files/dirs without leaking parent anyDepth ignores across .git.
-    // Nested .fbcc/ workspaces are skipped entirely.
+    // Nested .kanon/fbcc.json workspaces are skipped entirely.
     writeFileSync(join(root, '.gitignore'), 'root-skip/\n', 'utf8')
     mkdirSync(join(root, 'root-skip'), { recursive: true })
     writeFileSync(join(root, 'root-skip', 'ignored.md'), `tasks/${first.name}/README.md\n`, 'utf8')

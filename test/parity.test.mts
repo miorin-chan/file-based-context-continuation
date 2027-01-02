@@ -11,8 +11,8 @@ test('service and MCP emit identical structured envelopes for the shared workflo
   try {
     const roots = { service: join(base, 'ws-svc'), mcp: join(base, 'ws-mcp') }
     for (const root of Object.values(roots)) {
-      mkdirSync(join(root, '.fbcc'), { recursive: true })
-      writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
+      mkdirSync(join(root, '.kanon'), { recursive: true })
+      writeFileSync(join(root, '.kanon', 'fbcc.json'), '{}\n', 'utf8')
     }
     const relativeTo = (root: string, value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(root, '<ROOT>')) as unknown
     const markdown = '[bare](records/2026-12-24-flow) [plan](records/2026-12-24-flow/plan.md)'
@@ -51,8 +51,8 @@ test('service and MCP emit identical structured envelopes for the shared workflo
 
     // Workspace config parity across Service and MCP with zero global defaults.
     for (const root of Object.values(roots)) {
-      mkdirSync(join(root, '.fbcc'), { recursive: true })
-      writeFileSync(join(root, '.fbcc', 'config.json'), JSON.stringify({
+      mkdirSync(join(root, '.kanon'), { recursive: true })
+      writeFileSync(join(root, '.kanon', 'fbcc.json'), JSON.stringify({
         contextDir: 'ws-records',
         placeholderByDefault: true,
         opening: { mode: 'custom', template: 'Workspace {{dir}}/' },

@@ -246,7 +246,7 @@ export interface ContextServiceConfig {
   readonly surface?: 'tool' | 'cli' | 'ui'
 }
 
-/** Resolved effective configuration combining overrides, workspace `.fbcc/config.json`, global config, and defaults. */
+/** Resolved effective configuration combining overrides, workspace `.kanon/fbcc.json`, global config, and defaults. */
 export interface EffectiveContextConfig {
   readonly workspaceConfig: WorkspaceContextConfig
   readonly contextDir: string
@@ -266,7 +266,7 @@ type RecordsOverrides = Omit<PathOverrides, 'workspace'> & {
 }
 type ParseResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: ContextErrorCode; readonly message: string }
 
-/** Resolve effective configuration using explicit overrides > `.fbcc/config.json` > global config > defaults. */
+/** Resolve effective configuration using explicit overrides > `.kanon/fbcc.json` > global config > defaults. */
 export function resolveEffectiveContextConfig(params: {
   /** Workspace whose config applies; `undefined` when there is no directory. */
   readonly rootDir: string | undefined
@@ -330,7 +330,7 @@ export interface WorkspaceDescription {
 /** The complete set of operations. Adapters call these and add nothing but input, permission and display. */
 export interface ContextContinuationService {
   describeWorkspace(): WorkspaceDescription
-  /** Enable context continuation in `cfg.rootDir` (optionally with the contained `.fbcc/` layout). */
+  /** Enable context continuation in `cfg.rootDir` (optionally with the contained `.kanon/` layout). */
   enableWorkspace(options?: { readonly contained?: boolean }): Promise<WorkspaceDescription>
   /** Disable context continuation in `cfg.rootDir`, leaving existing default records untouched. */
   disableWorkspace(): Promise<WorkspaceDescription>
@@ -360,7 +360,7 @@ export const CONTEXT_RECORDS_TOOL_DESCRIPTION = 'Manage dated work records. List
 /** Package-internal schema for the unlocked MCP `workspace` parameter (not re-exported from `./node`). */
 export const MCP_WORKSPACE_PARAMETER_SCHEMA = {
   type: 'string',
-  description: 'Absolute path of the session start directory (MCP server cwd may differ). The directory itself must contain .fbcc/config.json.',
+  description: 'Absolute path of the session start directory (MCP server cwd may differ). The directory itself must contain .kanon/fbcc.json.',
 } as const
 
 /** Shared JSON Schema for `context_records` parameters. */
@@ -912,7 +912,7 @@ export function createContextContinuationService(
     if (workspace !== undefined) {
       throw new ContextContinuationError('invalid-input', 'Argument "workspace" is not allowed when the workspace root is locked.')
     }
-    // Missing config.json inside an existing .fbcc/ folder must still be reported.
+    // Missing fbcc.json beside contained .kanon/tasks/ or .kanon/archive/ must still be reported.
     return { rootDir: base, enabled: isWorkspaceRoot(base) }
   }
   const locatedFor = (cfg: ContextServiceConfig, workspace?: string): LocatedWorkspace => {

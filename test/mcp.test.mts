@@ -28,8 +28,8 @@ function decodeContentLengthFrames(raw: string): Record<string, unknown>[] {
 test('MCP server supports Content-Length framing, prompt overrides, and omits resources', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-'))
   try {
-    mkdirSync(join(root, '.fbcc'), { recursive: true })
-    writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
+    mkdirSync(join(root, '.kanon'), { recursive: true })
+    writeFileSync(join(root, '.kanon', 'fbcc.json'), '{}\n', 'utf8')
     const input = new PassThrough()
     const output = new PassThrough()
     let received = ''
@@ -79,8 +79,8 @@ test('MCP server supports Content-Length framing, prompt overrides, and omits re
 test('attachMcpStreams exposes unified tools and structured errors over newline stdio', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-stdio-'))
   try {
-    mkdirSync(join(root, '.fbcc'), { recursive: true })
-    writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
+    mkdirSync(join(root, '.kanon'), { recursive: true })
+    writeFileSync(join(root, '.kanon', 'fbcc.json'), '{}\n', 'utf8')
     const input = new PassThrough()
     const output = new PassThrough()
     let stdout = ''
@@ -130,11 +130,11 @@ test('attachMcpStreams exposes unified tools and structured errors over newline 
   }
 })
 
-test('attachMcpStreams honors .fbcc/config.json unless overridden by defaultOverrides', async () => {
+test('attachMcpStreams honors .kanon/fbcc.json unless overridden by defaultOverrides', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-ws-'))
   try {
-    mkdirSync(join(root, '.fbcc'), { recursive: true })
-    writeFileSync(join(root, '.fbcc', 'config.json'), JSON.stringify({
+    mkdirSync(join(root, '.kanon'), { recursive: true })
+    writeFileSync(join(root, '.kanon', 'fbcc.json'), JSON.stringify({
       contextDir: 'records',
       placeholderByDefault: true,
       opening: { mode: 'custom', template: 'Pick up {{dir}}/' },
@@ -183,8 +183,8 @@ test('attachMcpStreams honors .fbcc/config.json unless overridden by defaultOver
 test('MCP server frames malformed Content-Length headers with Content-Length and preserves response ordering', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fbcc-mcp-cl-err-'))
   try {
-    mkdirSync(join(root, '.fbcc'), { recursive: true })
-    writeFileSync(join(root, '.fbcc', 'config.json'), '{}\n', 'utf8')
+    mkdirSync(join(root, '.kanon'), { recursive: true })
+    writeFileSync(join(root, '.kanon', 'fbcc.json'), '{}\n', 'utf8')
     const runRaw = async (payload: string): Promise<Record<string, unknown>[]> => {
       const input = new PassThrough()
       const output = new PassThrough()
@@ -221,18 +221,18 @@ test('MCP server frames malformed Content-Length headers with Content-Length and
   }
 })
 
-test('MCP server checks .fbcc/config.json directly in the given session directory and hides workspace when locked', async () => {
+test('MCP server checks .kanon/fbcc.json directly in the given session directory and hides workspace when locked', async () => {
   const base = mkdtempSync(join(tmpdir(), 'fbcc-mcp-workspace-'))
   try {
     const wsA = join(base, 'ws-a')
     const wsB = join(base, 'ws-b')
     const plainFile = join(base, 'file.txt')
     mkdirSync(wsA, { recursive: true })
-    mkdirSync(join(wsB, '.fbcc'), { recursive: true })
+    mkdirSync(join(wsB, '.kanon'), { recursive: true })
     writeFileSync(plainFile, 'outside every workspace\n', 'utf8')
     mkdirSync(join(wsB, 'src'))
     writeFileSync(join(wsB, 'src', 'main.ts'), 'export {}\n', 'utf8')
-    writeFileSync(join(wsB, '.fbcc', 'config.json'), JSON.stringify({
+    writeFileSync(join(wsB, '.kanon', 'fbcc.json'), JSON.stringify({
       contextDir: 'records',
       placeholderByDefault: true,
       opening: { mode: 'custom', template: 'Resume {{dir}}/' },

@@ -26,8 +26,9 @@ import {
 import { lstat, open, opendir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import {
+  CONTAINED_LAYOUT,
   DEFAULT_CONTEXT_DIR,
-  WORKSPACE_HOME_DIR,
+  WORKSPACE_CONFIG_RELATIVE_PATH,
   composeArchiveRef,
   validateContextDir,
   type TemplateConfig,
@@ -104,7 +105,7 @@ const SKIP_SCAN_DIRS = new Set([
   'vendor',
   'target',
 ])
-const SKIP_PLACEHOLDER_DOT_DIRS = new Set(['.git', '.jj', '.claude', '.dsh'])
+const SKIP_PLACEHOLDER_DOT_DIRS = new Set(['.git', '.jj', '.claude', '.dsh', '.kanon'])
 const MAX_SUMMARY_FILE_DEPTH = 2
 const MAX_SUMMARY_FILES = 32
 const MAX_SUMMARY_DIRS = 64
@@ -1394,12 +1395,15 @@ function shouldSkipScanFile(
 }
 
 async function hasWorkspaceHome(dirAbs: string): Promise<boolean> {
-  try {
-    await lstat(join(dirAbs, WORKSPACE_HOME_DIR))
-    return true
-  } catch {
-    return false
+  for (const rel of [WORKSPACE_CONFIG_RELATIVE_PATH, CONTAINED_LAYOUT.contextDir, CONTAINED_LAYOUT.archiveRootDir]) {
+    try {
+      await lstat(join(dirAbs, rel))
+      return true
+    } catch {
+      // keep checking remaining FBCC markers
+    }
   }
+  return false
 }
 
 async function collectMarkdownFiles(
