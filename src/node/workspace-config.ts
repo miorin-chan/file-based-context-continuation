@@ -9,6 +9,7 @@
  * marks the workspace as opted in.
  */
 
+import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
@@ -33,7 +34,23 @@ interface CachedWorkspaceConfig {
   readonly config: WorkspaceContextConfig
 }
 
+const MAX_WORKSPACE_CONFIG_BYTES = 64 * 1024
 const configCache = new Map<string, CachedWorkspaceConfig>()
+
+function assertRegularWorkspaceConfigPaths(rootDir: string): string {
+  const resolvedRoot = resolve(rootDir)
+  const homeDir = join(resolvedRoot, WORKSPACE_HOME_DIR)
+  const homeStat = lstatSync(homeDir, { throwIfNoEntry: false })
+  if (homeStat !== undefined && (homeStat.isSymbolicLink() || !homeStat.isDirectory())) {
+    throw new ContextContinuationError('invalid-input', `Cannot use ${homeDir}: must be a real directory, not a symlink or file.`)
+  }
+  const filePath = workspaceContextConfigPath(resolvedRoot)
+  const fileStat = lstatSync(filePath, { throwIfNoEntry: false })
+  if (fileStat !== undefined && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
+    throw new ContextContinuationError('invalid-input', `Cannot use ${filePath}: must be a regular file, not a symlink or directory.`)
+  }
+  return filePath
+}
 
 /** Absolute path of `.kanon/fbcc.json` for `rootDir`. */
 export function workspaceContextConfigPath(rootDir: string): string {
@@ -110,20 +127,29 @@ export function resolveWorkspaceRoot(baseDir: string, workspace?: string): strin
 export function readWorkspaceContextConfig(rootDir: string): WorkspaceContextConfig {
   const filePath = workspaceContextConfigPath(rootDir)
   try {
-    const stats = statSync(filePath, { throwIfNoEntry: false })
-    if (!stats?.isFile()) {
+    assertRegularWorkspaceConfigPaths(rootDir)
+    const stats = lstatSync(filePath, { throwIfNoEntry: false })
+    if (!stats) {
       configCache.delete(filePath)
       return {}
     }
+    if (stats.size > MAX_WORKSPACE_CONFIG_BYTES) {
+      throw new ContextContinuationError('invalid-input', `exceeds ${MAX_WORKSPACE_CONFIG_BYTES} bytes.`)
+    }
     const cached = configCache.get(filePath)
     if (cached !== undefined && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) return cached.config
-    const config = normalizeStrictConfig(JSON.parse(readFileSync(filePath, 'utf8')))
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(filePath))
+    const config = normalizeStrictConfig(JSON.parse(text))
     configCache.set(filePath, { mtimeMs: stats.mtimeMs, size: stats.size, config })
     return config
   } catch (error) {
     configCache.delete(filePath)
     const reason = error instanceof Error ? error.message : String(error)
-    throw new ContextContinuationError('invalid-input', `Cannot use ${filePath}: ${reason}`, { cause: error })
+    throw new ContextContinuationError(
+      'invalid-input',
+      reason.startsWith(`Cannot use ${filePath}:`) ? reason : `Cannot use ${filePath}: ${reason}`,
+      { cause: error },
+    )
   }
 }
 
@@ -150,11 +176,15 @@ export function writeWorkspaceContextConfig(
   next: WorkspaceContextConfig,
 ): WorkspaceContextConfig {
   const normalized = normalizeStrictConfig(next)
-  const filePath = workspaceContextConfigPath(rootDir)
+  const filePath = assertRegularWorkspaceConfigPaths(rootDir)
+  const payload = `${JSON.stringify(normalized, null, 2)}\n`
+  if (Buffer.byteLength(payload, 'utf8') > MAX_WORKSPACE_CONFIG_BYTES) {
+    throw new ContextContinuationError('invalid-input', `Cannot use ${filePath}: exceeds ${MAX_WORKSPACE_CONFIG_BYTES} bytes.`)
+  }
   mkdirSync(dirname(filePath), { recursive: true })
-  const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  const temporary = `${filePath}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temporary, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8')
+    writeFileSync(temporary, payload, { encoding: 'utf8', flag: 'wx', flush: true })
     renameSync(temporary, filePath)
   } catch (error) {
     try {
@@ -165,7 +195,7 @@ export function writeWorkspaceContextConfig(
     throw error
   }
   try {
-    const stats = statSync(filePath)
+    const stats = lstatSync(filePath)
     configCache.set(filePath, { mtimeMs: stats.mtimeMs, size: stats.size, config: normalized })
   } catch {
     configCache.delete(filePath)

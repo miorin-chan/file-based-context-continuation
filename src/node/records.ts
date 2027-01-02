@@ -306,18 +306,20 @@ export function resolveContextPaths(options: {
       : toPosix(contextDirAbs)
 
   let archiveBaseAbs: string
+  let archiveRootAbs: string | undefined
   if (options.archiveRootDir !== undefined) {
     const checkedArchive = validateContextDir(options.archiveRootDir)
     if (!checkedArchive.ok) {
       throw new ContextContinuationError('invalid-input', `Invalid archive directory "${options.archiveRootDir}": ${checkedArchive.reason}`)
     }
-    const archiveRootAbs = isAbsoluteAny(checkedArchive.normalized)
+    archiveRootAbs = isAbsoluteAny(checkedArchive.normalized)
       ? resolve(checkedArchive.normalized)
       : resolve(rootDir, checkedArchive.normalized)
     archiveBaseAbs = insideRoot
       ? resolve(composeArchiveRef(archiveRootAbs, contextRef))
       : resolve(archiveRootAbs, basename(contextDirAbs))
   } else if (insideRoot) {
+    archiveRootAbs = resolve(rootDir, DEFAULT_ARCHIVE_DIR)
     archiveBaseAbs = resolve(rootDir, composeArchiveRef(DEFAULT_ARCHIVE_DIR, contextRef))
   } else if (dirname(contextDirAbs) === parse(contextDirAbs).root) {
     archiveBaseAbs = resolve(contextDirAbs, EXTERNAL_ROOT_ARCHIVE_DIR)
@@ -326,13 +328,14 @@ export function resolveContextPaths(options: {
   }
 
   const canonicalArchiveBaseAbs = canonicalizeNearest(archiveBaseAbs)
+  const canonicalArchiveRootAbs = archiveRootAbs === undefined ? undefined : canonicalizeNearest(archiveRootAbs)
   const archiveBaseRef = displayPath({ rootDir, canonicalRootDir }, archiveBaseAbs)
+  const overlapsCanonical = (a: string, b: string) => a === b || isInsidePath(a, b) || isInsidePath(b, a)
   if (
     (insideRoot || options.archiveRootDir !== undefined)
     && (
-      canonicalArchiveBaseAbs === canonicalContextDirAbs
-      || isInsidePath(canonicalContextDirAbs, canonicalArchiveBaseAbs)
-      || isInsidePath(canonicalArchiveBaseAbs, canonicalContextDirAbs)
+      overlapsCanonical(canonicalContextDirAbs, canonicalArchiveBaseAbs)
+      || (canonicalArchiveRootAbs !== undefined && overlapsCanonical(canonicalContextDirAbs, canonicalArchiveRootAbs))
     )
   ) {
     throw new ContextContinuationError(

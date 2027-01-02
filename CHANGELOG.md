@@ -1,11 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 — 2027-01-02
 
-- Read workspace settings from `.fbcc/config.json` strictly in the session start directory:
+- Relocate project workspace settings and contained layout from `.fbcc/` to `.kanon/fbcc.json`,
+  `.kanon/tasks/`, and `.kanon/archive/`.
+- Tighten workspace config validation: check two-way `contextDir`/`archiveRootDir` overlap,
+  reject raw control characters (before trimming), backslashes, and extra keys on `opening`,
+  reject symlinked `.kanon/` or `fbcc.json`, enforce UTF-8 decoding and a `64 KiB` size cap,
+  and write temp files with `randomUUID()` and `flag: 'wx'`.
+
+## 0.1.3 — 2027-01-01
+
+- Read workspace settings strictly in the session start directory:
   remove upward directory lookup, `.git`/`.jj` boundary checks, `$HOME` capping, `childRepos`, `contextPathFrom`,
   `openingDir`, and `inherited` / `localRootDir` / `contextPath` fields.
-- Require `.fbcc/config.json` directly in the target directory for `executeRecords` (returning an empty list only
+- Require workspace config directly in the target directory for `executeRecords` (returning an empty list only
   on `surface: 'ui'` `list`), `previewRecord`, `prepareHandoff`, and MCP `context-continuation-instructions`;
   `extractLinks` continues to work without prior `init`.
 - Remove `workspace` from `CONTEXT_RECORDS_PARAMETERS_SCHEMA` (keeping it only on unlocked MCP
@@ -13,9 +22,9 @@
 - Add `initWorkspaceContext` / `uninitWorkspaceContext`, `enableWorkspace` / `disableWorkspace`,
   `CONTAINED_LAYOUT`, `describeWorkspace`, `configureWorkspace`, `previewRecord`, `authorizeWrite`,
   `confineToWorkspace`, and `CONTEXT_RECORDS_RESULT_SCHEMAS`.
-- Report a `.fbcc/` folder without `config.json` or an invalid `config.json` as an error instead of falling back
+- Report a contained folder without config or an invalid config file as an error instead of falling back
   or ignoring invalid settings.
-- Skip nested `.fbcc/` workspaces during reference scans and reset inherited `anyDepth` `.gitignore` rules
+- Skip nested workspaces during reference scans and reset inherited `anyDepth` `.gitignore` rules
   across nested VCS roots.
 - Report the absolute `workspace` in every `context_records` result and on its own line in the text.
 - Stop exporting workspace lookup, settings, path, and search helpers from `./node`.

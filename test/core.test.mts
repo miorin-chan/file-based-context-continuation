@@ -356,10 +356,16 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     ['/abs/tasks', 'absolute'],
     ['\\win\\tasks', 'absolute'],
     ['C:/work/tasks', 'absolute'],
+    ['tasks\\sub', 'backslash'],
     ['../escape', 'traversal'],
     ['', 'empty'],
     ['.', 'root'],
     ['tasks/"q"', 'control-or-quote'],
+    ['\ttasks', 'control-or-quote'],
+    ['tasks\t', 'control-or-quote'],
+    ['\ntasks', 'control-or-quote'],
+    ['tasks\n', 'control-or-quote'],
+    ['tasks\r', 'control-or-quote'],
   ] as const) {
     assert.deepEqual(validateWorkspaceContextDir(input), { ok: false, reason }, input)
   }
@@ -367,6 +373,7 @@ test('workspace config validation rejects absolute paths and prompt injection, a
   for (const [ctxDir, arcDir] of [
     ['tasks', 'tasks'],
     ['docs', 'docs/old'],
+    ['archive/tasks', DEFAULT_ARCHIVE_DIR],
     ['archive', DEFAULT_ARCHIVE_DIR],
     ['archive/archive', DEFAULT_ARCHIVE_DIR],
     ['.kanon/tasks', '.kanon'],
@@ -375,7 +382,6 @@ test('workspace config validation rejects absolute paths and prompt injection, a
   }
   for (const [ctxDir, arcDir] of [
     ['docs/tasks', 'docs/archive'],
-    ['archive/tasks', DEFAULT_ARCHIVE_DIR],
     ['archive', 'old'],
     [CONTAINED_LAYOUT.contextDir, CONTAINED_LAYOUT.archiveRootDir],
   ] as const) {
@@ -395,6 +401,9 @@ test('workspace config validation rejects absolute paths and prompt injection, a
     placeholderByDefault: true,
     opening: { mode: 'custom', template: 'Read {{dir}}' },
   })
+  assert.deepEqual(parseWorkspaceContextConfig({ opening: { mode: 'builtin', extra: 1 } }), {})
+  assert.deepEqual(parseWorkspaceContextConfig({ opening: { mode: 'disabled', template: 'x' } }), {})
+  assert.deepEqual(parseWorkspaceContextConfig({ opening: { mode: 'custom', template: 'ok', extra: 1 } }), {})
   assert.deepEqual(parseWorkspaceContextConfig({ contextDir: 'docs', archiveRootDir: 'docs/old' }), {
     contextDir: 'docs',
   })
@@ -411,9 +420,13 @@ test('workspace config validation rejects absolute paths and prompt injection, a
   assert.equal(parseWorkspaceContextPatch({ prompt: { mode: 'disabled' } }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ childRepos: true }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ contextDir: '/abs' }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ contextDir: 'tasks\\sub' }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ archiveRootDir: '/abs' }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ archiveRootDir: '../escape' }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ archiveRootDir: 123 }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ opening: { mode: 'builtin', extra: 1 } }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ opening: { mode: 'disabled', template: 'x' } }).ok, false)
+  assert.equal(parseWorkspaceContextPatch({ opening: { mode: 'custom', template: 'ok', extra: 1 } }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ opening: { mode: 'custom', template: '   ' } }).ok, false)
   assert.equal(parseWorkspaceContextPatch({ placeholderByDefault: 'true' }).ok, false)
   const validPatch = parseWorkspaceContextPatch({

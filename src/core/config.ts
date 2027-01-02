@@ -186,7 +186,7 @@ export const DEFAULT_CONFIG: ContextContinuationConfig = {
 export type ContextDirError = 'empty' | 'control-or-quote' | 'traversal' | 'root'
 
 /** Failure reasons returned when validating a workspace-relative context directory. */
-export type WorkspaceContextDirError = ContextDirError | 'absolute'
+export type WorkspaceContextDirError = ContextDirError | 'absolute' | 'backslash'
 
 /** Parsed outcome for validating a user-supplied context directory path. */
 export type ContextDirValidation =
@@ -237,9 +237,9 @@ const WINDOWS_DRIVE_RE = /^([a-zA-Z]):(?:\/(.*))?$/u
  * absolute, or Windows drive absolute) without a trailing separator.
  */
 export function validateContextDir(raw: string): ContextDirValidation {
+  if (CONTROL_OR_QUOTE_RE.test(raw)) return { ok: false, reason: 'control-or-quote' }
   const trimmed = raw.trim()
   if (trimmed === '') return { ok: false, reason: 'empty' }
-  if (CONTROL_OR_QUOTE_RE.test(trimmed)) return { ok: false, reason: 'control-or-quote' }
 
   const slashed = trimmed.replaceAll('\\', '/')
   if (slashed.startsWith('//')) return { ok: false, reason: 'root' }
@@ -284,33 +284,44 @@ export function normalizeContextDir(raw: unknown): string {
  * repository config file cannot redirect records outside the workspace.
  */
 export function validateWorkspaceContextDir(raw: string): WorkspaceContextDirValidation {
+  if (CONTROL_OR_QUOTE_RE.test(raw)) return { ok: false, reason: 'control-or-quote' }
   const trimmed = raw.trim()
   if (trimmed === '') return { ok: false, reason: 'empty' }
-  if (CONTROL_OR_QUOTE_RE.test(trimmed)) return { ok: false, reason: 'control-or-quote' }
   const slashed = trimmed.replaceAll('\\', '/')
-  if (slashed.startsWith('/') || WINDOWS_DRIVE_RE.test(slashed)) {
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || WINDOWS_DRIVE_RE.test(slashed)) {
     return { ok: false, reason: 'absolute' }
+  }
+  if (trimmed.includes('\\')) {
+    return { ok: false, reason: 'backslash' }
   }
   return validateContextDir(raw)
 }
 
 function parseStrictTemplateConfig(raw: unknown): TemplateConfig | undefined {
   if (!isPlainObject(raw)) return undefined
-  if (raw.mode === 'builtin') return { mode: 'builtin' }
-  if (raw.mode === 'disabled') return { mode: 'disabled' }
-  if (raw.mode === 'custom' && typeof raw.template === 'string' && raw.template.trim() !== '') {
-    return { mode: 'custom', template: raw.template }
+  const keys = Object.keys(raw)
+  if (raw.mode === 'builtin' || raw.mode === 'disabled') {
+    return keys.every(key => key === 'mode') ? { mode: raw.mode } : undefined
+  }
+  if (raw.mode === 'custom') {
+    return keys.every(key => key === 'mode' || key === 'template')
+      && typeof raw.template === 'string'
+      && raw.template.trim() !== ''
+      ? { mode: 'custom', template: raw.template }
+      : undefined
   }
   return undefined
 }
 
-/** Return true when the composed archive path would equal or fall inside `<contextDir>`. */
+/** Return true when `archiveRootDir` or the composed archive path overlaps `<contextDir>` in either direction. */
 export function isArchiveInsideContextDir(contextDir: string, archiveRootDir: string): boolean {
   const normCtx = normalizeContextDir(contextDir)
   const checkedArc = validateContextDir(archiveRootDir)
   if (!checkedArc.ok) return false
-  const archiveBase = composeArchiveRef(checkedArc.normalized, normCtx)
-  return archiveBase === normCtx || archiveBase.startsWith(`${normCtx}/`)
+  const normArcRoot = checkedArc.normalized
+  const archiveBase = composeArchiveRef(normArcRoot, normCtx)
+  const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+  return overlaps(normCtx, normArcRoot) || overlaps(normCtx, archiveBase)
 }
 
 /** Return true when no workspace-level overrides are set. */

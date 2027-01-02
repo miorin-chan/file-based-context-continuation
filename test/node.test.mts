@@ -524,11 +524,46 @@ test('workspace config file caches by mtime/size, stays when emptied, reports in
     // Rejects invalid writes without modifying file.
     assertError(() => writeWorkspaceContextConfig(root, { prompt: { mode: 'disabled' } } as never), 'invalid-input')
     assertError(() => writeWorkspaceContextConfig(root, { contextDir: '/abs/path' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'notes\\sub' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'notes\t' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { opening: { mode: 'builtin', extra: 1 } } as never), 'invalid-input')
     assertError(() => writeWorkspaceContextConfig(root, { archiveRootDir: '/abs/archive' }), 'invalid-input')
     assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'notes', archiveRootDir: 'notes/old' }), 'invalid-input')
+    assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'archive/tasks', archiveRootDir: 'archive' }), 'invalid-input')
     assertError(() => writeWorkspaceContextConfig(root, { contextDir: 'archive' }), 'invalid-input')
     assertError(() => resolveContextPaths({ rootDir: root, contextDir: 'notes', archiveRootDir: 'notes/old' }), 'invalid-input')
+    assertError(() => resolveContextPaths({ rootDir: root, contextDir: 'archive/tasks', archiveRootDir: 'archive' }), 'invalid-input')
     assertError(() => resolveContextPaths({ rootDir: root, contextDir: 'archive' }), 'invalid-input')
+
+    // Rejects oversized files and invalid UTF-8 bytes.
+    writeFileSync(file, JSON.stringify({ opening: { mode: 'custom', template: 'x'.repeat(65 * 1024) } }), 'utf8')
+    assertError(() => readWorkspaceContextConfig(root), 'invalid-input', /exceeds 65536 bytes/)
+    assertError(
+      () => writeWorkspaceContextConfig(root, { opening: { mode: 'custom', template: 'x'.repeat(65 * 1024) } }),
+      'invalid-input',
+      /exceeds 65536 bytes/,
+    )
+    writeFileSync(file, Buffer.from([0x7b, 0xff, 0x7d]))
+    assertError(() => readWorkspaceContextConfig(root), 'invalid-input')
+
+    // Direct reads/writes reject symlinked .kanon/ directories and symlinked fbcc.json files.
+    await withTemp(async (outside) => {
+      const targetFile = join(outside, 'fbcc.json')
+      writeFileSync(targetFile, '{}\n', 'utf8')
+      const symFileRoot = join(outside, 'sym-file')
+      mkdirSync(join(symFileRoot, '.kanon'), { recursive: true })
+      symlinkSync(targetFile, join(symFileRoot, '.kanon', 'fbcc.json'))
+      assertError(() => readWorkspaceContextConfig(symFileRoot), 'invalid-input', /regular file/)
+      assertError(() => writeWorkspaceContextConfig(symFileRoot, {}), 'invalid-input', /regular file/)
+      await assertErrorAsync(() => initWorkspaceContext({ rootDir: symFileRoot }), 'invalid-input', /regular file/)
+
+      const symDirRoot = join(outside, 'sym-dir')
+      mkdirSync(symDirRoot, { recursive: true })
+      symlinkSync(outside, join(symDirRoot, '.kanon'))
+      assertError(() => readWorkspaceContextConfig(symDirRoot), 'invalid-input', /real directory/)
+      assertError(() => writeWorkspaceContextConfig(symDirRoot, {}), 'invalid-input', /real directory/)
+      await assertErrorAsync(() => initWorkspaceContext({ rootDir: symDirRoot }), 'invalid-input', /real directory/)
+    }, 'fbcc-sym-cfg-')
 
     // Valid write creates canonical JSON, updates cache, and layers over global defaults.
     const written = writeWorkspaceContextConfig(root, {
